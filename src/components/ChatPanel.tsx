@@ -36,6 +36,8 @@ import { computeHunks, groupedHunkId, hunkStats } from '../lib/editor/hunks';
 import type { Skill } from '../lib/skills';
 import { contextManifestTotals, shouldSubmitOnEnter, type ContextManifest } from '../lib/contextManifest';
 import { cacheHitRate } from '../lib/taskUsage';
+import type { PermissionMode } from '../lib/agent/runPolicy';
+import { promptLooksMutating } from '../lib/agent/runPolicy';
 import type { ChatMessage, ExternalFileAttachment, PatchSet, RefineMode, SemanticStatus, SettingsTab, WorkspaceFile } from '../lib/types';
 import { ShadRoxLogo } from './Logo';
 import { ChatEmptyState } from './chat/ChatEmptyState';
@@ -115,6 +117,9 @@ interface ChatPanelProps {
   canUndoRefine?: boolean;
   refineMode: RefineMode;
   onRefineModeChange: (mode: RefineMode) => void;
+  /** Composer mode: Code (build) default, Plan (architecture), Ask (read-only Q&A). */
+  permissionMode: PermissionMode;
+  onPermissionModeChange: (mode: PermissionMode) => void;
   models: ModelInfo[];
   selectedModel: string;
   onSelectModel: (modelId: string) => void;
@@ -409,6 +414,8 @@ export function ChatPanel({
   onRefinePrompt,
   onUndoRefine,
   canUndoRefine = false,
+  permissionMode,
+  onPermissionModeChange,
   models,
   selectedModel,
   onSelectModel,
@@ -1340,6 +1347,14 @@ export function ChatPanel({
                           {editCount > fileCount ? ` · ${editCount} edits` : ''}
                         </div>
                         <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onOpenSettings('BILLING')}
+                            title="View plans and billing (managed on the ShadRox website)"
+                            className="rounded-md border border-accent-line bg-accent-soft px-2 py-0.5 text-[10px] font-semibold text-accent transition-colors hover:bg-accent-strong/20 cursor-pointer"
+                          >
+                            Upgrade plan
+                          </button>
                           <label
                             title="Apply AI file changes immediately instead of asking first"
                             className="flex items-center gap-1 text-[10px] text-ink-4 cursor-pointer"
@@ -1913,6 +1928,22 @@ export function ChatPanel({
               </div>
             </div>
           )}
+          {permissionMode !== 'agent' && promptLooksMutating(input) && (
+            <div className="mx-2.5 mt-2 flex items-center justify-between gap-2 rounded-lg border border-accent-line/60 bg-accent-soft/50 px-2.5 py-1.5 text-[11px] text-ink-2">
+              <span className="min-w-0">
+                {permissionMode === 'plan'
+                  ? 'Plan mode makes no code changes. Switch to Code to build this.'
+                  : 'Ask mode only answers questions. Switch to Code to make changes.'}
+              </span>
+              <button
+                type="button"
+                onClick={() => onPermissionModeChange('agent')}
+                className="shrink-0 rounded-md bg-accent-strong px-2 py-0.5 text-[11px] font-semibold text-white transition-opacity hover:opacity-90 cursor-pointer"
+              >
+                Switch to Code
+              </button>
+            </div>
+          )}
           <textarea
             ref={textareaRef}
             value={input}
@@ -1965,6 +1996,41 @@ export function ChatPanel({
 
           <div className="flex items-center justify-between gap-2 border-t border-line/70 px-2.5 py-2">
             <div className="flex min-w-0 items-center gap-0.5 sm:gap-1">
+
+              {/* Mode toggle: Code (build, default) · Plan (architecture) · Ask (read-only) */}
+              <div
+                role="tablist"
+                aria-label="Chat mode"
+                className="mr-1 flex shrink-0 items-center gap-0.5 rounded-lg border border-line bg-surface-2/60 p-0.5"
+              >
+                {([
+                  { id: 'agent', label: 'Code' },
+                  { id: 'plan', label: 'Plan' },
+                  { id: 'ask', label: 'Ask' }
+                ] as Array<{ id: PermissionMode; label: string }>).map((mode) => (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={permissionMode === mode.id}
+                    onClick={() => onPermissionModeChange(mode.id)}
+                    title={
+                      mode.id === 'agent'
+                        ? 'Code mode: build, refactor, and edit files (default)'
+                        : mode.id === 'plan'
+                          ? 'Plan mode: architecture and planning with you, no code changes'
+                          : 'Ask mode: answer questions about the code, no changes'
+                    }
+                    className={`h-6 rounded-md px-2 text-[11px] font-semibold transition-colors cursor-pointer ${
+                      permissionMode === mode.id
+                        ? 'bg-accent-soft text-accent'
+                        : 'text-ink-4 hover:bg-overlay hover:text-ink'
+                    }`}
+                  >
+                    {mode.label}
+                  </button>
+                ))}
+              </div>
 
               {/* Quick trigger for @ mentions */}
               <button

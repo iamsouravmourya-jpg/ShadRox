@@ -11,6 +11,12 @@
  * A layout fits when the document's scrollWidth does not exceed the viewport
  * width (1px tolerance for sub-pixel rounding). Offending elements are the
  * ones whose right edge crosses the viewport.
+ *
+ * The main-process inspector (electron/preview-inspect.cjs) mirrors this exact
+ * rule (1px tolerance + non-empty offenders ⇒ overflow) and returns ok:false
+ * with the geometry attached, so overflow is flagged as a failure at the source
+ * rather than relying on the caller to compare raw numbers. This module stays
+ * the single source of truth for that definition on the TypeScript side.
  */
 
 export interface MobileOverflowInput {

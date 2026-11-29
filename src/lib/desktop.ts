@@ -769,8 +769,10 @@ export interface ShadRoxDesktopAPI {
   onTerminalOutput: (listener: (event: TerminalOutput) => void) => () => void;
   startPreview: (workspaceId: string, approval?: { manifestHash?: string; approved?: boolean; projectPath?: string; projectKind?: 'node' | 'static' }) => Promise<DesktopPreviewStartResult>;
   stopPreview: (workspaceId: string) => Promise<boolean>;
+  reloadPreview?: (workspaceId: string) => Promise<{ ok: boolean; reloaded?: boolean; error?: string }>;
   getPreviewStatus?: (workspaceId: string) => Promise<DesktopPreviewStatus>;
   onPreviewOutput: (listener: (output: DesktopPreviewOutput) => void) => () => void;
+  onPreviewReload?: (listener: (payload: { workspaceId?: string }) => void) => () => void;
   listMcpServers: () => Promise<McpServerConfig[]>;
   saveMcpServer: (server: McpServerConfig) => Promise<McpServerConfig[]>;
   deleteMcpServer: (id: string) => Promise<McpServerConfig[]>;

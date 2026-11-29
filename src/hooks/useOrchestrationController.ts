@@ -51,7 +51,6 @@ import {
 import type { AutonomyHost } from '../lib/autonomy/ports';
 import { browserRunStore } from '../lib/autonomy/runStore';
 import { DEFAULT_RUN_BUDGET, type CommandOutcome, type TurnRequest, type TurnResult } from '../lib/autonomy/types';
-import { DEFAULT_TEAM_BUDGET } from '../lib/agents/types';
 import { outcomeOfReader, outcomeOfTurn, testRunsFrom, type ApplyOutcome } from '../lib/calibratedAuto/evidence';
 import { recordOutcome } from '../lib/calibratedAuto/ledger';
 import type { OutcomeRecord } from '../lib/calibratedAuto/types';
@@ -65,7 +64,7 @@ import { revalidateManifestAfterTurn } from '../lib/contextManifest';
 import type { DesktopDiagnostic, ShadRoxDesktopAPI } from '../lib/desktop';
 import { normalizeSlashes, warnBridgeError } from '../lib/diagnostics';
 import { dedupePaths } from '../lib/paths';
-import { decideOrchestration } from '../lib/orchestrate';
+import { decideOrchestration, toolRoundCapForPrompt } from '../lib/orchestrate';
 import { DEFAULT_MAX_OUTPUT, modelSupportsVision, resolveBudgetCapabilities, resolveContextWindow } from '../lib/modelCapabilities';
 import { extractUnifiedPatches } from '../lib/patchEngine';
 import { clearWorkspaceSubagents } from '../lib/workspaceStateStore';
@@ -83,7 +82,6 @@ import { categorizeFailureText, isSuccessStopReason } from '../lib/observability
 import { buildFallbackLadder, nextFallback, fallbackModelKey, type FallbackCandidate } from '../lib/modelRouter';
 import type { ChatMessage, ExternalFileAttachment, PatchSet, RefineMode, RefinedPromptMeta, ReviewPatch, SettingsTab } from '../lib/types';
 import { useAutonomyRun } from './useAutonomyRun';
-import { useTeamRun } from './useTeamRun';
 import type { useWorkspace } from './useWorkspace';
 
 export interface UseOrchestrationControllerOptions {
@@ -239,7 +237,7 @@ export function useOrchestrationController({
 
   const snapshotStore = useMemo(() => createBackgroundStore(), []);
   const [resumeSnapshot, setResumeSnapshot] = useState<BackgroundRunSnapshot | null>(null);
-  const trackedRunRef = useRef<{ kind: 'autonomy' | 'team'; goal: string } | null>(null);
+  const trackedRunRef = useRef<{ kind: 'autonomy'; goal: string } | null>(null);
   const orchestrationRef = useRef<ActiveOrchestration | null>(null);
   const getToolContextRef = useRef(getToolContext);
   getToolContextRef.current = getToolContext;
@@ -1067,10 +1065,11 @@ export function useOrchestrationController({
           streamCompleted = !controller.signal.aborted && !streamed.error;
         }
       } else {
+        const lastUserForCap = [...fit.messages].reverse().find((m) => m.role === 'user');
         const loop = await runToolRounds({
           messages: fit.messages,
           workspaceId: nativeWorkspaceId,
-          maxRounds: DEFAULT_MAX_TOOL_ROUNDS,
+          maxRounds: toolRoundCapForPrompt(lastUserForCap?.content ?? '', DEFAULT_MAX_TOOL_ROUNDS),
           external: mcpToolHandleRef.current ?? undefined,
           aborted: () => controller.signal.aborted,
           policy: { mode: effectivePermissionMode },
@@ -1668,16 +1667,7 @@ export function useOrchestrationController({
     budget: DEFAULT_RUN_BUDGET
   });
 
-  const team = useTeamRun({
-    host: autonomyHost,
-    rootPath: workspaceRootPath,
-    budget: DEFAULT_TEAM_BUDGET,
-    provider: byok.activeProvider,
-    isFreeTier: activeModel?.tier === 'free',
-    onCheckpoint: async () => {}
-  });
-
-  busyRef.current = isGenerating || autonomy.isRunning || team.isRunning;
+  busyRef.current = isGenerating || autonomy.isRunning;
 
   useEffect(() => {
     const tracked = trackedRunRef.current;
@@ -1696,20 +1686,7 @@ export function useOrchestrationController({
       });
       return;
     }
-    if (tracked.kind === 'team' && team.state && team.state.goal === tracked.goal) {
-      saveBackgroundSnapshot({
-        workspaceRoot: workspaceRootPath,
-        goal: team.state.goal,
-        id: team.state.id,
-        mode: 'team',
-        status: team.state.status,
-        startedAt: team.state.startedAt,
-        updatedAt: Date.now(),
-        tasks: team.state.tasks,
-        error: team.state.error
-      });
-    }
-  }, [autonomy.state, team.state, workspaceRootPath, saveBackgroundSnapshot]);
+  }, [autonomy.state, workspaceRootPath, saveBackgroundSnapshot]);
 
   const patchOrchestration = useCallback(
     (
@@ -1732,22 +1709,22 @@ export function useOrchestrationController({
   useEffect(() => {
     const active = orchestrationRef.current;
     if (!active) return;
-    const log = active.kind === 'autonomy' ? autonomy.log : team.log;
+    const log = autonomy.log;
     if (log.length === 0) return;
     patchOrchestration(active.messageId, () => ({ progress: log.slice(-8) }));
-  }, [autonomy.log, team.log, patchOrchestration]);
+  }, [autonomy.log, patchOrchestration]);
 
   useEffect(() => {
     const active = orchestrationRef.current;
     if (!active) return;
 
-    const running = active.kind === 'autonomy' ? autonomy.isRunning : team.isRunning;
+    const running = autonomy.isRunning;
     if (running) {
       active.seenRunning = true;
       return;
     }
 
-    const state = active.kind === 'autonomy' ? autonomy.state : team.state;
+    const state = autonomy.state;
     const matches = Boolean(
       state &&
         state.goal === active.goal &&
@@ -1759,44 +1736,24 @@ export function useOrchestrationController({
       ? 'failed'
       : orchestrationStatusOfRun(state!.status, running);
 
-    let content: string;
-    let detail: string;
-    if (active.kind === 'autonomy') {
-      const milestones = autonomy.state?.milestones ?? [];
-      const metrics = selectTaskMetrics(milestones);
-      const touched = milestones.filter((milestone) =>
-        milestone.attempts.some((attempt) => attempt.patchesApplied > 0)
-      ).length;
-      const tally = metrics.tallyText;
-      detail = matches
-        ? `${tally}${touched ? ` · ${touched} touched files` : ''}`
-        : 'The run did not start.';
-      content = !matches
-        ? 'The autonomous run could not start. Check the key and folder, then try again.'
-        : status === 'done'
-          ? `Autonomous run finished: **${tally}**.`
-          : status === 'stopped'
-            ? `Autonomous run stopped. **${tally}** had settled.`
-            : status === 'paused'
-              ? `Autonomous run paused after **${tally}**. Resume continues from the milestone it left off at.`
-              : `Autonomous run failed${autonomy.state?.error ? `: ${autonomy.state.error.replace(/\.$/, '')}` : ''}.`;
-    } else {
-      const tasks = team.state?.tasks ?? [];
-      const metrics = selectTaskMetrics(tasks);
-      const tally = metrics.tallyText;
-      detail = matches
-        ? tally
-        : 'The team did not start.';
-      content = !matches
-        ? 'The agent team could not start. Check the key and folder, then try again.'
-        : status === 'done'
-          ? `Agent team finished: **${tally}**.`
-          : status === 'stopped'
-            ? `Agent team stopped. **${tally}** had settled.`
-            : status === 'paused'
-              ? `Agent team paused after **${tally}**. A team plans once, so continuing means starting the goal again.`
-              : `Agent team failed${team.state?.error ? `: ${team.state.error.replace(/\.$/, '')}` : ''}.`;
-    }
+    const milestones = autonomy.state?.milestones ?? [];
+    const metrics = selectTaskMetrics(milestones);
+    const touched = milestones.filter((milestone) =>
+      milestone.attempts.some((attempt) => attempt.patchesApplied > 0)
+    ).length;
+    const tally = metrics.tallyText;
+    const detail = matches
+      ? `${tally}${touched ? ` · ${touched} touched files` : ''}`
+      : 'The run did not start.';
+    const content = !matches
+      ? 'The autonomous run could not start. Check the key and folder, then try again.'
+      : status === 'done'
+        ? `Autonomous run finished: **${tally}**.`
+        : status === 'stopped'
+          ? `Autonomous run stopped. **${tally}** had settled.`
+          : status === 'paused'
+            ? `Autonomous run paused after **${tally}**. Resume continues from the milestone it left off at.`
+            : `Autonomous run failed${autonomy.state?.error ? `: ${autonomy.state.error.replace(/\.$/, '')}` : ''}.`;
 
     const orchestrationWallMs = Math.max(1, Date.now() - active.startedAt);
     setMessages((previous) =>
@@ -1811,7 +1768,7 @@ export function useOrchestrationController({
                 ...message.orchestration,
                 status,
                 detail,
-                summaryReport: active.kind === 'team' ? team.state?.summaryReport : undefined
+                summaryReport: undefined
               }
             }
           : message
@@ -1823,8 +1780,6 @@ export function useOrchestrationController({
   }, [
     autonomy.isRunning,
     autonomy.state,
-    team.isRunning,
-    team.state,
     patchOrchestration,
     setMessages
   ]);
@@ -1889,7 +1844,6 @@ export function useOrchestrationController({
     const busy = chatDispatchLockRef.current
       || isGenerating
       || autonomy.isRunning
-      || team.isRunning
       || Boolean(orchestrationRef.current);
     if (busy) {
       const result = enqueueChatItem(queuedChatItemsRef.current, frozen);
@@ -1914,7 +1868,7 @@ export function useOrchestrationController({
       workspaceFileCount: workspace.workspace?.diskFileTree?.length ?? workspace.files.length,
       hasKey: Boolean(byok.activeKey),
       canRun: Boolean(desktop && nativeWorkspaceId && workspaceRootPath),
-      busy: autonomy.isRunning || team.isRunning
+      busy: autonomy.isRunning
     });
 
     chatDispatchLockRef.current = true;
@@ -2000,8 +1954,7 @@ export function useOrchestrationController({
     };
     trackedRunRef.current = { kind, goal: modelText };
 
-    if (kind === 'team') team.start(modelText);
-    else autonomy.start(modelText);
+    autonomy.start(modelText);
   }, [
     input,
     isGenerating,
@@ -2016,7 +1969,6 @@ export function useOrchestrationController({
     nativeWorkspaceId,
     workspaceRootPath,
     autonomy,
-    team,
     handleSend,
     pendingRefine,
     attachedFiles,
@@ -2041,7 +1993,6 @@ export function useOrchestrationController({
     if (
       isGenerating
       || autonomy.isRunning
-      || team.isRunning
       || chatDispatchLockRef.current
       || orchestrationRef.current
     ) return;
@@ -2072,12 +2023,12 @@ export function useOrchestrationController({
       window.setTimeout(() => setToast(null), 6000);
     }
     handleChatSend(result.item);
-  }, [isGenerating, autonomy.isRunning, team.isRunning, queuedChatItems, handleChatSend, nativeWorkspaceId, permissionMode, byok.activeProvider, byok.selectedModel, setToast]);
+  }, [isGenerating, autonomy.isRunning, queuedChatItems, handleChatSend, nativeWorkspaceId, permissionMode, byok.activeProvider, byok.selectedModel, setToast]);
 
   const handleResumeBackgroundRun = useCallback(() => {
     const snapshot = resumeSnapshot;
     if (!snapshot) return;
-    if (isGenerating || autonomy.isRunning || team.isRunning) return;
+    if (isGenerating || autonomy.isRunning) return;
     if (!desktop || !nativeWorkspaceId || !workspaceRootPath) return;
     if (!byok.activeKey) {
       openSettings('CHAT');
@@ -2124,7 +2075,6 @@ export function useOrchestrationController({
     resumeSnapshot,
     isGenerating,
     autonomy,
-    team,
     desktop,
     nativeWorkspaceId,
     workspaceRootPath,
@@ -2161,8 +2111,7 @@ export function useOrchestrationController({
   const handleClearChat = useCallback(() => {
     const active = orchestrationRef.current;
     if (active) {
-      if (active.kind === 'autonomy') autonomy.stop();
-      else team.stop();
+      autonomy.stop();
       orchestrationRef.current = null;
       chatDispatchLockRef.current = false;
     }
@@ -2185,7 +2134,6 @@ export function useOrchestrationController({
     window.setTimeout(() => setToast(null), 2500);
   }, [
     autonomy,
-    team,
     historyStore,
     isGenerating,
     restoreWorkspaceId,
@@ -2664,17 +2612,14 @@ export function useOrchestrationController({
   const handleStopAll = useCallback(() => {
     const active = orchestrationRef.current;
     if (active) {
-      if (active.kind === 'autonomy') autonomy.stop();
-      else team.stop();
+      autonomy.stop();
       setMessages((previous) =>
         previous.map((message) =>
           message.id === active.messageId && message.orchestration
             ? {
                 ...message,
                 streaming: false,
-                content:
-                  message.content ||
-                  (active.kind === 'team' ? 'Agent team stopped.' : 'Autonomous run stopped.'),
+                content: message.content || 'Autonomous run stopped.',
                 orchestration: {
                   ...message.orchestration,
                   status: 'stopped',
@@ -2688,19 +2633,18 @@ export function useOrchestrationController({
       chatDispatchLockRef.current = false;
     }
     handleStop();
-  }, [autonomy, team, handleStop, setMessages]);
+  }, [autonomy, handleStop, setMessages]);
 
   const handlePauseOrchestration = useCallback(() => {
     const active = orchestrationRef.current;
     if (!active) return;
-    if (active.kind === 'autonomy') autonomy.pause();
-    else team.pause();
-  }, [autonomy, team]);
+    autonomy.pause();
+  }, [autonomy]);
 
   const handleResumeOrchestration = useCallback((messageId: string) => {
     const paused = autonomy.state;
     if (!paused || paused.status !== 'paused' || paused.milestones.length === 0) return;
-    if (isGenerating || autonomy.isRunning || team.isRunning) return;
+    if (isGenerating || autonomy.isRunning) return;
     if (!desktop || !nativeWorkspaceId || !workspaceRootPath) {
       setToast('A paused run continues in the folder it started in.');
       window.setTimeout(() => setToast(null), 5000);
@@ -2741,7 +2685,6 @@ export function useOrchestrationController({
     autonomy.resume();
   }, [
     autonomy,
-    team,
     isGenerating,
     desktop,
     nativeWorkspaceId,
@@ -2760,7 +2703,6 @@ export function useOrchestrationController({
     activeStatusMessage,
     resumeSnapshot,
     autonomy,
-    team,
     chatDispatchLockRef,
     handleSend,
     handleChatSend,

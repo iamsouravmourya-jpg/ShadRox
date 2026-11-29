@@ -174,10 +174,6 @@ export function detectIntentToolBundles(input: TurnIntentInput): Set<ToolBundleC
   if (input.terminalAwaitingInput) bundles.add('terminal');
   const multiCue = Boolean(input.multiFileSignal) || hasMultiDirectoryOrModuleCue(prompt);
   if (multiCue) bundles.add('apply_patch');
-  // Multi-file / multi-module work is exactly when parallel read-only scouts pay
-  // off: auto-enable the interaction bundle (spawn_subagent) without bloating the
-  // lean core bundle every other execution turn carries.
-  if (multiCue) bundles.add('interaction');
 
   for (const [bundle, pattern] of BUNDLE_RULES) {
     if (!pattern.test(prompt)) continue;
@@ -283,4 +279,16 @@ export function classifyTurnIntent(input: TurnIntentInput): TurnIntentResult {
     effectivePermissionMode: 'agent',
     reason: 'execution, build, debug, or modification intent'
   };
+}
+
+/**
+ * Lightweight composer-side check: does this draft read like a build/change
+ * request? Used to warn when the user is in a read-only mode (Ask/Plan) but
+ * typed something that needs Code mode. Mirrors the execution signal the
+ * classifier uses, without the full workspace context.
+ */
+export function promptLooksMutating(prompt: string): boolean {
+  const text = prompt.trim();
+  if (!text) return false;
+  return EXECUTION_IMPERATIVE_RE.test(text) || FILE_PATH_OR_EXT_RE.test(text);
 }

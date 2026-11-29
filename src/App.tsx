@@ -91,7 +91,8 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [updaterStatus, setUpdaterStatus] = useState<UpdaterStatus | null>(null);
   const [refineMode, setRefineMode] = useState<RefineMode>('code');
-  const permissionMode: PermissionMode = 'agent';
+  // Code is the default build mode; Plan and Ask are read-only (no writes).
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>('agent');
 
   const [quickOpenMode, setQuickOpenMode] = useState<'files' | 'content' | 'commands' | null>(null);
   const [askUserPrompt, setAskUserPrompt] = useState<AskUserPrompt | null>(null);
@@ -917,6 +918,8 @@ export default function App() {
             canUndoRefine={governance.canUndoRefine}
             refineMode={refineMode}
             onRefineModeChange={setRefineMode}
+            permissionMode={permissionMode}
+            onPermissionModeChange={setPermissionMode}
             models={byok.models}
             selectedModel={byok.selectedModel}
             onSelectModel={byok.selectModel}
@@ -964,8 +967,7 @@ export default function App() {
                         workspaceRootPath &&
                         byok.activeKey &&
                         !orchestration.isGenerating &&
-                        !orchestration.autonomy.isRunning &&
-                        !orchestration.team.isRunning
+                        !orchestration.autonomy.isRunning
                     ),
                     onResume: orchestration.handleResumeBackgroundRun,
                     onDismiss: orchestration.handleDismissBackgroundResume

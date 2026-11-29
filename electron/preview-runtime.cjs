@@ -269,12 +269,20 @@ function getRunArgs(manager, script, scriptCommand, portOverride) {
   // Next.js deliberately gets no --hostname: bound to its own default it serves
   // the HMR websocket from the same origin the pane loads, so hot reload keeps
   // working in preview instead of being blocked as a cross-origin request.
+  if (portOverride && getPortOverrideStrategy(scriptCommand) === 'flag') {
+    if (isNext) {
+      // Next.js 16 treats `-p` after a `--` separator as a project directory
+      // ("Invalid project directory provided: ...\-p"), so the port flag must be
+      // appended WITHOUT the `--` shim. Other managers/CLIs keep the separator.
+      args.push('-p', String(portOverride));
+      if (extra.length > 0) args.push('--', ...extra);
+      return args;
+    }
+    extra.push('--port', String(portOverride));
+  }
   // Appended last so it wins over the port the script pins for itself, but
   // only for CLIs that parse the flag; `node server.js --port 4000` would just
   // add ignored argv entries while the PORT env override below does the work.
-  if (portOverride && getPortOverrideStrategy(scriptCommand) === 'flag') {
-    extra.push(isNext ? '-p' : '--port', String(portOverride));
-  }
   if (extra.length > 0) args.push('--', ...extra);
   return args;
 }

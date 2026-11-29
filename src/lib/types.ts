@@ -4,7 +4,7 @@ import type { RequestEnvelope } from './requestEnvelope';
 
 export type TabType = 'CODE' | 'PREVIEW' | 'PLAN' | 'PLUGINS' | 'AGENTS' | 'AUTOMATIONS';
 
-export type SettingsTab = 'CHAT' | 'GITHUB' | 'SECRETS' | 'TOOLS';
+export type SettingsTab = 'CHAT' | 'GITHUB' | 'SECRETS' | 'TOOLS' | 'BILLING';
 
 /**
  * Local-embedding retrieval state shown in the chat toolbar. `unavailable`
@@ -149,9 +149,9 @@ export interface ChatMessage {
   };
   /** True when the stream died mid-way and can be continued without losing output. */
   resumable?: boolean;
-  /** An automatic run/team turn, rendered inline instead of a separate panel. */
+  /** An automatic run turn, rendered inline instead of a separate panel. */
   orchestration?: {
-    kind: 'autonomy' | 'team';
+    kind: 'autonomy';
     status: 'planning' | 'running' | 'done' | 'failed' | 'paused' | 'stopped';
     /** Why Auto escalated this request instead of answering it directly. */
     reason: string;

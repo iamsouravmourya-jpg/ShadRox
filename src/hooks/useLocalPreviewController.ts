@@ -229,6 +229,16 @@ export function useLocalPreviewController({
     return () => window.removeEventListener(PREVIEW_AGENT_CONTROL_EVENT, onAgentControl);
   }, [desktop, nativeWorkspaceId]);
 
+  // A main-process preview:reload (e.g. from the agent's preview_control reload)
+  // reuses the same CustomEvent channel so PreviewPane remounts the iframe and
+  // the dev-server process keeps running.
+  useEffect(() => {
+    if (!desktop || typeof desktop.onPreviewReload !== 'function') return;
+    return desktop.onPreviewReload(() => {
+      window.dispatchEvent(new CustomEvent(PREVIEW_AGENT_CONTROL_EVENT, { detail: { action: 'reload' } }));
+    });
+  }, [desktop]);
+
   const startLocalPreview = useCallback(async (approval?: PreviewApprovalRequest, project?: PreviewProjectCandidate) => {
     if (!desktop || !nativeWorkspaceId) return;
     const attempt = ++previewStartAttemptRef.current;

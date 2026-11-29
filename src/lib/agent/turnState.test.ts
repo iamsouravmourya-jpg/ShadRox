@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   beginTurn, endTurn, getTurn, resetTurns, noteRead, noteWrite, noteUnknownWrite, noteVerification,
-  hasMutations, isDocsOnlyTurn, satisfyingVerification, needsVerification, changedPathList, verificationDemand
+  hasMutations, isDocsOnlyTurn, satisfyingVerification, needsVerification, changedPathList, verificationDemand,
+  noteSessionRead, sessionReadHash, isSessionReadFresh, clearSessionReads
 } from './turnState';
 
 test.afterEach(() => resetTurns());
@@ -109,4 +110,22 @@ test('a read-only turn never needs verification', () => {
   noteRead(turn, 'a.ts');
   assert.equal(hasMutations(turn), false);
   assert.equal(needsVerification(turn), false);
+});
+
+test('session read cache survives across turns and is keyed by workspace', () => {
+  const first = beginTurn('ws', 'ask one', { scaffold: false, addPage: false });
+  noteRead(first, 'src/a.ts', 'hash-1');
+  endTurn('ws');
+
+  // A later turn sees the cached hash without re-reading.
+  assert.equal(sessionReadHash('ws', 'src/a.ts'), 'hash-1');
+  assert.equal(isSessionReadFresh('ws', 'src/a.ts', 'hash-1'), true);
+  assert.equal(isSessionReadFresh('ws', 'src/a.ts', 'hash-2'), false, 'changed bytes are not fresh');
+  assert.equal(sessionReadHash('other', 'src/a.ts'), undefined, 'workspaces never collide');
+
+  noteSessionRead('ws', 'src/a.ts', 'hash-2');
+  assert.equal(isSessionReadFresh('ws', 'src/a.ts', 'hash-2'), true);
+
+  clearSessionReads('ws');
+  assert.equal(sessionReadHash('ws', 'src/a.ts'), undefined);
 });

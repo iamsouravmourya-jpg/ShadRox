@@ -63,6 +63,46 @@ export interface AgentTurnState {
 const turns = new Map<string, AgentTurnState>();
 let nextTurnToken = 1;
 
+/**
+ * Session-level read cache: workspaceId+path -> FNV-1a content hash of the last
+ * read. A file read in a prior turn whose on-disk hash is unchanged satisfies
+ * read-before-write without a fresh read, so follow-up turns and 429 retries do
+ * not re-read identical bytes. Lives for the whole session (not one turn) and is
+ * cleared only by `clearSessionReads` (tests / explicit reset).
+ */
+const sessionVerifiedReads = new Map<string, string>();
+
+function sessionReadKey(workspaceId: string, path: string): string {
+  return `${workspaceId}\u0000${path}`;
+}
+
+export function noteSessionRead(workspaceId: string, path: string, contentHash: string): void {
+  if (!contentHash) return;
+  sessionVerifiedReads.set(sessionReadKey(workspaceId, path), contentHash);
+}
+
+export function sessionReadHash(workspaceId: string, path: string): string | undefined {
+  return sessionVerifiedReads.get(sessionReadKey(workspaceId, path));
+}
+
+/** True when the file was read before and its current hash matches that read. */
+export function isSessionReadFresh(workspaceId: string, path: string, currentHash: string): boolean {
+  if (!currentHash) return false;
+  return sessionVerifiedReads.get(sessionReadKey(workspaceId, path)) === currentHash;
+}
+
+/** Test seam / explicit reset: drop session read hashes (optionally one workspace). */
+export function clearSessionReads(workspaceId?: string): void {
+  if (workspaceId === undefined) {
+    sessionVerifiedReads.clear();
+    return;
+  }
+  const prefix = `${workspaceId}\u0000`;
+  for (const key of [...sessionVerifiedReads.keys()]) {
+    if (key.startsWith(prefix)) sessionVerifiedReads.delete(key);
+  }
+}
+
 export function beginTurn(workspaceId: string, userAsk: string, intent: { scaffold: boolean; addPage: boolean }): AgentTurnState {
   const turn: AgentTurnState = {
     workspaceId,
@@ -102,6 +142,7 @@ export function getTurn(workspaceId: string | null): AgentTurnState | null {
 /** Test seam: drop every registry entry. */
 export function resetTurns(): void {
   turns.clear();
+  sessionVerifiedReads.clear();
 }
 
 export function hasTurnRead(turn: AgentTurnState, path: string): boolean {
@@ -110,7 +151,10 @@ export function hasTurnRead(turn: AgentTurnState, path: string): boolean {
 
 export function noteRead(turn: AgentTurnState, path: string, contentHash?: string): void {
   turn.reads.add(path);
-  if (contentHash !== undefined) turn.readHashes.set(path, contentHash);
+  if (contentHash !== undefined) {
+    turn.readHashes.set(path, contentHash);
+    noteSessionRead(turn.workspaceId, path, contentHash);
+  }
 }
 
 export function noteWrite(turn: AgentTurnState, paths: string[], created: string[] = []): void {

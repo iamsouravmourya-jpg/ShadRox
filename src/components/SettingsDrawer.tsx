@@ -65,7 +65,8 @@ const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: 'CHAT', label: 'Models & Keys' },
   { id: 'GITHUB', label: 'GitHub Sync' },
   { id: 'SECRETS', label: 'Secrets Vault' },
-  { id: 'TOOLS', label: 'MCP Tools' }
+  { id: 'TOOLS', label: 'MCP Tools' },
+  { id: 'BILLING', label: 'Plans & Billing' }
 ];
 
 async function postJson<TResponse>(url: string, body: unknown): Promise<TResponse> {
@@ -718,6 +719,61 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
           )}
 
           {activeTab === 'TOOLS' && <McpToolsSection workspaceId={workspaceId} />}
+
+          {activeTab === 'BILLING' && (
+            <div className="space-y-4">
+              <div>
+                <h3 className="text-sm font-semibold text-ink">Plans & Billing</h3>
+                <p className="mt-1 text-[11.5px] text-ink-3">
+                  Choose the plan that fits. Billing is managed on the ShadRox website — nothing is charged inside the app.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-accent-line bg-accent-soft/40 p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[13px] font-semibold text-ink">Free · BYOK</span>
+                  <span className="rounded-md border border-accent-line bg-surface px-1.5 py-px font-mono text-[9.5px] uppercase tracking-wide text-accent">
+                    Current
+                  </span>
+                </div>
+                <p className="mt-1 text-[11.5px] text-ink-2">
+                  Bring your own API key (Gemini, Groq, or a custom endpoint). The full single-agent coding loop is included.
+                </p>
+                <ul className="mt-2 space-y-1 text-[11.5px] text-ink-2">
+                  <li>• Full read / plan / build coding loop</li>
+                  <li>• Your own provider keys and models</li>
+                  <li>• Unlimited local turns</li>
+                </ul>
+              </div>
+
+              <div className="rounded-xl border border-line bg-surface-2/60 p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[13px] font-semibold text-ink">Starter</span>
+                  <span className="rounded-md border border-line bg-surface px-1.5 py-px font-mono text-[9.5px] uppercase tracking-wide text-ink-4">
+                    Coming soon
+                  </span>
+                </div>
+                <p className="mt-1 text-[11.5px] text-ink-2">
+                  A managed plan for teams and heavier workloads. Agents and multi-agent teams are not part of Starter.
+                </p>
+                <div className="mt-2 flex items-baseline gap-1">
+                  <span className="text-lg font-semibold text-ink">₹649</span>
+                  <span className="text-[11px] text-ink-4">/ month</span>
+                </div>
+                <button
+                  type="button"
+                  disabled
+                  className="mt-3 w-full cursor-not-allowed rounded-lg border border-line bg-surface px-3 py-1.5 text-[11.5px] font-semibold text-ink-4 opacity-70"
+                >
+                  Coming soon
+                </button>
+              </div>
+
+              <p className="text-[10.5px] text-ink-4">
+                Plan selection and payments will be available on the ShadRox website. This panel is a preview only.
+              </p>
+            </div>
+          )}
         </div>
       </aside>
     </div>

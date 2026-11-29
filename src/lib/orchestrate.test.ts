@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { decideOrchestration, type OrchestrationInput } from './orchestrate';
+import { decideOrchestration, toolRoundCapForPrompt, type OrchestrationInput } from './orchestrate';
 
 function input(overrides: Partial<OrchestrationInput> = {}): OrchestrationInput {
   return {
@@ -68,15 +68,15 @@ describe('decideOrchestration strict mode routing', () => {
     assert.equal(decision.kind, 'chat');
   });
 
-  it('routes to Specialist Team ONLY when permissionMode is explicitly team', () => {
+  it('never routes to a Specialist Team (team feature removed) even if permissionMode is team', () => {
     const decision = decideOrchestration(
       input({
         permissionMode: 'team',
         prompt: 'Implement the checkout flow across UI, API, and database schema.'
       })
     );
-    assert.equal(decision.kind, 'team');
-    assert.match(decision.reason, /Team mode selected/i);
+    assert.ok(decision.kind === 'chat' || decision.kind === 'autonomy');
+    assert.notEqual(decision.kind, 'team' as never);
   });
 
   it('routes complex mode substantive edits to autonomy without ever escalating to team', () => {
@@ -101,5 +101,20 @@ describe('decideOrchestration strict mode routing', () => {
         .kind,
       'chat'
     );
+  });
+});
+
+describe('toolRoundCapForPrompt', () => {
+  it('tightens the cap for a short single-file fix request', () => {
+    assert.equal(toolRoundCapForPrompt('fix the preview', 60), 25);
+    assert.equal(toolRoundCapForPrompt('repair the login bug', 60), 25);
+    assert.equal(toolRoundCapForPrompt('correct typo in header.tsx', 60), 25);
+  });
+
+  it('keeps the full budget for long or multi-file prompts', () => {
+    assert.equal(toolRoundCapForPrompt('fix the preview and also the login and the dashboard and the settings page', 60), 60);
+    assert.equal(toolRoundCapForPrompt('fix bug in a.ts and b.ts', 60), 60);
+    assert.equal(toolRoundCapForPrompt('explain how the auth flow works across the codebase', 60), 60);
+    assert.equal(toolRoundCapForPrompt('', 60), 60);
   });
 });

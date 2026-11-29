@@ -103,7 +103,7 @@ export const TOOL_CATEGORY_MAP: Record<ToolBundleCategory, readonly string[]> = 
   review: ['diff_review'],
   jobs: ['job_control'],
   terminal: ['terminal_state', 'terminal_answer'],
-  interaction: ['ask_user', 'spawn_subagent'],
+  interaction: ['ask_user'],
   mcp: []
 };
 
@@ -228,7 +228,9 @@ export function isToolEnabledInContext(toolName: string, state: WorkspaceToolCon
     if (toolName === 'diff_review') return activeBundles.has('review');
     if (toolName === 'job_control') return state.activeJobCount > 0 || activeBundles.has('jobs');
     if (toolName === 'terminal_state') return state.hasActiveTerminal === true || state.terminalAwaitingInput || activeBundles.has('terminal');
-    if (toolName === 'ask_user' || toolName === 'spawn_subagent') return activeBundles.has('interaction');
+    if (toolName === 'ask_user') return activeBundles.has('interaction');
+    // spawn_subagent is unwired (dead code): never enabled in any context.
+    if (toolName === 'spawn_subagent') return false;
     return false;
   }
 
@@ -279,8 +281,12 @@ export function isToolEnabledInContext(toolName: string, state: WorkspaceToolCon
   if (toolName === 'diff_review') {
     return activeBundles.has('review');
   }
-  if (toolName === 'ask_user' || toolName === 'spawn_subagent') {
+  if (toolName === 'ask_user') {
     return activeBundles.has('interaction');
+  }
+  // spawn_subagent is unwired (dead code): never enabled in any context.
+  if (toolName === 'spawn_subagent') {
+    return false;
   }
 
   return true;

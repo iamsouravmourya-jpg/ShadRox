@@ -16,7 +16,7 @@ test('debugger_state has been removed from the active built-in tools', () => {
 });
 
 test('the tool registry holds thirty-eight active tools including write, preview, and upgrade tools', () => {
-  assert.equal(TOOL_DEFINITIONS.length, 38);
+  assert.equal(TOOL_DEFINITIONS.length, 37);
   assert.equal(TOOL_DEFINITIONS.filter((tool) => tool.name === 'debugger_state').length, 0);
   assert.equal(TOOL_DEFINITIONS.filter((tool) => tool.name === 'write_file').length, 1);
   assert.equal(TOOL_DEFINITIONS.filter((tool) => tool.name === 'edit_file').length, 1);
@@ -28,7 +28,7 @@ test('the tool registry holds thirty-eight active tools including write, preview
   for (const name of [
     'apply_patch', 'read_files', 'patch_lines', 'verify', 'test_changed', 'unlock_tools',
     'memory_read', 'memory_note', 'find_references', 'go_to_definition', 'rename_symbol', 'get_dependents',
-    'semantic_search', 'web_search', 'fetch_url', 'preview_inspect', 'ask_user', 'spawn_subagent', 'diff_review',
+    'semantic_search', 'web_search', 'fetch_url', 'preview_inspect', 'ask_user', 'diff_review',
     'find_by_glob', 'git_diff'
   ]) {
     assert.equal(TOOL_DEFINITIONS.filter((tool) => tool.name === name).length, 1, `${name} is registered once`);
@@ -40,7 +40,7 @@ test('preview_control is exposed to native providers with an action enum', () =>
   const entry = nativeToolDefinitions().find((tool) => tool.name === 'preview_control');
   assert.ok(entry, 'a built-in without a native schema is invisible to function-calling providers');
   const schema = entry.parameters as { properties: { action: { enum: string[] } }; required: string[] };
-  assert.deepEqual(schema.properties.action.enum, ['start', 'stop', 'restart', 'status']);
+  assert.deepEqual(schema.properties.action.enum, ['start', 'stop', 'restart', 'reload', 'status']);
   assert.deepEqual(schema.required, ['action']);
 });
 

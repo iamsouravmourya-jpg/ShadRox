@@ -209,7 +209,7 @@ test('handlePreviewInspect validates actions and refuses without the bridge', as
   assert.equal(dom.ok, true);
   assert.ok(dom.content.includes('<div id="root">hi</div>'));
   const mobile = await wt.handlePreviewInspect('ws', { action: 'mobile' });
-  assert.equal(mobile.ok, true);
+  assert.equal(mobile.ok, false, 'horizontal overflow is surfaced as ok:false');
   assert.match(mobile.content, /Mobile overflow/);
   assert.match(mobile.content, /820px exceeds the 375px viewport/);
   assert.match(mobile.content, /div\.hero/);

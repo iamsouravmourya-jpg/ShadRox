@@ -498,6 +498,13 @@ export async function handlePreviewInspect(workspaceId: string, args: Record<str
   }
   try {
     const response = await desktop.previewInspect(workspaceId, { action: action as PreviewInspectAction, selector, text });
+    // Mobile is special: the inspector now returns ok:false on horizontal
+    // overflow (with geometry attached), so evaluate it before the generic
+    // failure bail and report the verdict + offenders instead of a bare error.
+    if (action === 'mobile' && response && response.mobileOverflow) {
+      const result = evaluateMobileOverflow(response.mobileOverflow);
+      return { ok: result.ok, content: formatMobileOverflow(result) };
+    }
     if (!response || response.ok !== true) {
       const message = response?.error || 'preview_inspect failed without a reason.';
       return { ok: false, content: message, error: message };
@@ -537,10 +544,6 @@ export async function handlePreviewInspect(workspaceId: string, args: Record<str
     }
     if (action === 'click') {
       return { ok: true, content: response.clicked ? `Clicked the first "${selector}" (<${response.tag ?? '?'}>) in the preview.` : `Nothing was clicked: "${selector}" was not found.` };
-    }
-    if (action === 'mobile') {
-      const result = evaluateMobileOverflow(response.mobileOverflow);
-      return { ok: true, content: formatMobileOverflow(result) };
     }
     return { ok: true, content: response.typed ? `Typed ${text?.length ?? 0} character(s) into the first "${selector}" (<${response.tag ?? '?'}>) and dispatched input/change events.` : `Nothing was typed: "${selector}" was not found or is not an input.` };
   } catch (error) {

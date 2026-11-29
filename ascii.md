@@ -308,7 +308,7 @@ Legend:
     run_command       (2033)  shell via desktop bridge, risk-tiered,
                              background after 30s, failure receipts
     verify            (1888)  typecheck/build/test; modified vs pre-existing
-    preview_control   (2175)  start/stop/restart/status live preview
+    preview_control   (2175)  start/stop/restart/reload/status live preview
     terminal_answer   (2319)  input to interactive terminal (approval)
     job_control       (2108)  list/read_output/status/stop background jobs
 
@@ -527,7 +527,9 @@ Legend:
     Geometry read (no nav/mutate)         VERIFIED   buildMobileScript (scrollWidth vs innerWidth)
     TRUE 375x812 emulation + restore      VERIFIED   buildResize/Restore/Reflow + finally (preview-inspect.cjs)
     Gate 5 behavior wiring                VERIFIED   tools.ts verify -> gateChecks.behavior (allOk=false on fail)
-    Pure verdict + formatter              VERIFIED   evaluateMobileOverflow/formatMobileOverflow (+tests)
+     Pure verdict + formatter              VERIFIED   evaluateMobileOverflow/formatMobileOverflow (+tests)
+     Mobile ok:false at source (overflow)  VERIFIED   preview-inspect.cjs 'mobile' + webTools (ok=result.ok)
+     preview_control reload (no restart)   VERIFIED   tools.ts + previewRuntimeIpc.cjs + PreviewPane (+tests)
   Interactive/persistence verify rule     VERIFIED   promptDiscipline.ts (click-to-open / reload-before-finish)
   Secret-display refusal rule             VERIFIED   promptDiscipline.ts (no raw env/keys UI; Configured/Missing)
 
@@ -562,12 +564,23 @@ Legend:
     verify tool (tools.ts ~L2026)
       |-- run manifest scripts + diagnostics  -> errors/failedTests
       |-- best-effort previewInspect{mobile}  -> [resize 375x812 -> reflow -> measure -> restore]
-      |        ok=false -> allOk=false ; gateChecks.behavior={ran,ok,detail}
+      |        inspector now returns ok:false at the SOURCE on scrollWidth>clientWidth
+      |        (1px tolerance + non-empty offenders, mirrors mobileOverflow.ts) with
+      |        {scrollWidth,clientWidth,offendingSelectors} attached -> allOk=false ;
+      |        gateChecks.behavior={ran,ok,detail}. webTools.handlePreviewInspect evaluates
+      |        mobile BEFORE the generic ok!==true bail so offenders are never swallowed.
       v
     evaluateVerificationGates -> verdict  (FAIL > NOT_RUN > PASS>all-skipped=NOT_RUN)
       |
     finish (toolLoop.ts controlOutcome L397)
       verified = docsOnly?false : mutated?(satisfying.ok) : (details.verified??true)
+
+    preview_control reload (tools.ts + previewRuntimeIpc.cjs + preload + PreviewPane):
+      action 'reload' -> desktop.reloadPreview(ws) -> ipc 'preview:reload' -> main sends
+      'preview:reload' to renderer -> useLocalPreviewController re-dispatches the
+      PREVIEW_AGENT_CONTROL_EVENT -> PreviewPane bumps manualReloadKey -> iframe remounts.
+      The dev-server process is LEFT RUNNING (no stop/start), so localStorage/session
+      on the preview origin survives -> clean persistence check after a change.
 
     streamOnce (controller ~L730)        instant-tweak (~L948)
       while(true){                        while(candidate){
@@ -622,7 +635,7 @@ Legend:
      longer re-walks every chunk. MAX_BM25_ENTRIES byte cap; invalidation bumps
      updatedAt so the table rebuilds only on real change.
 
-   STATUS (OryTree pass, typecheck + 2618 tests + vite build green):
+   STATUS (OryTree pass, typecheck + 2644 tests + vite build green):
      Incremental FileTags hash cache         VERIFIED   repoMap.ts extractFileTagsCached (LRU)
      OryTree domain grouping + badges        VERIFIED   repoMap.ts buildOryTree/renderOryTree
      Live OryTree wiring (not legacy map)    VERIFIED   useContextBuilder.ts buildOryTree+renderOryTree
@@ -693,5 +706,74 @@ Legend:
       `-- payloads > 1.5 MB  -> skips localStorage quota; persists FNV-1a enveloped snapshots (<=16 MiB)
             for both semantic-index (semanticIndex.ts) and ory-tags (agent/repoMap.ts),
             hydrated early by useRepoMapFiles (useRepoMap.ts) with per-file FNV-1a validation.
+
+  ── End of file ──
+
+================================================================================
+19. TEAM REMOVED, SUBAGENTS UNWIRED, BILLING/PLANS UI (2026-11-28)
+================================================================================
+  BIG-CHANGE PASS (typecheck + vite build + 2531 tests green, 1 skipped):
+
+  (A) SPECIALIST TEAM (4 agents + coordinator) — FULLY DELETED
+      Deleted modules + tests: agents/team-run, teamStore, plan, ports, events,
+        roles (4-specialist roster), targetCheck; hooks/useTeamRun.ts.
+      Trimmed shared files: runView.ts (teamRows/teamRunView/runViewFor/statusOfTeam
+        removed, autonomy-only), global types.ts orchestration.kind -> 'autonomy',
+        orchestrate.ts OrchestrationKind -> 'chat'|'autonomy' (team routing gone).
+      Controller (useOrchestrationController.ts): `team` object + all team branches
+        removed; App.tsx / ChatPanel / AssistantActivityView team UI removed.
+      Inert leftovers kept to protect the base: agents/types.ts team type defs +
+        a dead team-snapshot restore branch in autonomy/background.ts (never reached).
+
+  (B) SUBAGENTS (2 parallel scouts) — DEAD-CODED (kept for future re-wire)
+      subagent.ts + subagent.test.ts files KEPT. Unwired so never called:
+        tools.ts: spawn_subagent removed from TOOL_DEFINITIONS/SCHEMAS/effects/dispatch
+          (ask_user kept); toolGatekeeper.ts: spawn_subagent always disabled;
+        runPolicy.ts: multi-file auto-enable of interaction bundle removed;
+        promptDiscipline.ts: PARALLEL SCOUTS rule removed.
+      Parallel-cap loop test skipped until re-wired.
+
+  (C) BILLING / PLANS (UI only — no DB, no Razorpay, website-controlled)
+      New Settings tab 'BILLING' (SettingsDrawer.tsx): Free·BYOK (current) +
+        Starter ₹649 /month "Coming soon" (disabled). Agents & teams NOT in Starter.
+      "Upgrade plan" button added left of the Auto-apply (auto-save) control in the
+        Changes card (ChatPanel.tsx) -> opens the BILLING tab.
+
+  ── End of file ──
+
+================================================================================
+18. MODE TOGGLE + CROSS-TURN READ CACHE + TIERED VERIFICATION (2026-11-28)
+================================================================================
+  THREE SURGICAL IMPROVEMENTS (typecheck + vite build + targeted tests green):
+
+  (1) EXPLICIT MODE TOGGLE  (Ask | Plan | Build)  -- kills keyword-guess mode drift
+      ChatPanel.tsx composer toolbar: segmented control, order Code(top) / Plan(mid) / Ask(bot)
+        Code  -> permissionMode 'agent'  (read/write/execute, DEFAULT)
+        Plan  -> 'plan'  (architecture with the user, NO code)
+        Ask   -> 'ask'   (Q&A about the code, NO code)
+      App.tsx: permissionMode is now useState('agent') (was hardcoded), passed to ChatPanel.
+      Read-only notice: in Ask/Plan, a mutating draft (promptLooksMutating) shows a
+        one-click "Switch to Code" action BEFORE any multi-step loop runs.
+      runPolicy.ts :: promptLooksMutating() (reuses EXECUTION_IMPERATIVE_RE + FILE_PATH_OR_EXT_RE).
+      Writes already gated in useOrchestrationController.ts (callerPermission !== ask/plan).
+
+  (2) CROSS-TURN FNV-1a READ CACHE  (turnState.ts sessionVerifiedReads)
+      sessionVerifiedReads: Map<workspaceId+path, fnv1aHash>  -- lives for the whole session.
+      noteRead(turn, path, hash) now also records the session hash; read_file / read_many
+        pass fnv1aHash(content). The write gate (tools.ts) treats a file whose on-disk hash
+        matches a prior-turn read as satisfying read-before-write -- no forced re-read on
+        follow-up turns or after a transient 429 retry. Helpers: noteSessionRead /
+        sessionReadHash / isSessionReadFresh / clearSessionReads (resetTurns clears all).
+      Partial-turn checkpoint: completed tool outputs already persist in resume.messages on
+        provider_error (toolLoop.ts RESUMABLE_STOPS); transient 429/timeout retry lives in
+        ai.ts planRetry, so retries resume instead of repeating finished work.
+
+  (3) TIERED BRUTAL-HONESTY VERIFICATION  (full Gates 0-6 ONLY when mutated === true)
+      needsVerification(turn) is false for read-only AND docs-only turns (turnState.ts),
+        so the finish gate never demands a full typecheck/build for them.
+      Finish clamp (toolLoop.ts ~402): docsOnly -> verified:false; mutated -> satisfying.ok;
+        non-mutating -> details.verified. Full verify tool (Gates 0-6, tools.ts) runs only
+        when a mutating, non-docs turn is unverified; read-only/docs rely on cached hashes
+        + LSP problems. (Tiering pre-existed; confirmed intact, not duplicated.)
 
   ── End of file ──

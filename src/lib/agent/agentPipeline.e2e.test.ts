@@ -203,7 +203,7 @@ test('E2E 1: Simple UI Edit stays in Agent single-loop (no unwanted Specialist T
   });
   assert.equal(agentDecision.kind, 'chat');
 
-  // Team mode ONLY runs when explicitly selected by user
+  // Team feature removed: permissionMode 'team' no longer routes to a Specialist Team.
   const teamDecision = decideOrchestration({
     prompt: 'Update button styling across the primary navigation and settings views',
     mode: 'code',
@@ -213,7 +213,7 @@ test('E2E 1: Simple UI Edit stays in Agent single-loop (no unwanted Specialist T
     canRun: true,
     busy: false
   });
-  assert.equal(teamDecision.kind, 'team');
+  assert.ok(teamDecision.kind === 'chat' || teamDecision.kind === 'autonomy');
 
   await withTempWorkspace(async (rootDir) => {
     await fs.mkdir(path.join(rootDir, 'src'), { recursive: true });

@@ -601,13 +601,18 @@ function registerPreviewInspect({ ipcMain, app, BrowserWindow, nativeImage, getW
           const result = await runFrameScript(frame, buildMobileScript(), 'mobile');
           if (!result || typeof result !== 'object') return { ok: false, error: 'The preview did not return a mobile layout result.' };
           if (result.error) return { ok: false, error: clipText(result.error, 500) };
+          const scrollWidth = Math.max(0, Math.round(Number(result.scrollWidth) || 0));
+          const clientWidth = Math.max(0, Math.round(Number(result.clientWidth) || 0));
+          const offendingSelectors = Array.isArray(result.offendingSelectors)
+            ? result.offendingSelectors.filter((s) => typeof s === 'string' && s.length > 0).slice(0, MAX_MOBILE_OFFENDERS)
+            : [];
+          // Mirror src/lib/agents/mobileOverflow.ts (1px sub-pixel tolerance): the
+          // probe fails explicitly on horizontal overflow instead of leaving the
+          // caller to compare raw numbers.
+          const overflow = scrollWidth > clientWidth + 1 || offendingSelectors.length > 0;
           return {
-            ok: true,
-            mobileOverflow: {
-              scrollWidth: Number(result.scrollWidth) || 0,
-              clientWidth: Number(result.clientWidth) || 0,
-              offendingSelectors: Array.isArray(result.offendingSelectors) ? result.offendingSelectors.slice(0, MAX_MOBILE_OFFENDERS) : []
-            }
+            ok: !overflow,
+            mobileOverflow: { scrollWidth, clientWidth, offendingSelectors }
           };
         } finally {
           if (resized) {

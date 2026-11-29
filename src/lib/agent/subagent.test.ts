@@ -237,7 +237,10 @@ test('spawn_subagent validates its task and refuses without a key when no stream
   assert.ok(noKey.error?.includes('BYOK'));
 });
 
-test('tool loop runs at most 2 subagents in parallel and caps the 3rd in the same round', async () => {
+// Subagents are unwired (dead code) as of the billing/plans pass: spawn_subagent is
+// no longer advertised or dispatched, so the parallel-scout loop cannot run. Re-enable
+// this test when the 2-agent scout feature is wired back in.
+test.skip('tool loop runs at most 2 subagents in parallel and caps the 3rd in the same round', async () => {
   let concurrent = 0;
   let maxConcurrent = 0;
   sa.configureSubagentStream(async () => {
@@ -331,26 +334,25 @@ test('conversational and advisory turns are unaffected; scouts are execution-onl
 
   const exec = classifyTurnIntent({ prompt: 'build and fix the app' });
   assert.equal(exec.kind, 'execution');
-  // A plain execution turn keeps the lean core bundle (no scout bloat).
+  // spawn_subagent is unwired (dead code): never enabled, even on execution turns.
   assert.equal(
     isToolEnabledInContext(
       'spawn_subagent',
       ctx({ turnIntent: 'execution', enabledBundles: new Set(exec.enabledBundles), unlockedBundles: new Set<string>(), isReadOnlyTurn: false }) as never
     ),
     false,
-    'a single-file execution turn does not bloat the core bundle with scouts'
+    'spawn_subagent stays disabled on execution turns'
   );
-  // Multi-file / multi-module work auto-enables the interaction bundle (scouts).
+  // Multi-file / multi-module work no longer auto-enables the interaction bundle for scouts.
   const multi = classifyTurnIntent({ prompt: 'refactor the app across modules', multiFileSignal: true });
   assert.equal(multi.kind, 'execution');
-  assert.ok(multi.enabledBundles.has('interaction'), 'multi-file work enables the interaction bundle');
   assert.equal(
     isToolEnabledInContext(
       'spawn_subagent',
       ctx({ turnIntent: 'execution', enabledBundles: new Set(multi.enabledBundles), unlockedBundles: new Set<string>(), isReadOnlyTurn: false }) as never
     ),
-    true,
-    'multi-file execution turns expose spawn_subagent'
+    false,
+    'multi-file execution turns never expose spawn_subagent'
   );
 });
 

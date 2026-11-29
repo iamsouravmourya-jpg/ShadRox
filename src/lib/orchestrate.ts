@@ -1,6 +1,31 @@
 import { classifyTurnIntent, type PermissionMode } from './agent/runPolicy';
 
 /**
+ * Tool-round cap for a turn. Small, well-scoped "fix this" requests get a tight
+ * budget so a cheap model cannot burn 35 steps / thousands of tokens circling a
+ * one-line bug; everything else keeps the full budget.
+ *
+ * A request counts as a small fix when it is short (<= 12 words), starts with a
+ * fix/repair-style verb, and names at most one file/area — the shape of "fix the
+ * preview", "repair the login bug", "correct the typo in header".
+ */
+export function toolRoundCapForPrompt(prompt: string, defaultCap: number): number {
+  const FIX_CAP = 25;
+  const text = String(prompt ?? '').trim();
+  if (!text) return defaultCap;
+  const words = text.split(/\s+/).filter(Boolean);
+  if (words.length > 12) return defaultCap;
+  const FIX_START = /^(?:fix|repair|correct|resolve|patch|debug|stop|prevent|handle|make|change|update|remove|add)\b/i;
+  if (!FIX_START.test(text)) return defaultCap;
+  // Two or more distinct file-ish tokens (paths, extensions, camelCase names)
+  // means it is not a single-point fix — keep the full budget.
+  const fileTokens = text.match(/\b[\w.-]+\.(?:tsx?|jsx?|mjs|cjs|json|css|scss|html|py|go|rs)\b/gi) ?? [];
+  const distinctFiles = new Set(fileTokens.map((token) => token.toLowerCase()));
+  if (distinctFiles.size > 1) return defaultCap;
+  return Math.min(FIX_CAP, defaultCap);
+}
+
+/**
  * Decides whether a typed request runs in the direct single-agent tool loop
  * ('chat'), the autonomous milestone runner ('autonomy'), or the specialist
  * team ('team').
@@ -15,7 +40,7 @@ import { classifyTurnIntent, type PermissionMode } from './agent/runPolicy';
  *    edits to the autonomous milestone runner.
  */
 
-export type OrchestrationKind = 'chat' | 'autonomy' | 'team';
+export type OrchestrationKind = 'chat' | 'autonomy';
 
 export interface OrchestrationInput {
   prompt: string;
@@ -81,20 +106,12 @@ export function decideOrchestration(input: OrchestrationInput): OrchestrationDec
   const prompt = input.prompt.trim();
 
   if (input.busy || !input.hasKey || !input.canRun) return chat();
-  // Ask and Plan modes are strictly read-only — never route them into Team or Autonomy.
+  // Ask and Plan modes are strictly read-only — never route them into Autonomy.
   if (input.mode === 'plan' || input.permissionMode === 'ask' || input.permissionMode === 'plan') return chat();
   if (prompt.length < 40) return chat();
   if (NO_EDIT.test(prompt)) return chat();
   if (QUESTION_START.test(prompt) && !ACTION.test(prompt)) return chat();
-  if (input.permissionMode !== 'team' && classifyTurnIntent({ prompt }).kind !== 'execution') return chat();
-
-  // Specialist Team runs ONLY when the user explicitly selected Team mode.
-  if (input.permissionMode === 'team') {
-    return {
-      kind: 'team',
-      reason: 'Team mode selected: coordinator and specialist agents will handle this task.'
-    };
-  }
+  if (classifyTurnIntent({ prompt }).kind !== 'execution') return chat();
 
   // Agent mode ('code' refine mode or explicit 'agent' permission mode) ALWAYS stays in the
   // direct single-agent loop (Read -> Plan/Edit -> Scoped Verify) — never auto-escalating.

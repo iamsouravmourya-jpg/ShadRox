@@ -256,6 +256,12 @@ export async function streamCustomEndpoint(
       if (typeof parsed?.model === 'string' && parsed.model.trim()) {
         servedModel = parsed.model.trim();
       }
+      if (parsed?.usage) {
+        // DEBUG: inspect the provider's real usage object. `prompt_tokens_details.
+        // cached_tokens > 0` means the upstream actually served a prompt-cache hit.
+        console.log('[prompt-cache] usage =', JSON.stringify(parsed.usage));
+        console.log('[prompt-cache] cached_tokens =', parsed.usage?.prompt_tokens_details?.cached_tokens ?? 0);
+      }
       usage = mergeOpenAiUsage(usage, parsed?.usage);
     });
 

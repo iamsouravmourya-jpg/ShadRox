@@ -18,7 +18,7 @@ import {
 import type { ViewportSize } from '../lib/types';
 import type { PreviewDocument } from '../lib/preview';
 import { parseRevealMessage, type RevealSourceTarget } from '../lib/previewSource';
-import type { DesktopPreviewOutput, DesktopPreviewState, PreviewProjectCandidate } from '../lib/desktop';
+import { PREVIEW_AGENT_CONTROL_EVENT, type DesktopPreviewOutput, type DesktopPreviewState, type PreviewProjectCandidate } from '../lib/desktop';
 import { BackendPreview } from './BackendPreview';
 import type { BehaviorEvent, PreviewRect } from '../lib/behavior/types';
 import { createBehaviorEvent } from '../lib/behavior/recorder';
@@ -219,6 +219,17 @@ export const PreviewPane = memo(function PreviewPane({
 }: PreviewPaneProps) {
   const [manualReloadKey, setManualReloadKey] = useState(0);
   const effectiveReloadKey = `${reloadKey}:${manualReloadKey}`;
+  // The agent's preview_control "reload" remounts the iframe (via the key) so the
+  // live page reloads WITHOUT tearing down the dev-server process — localStorage
+  // and session state on the preview origin survive the remount.
+  useEffect(() => {
+    const onAgentControl = (event: Event) => {
+      const action = (event as CustomEvent<{ action?: string }>).detail?.action;
+      if (action === 'reload') setManualReloadKey((key) => key + 1);
+    };
+    window.addEventListener(PREVIEW_AGENT_CONTROL_EVENT, onAgentControl);
+    return () => window.removeEventListener(PREVIEW_AGENT_CONTROL_EVENT, onAgentControl);
+  }, []);
   const [isConsoleOpen, setIsConsoleOpen] = useState(false);
   const [logs, setLogs] = useState<ConsoleEntry[]>([]);
   const iframeRef = useRef<HTMLIFrameElement>(null);

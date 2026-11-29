@@ -17,8 +17,7 @@
 
 import type { Milestone, MilestoneStatus, RunState, RunStatus } from '../autonomy/types';
 import { dedupePaths, hasTrackedPath } from '../paths';
-import { findAgent } from './roles';
-import type { TaskStatus, TeamState, TeamTask } from './types';
+import type { TaskStatus } from './types';
 
 export type RunViewStatus = 'planning' | 'running' | 'done' | 'failed' | 'paused' | 'stopped';
 
@@ -173,7 +172,7 @@ function filesOf(declared: readonly string[], touched: readonly string[], review
 }
 
 /** The one thing a user needs from a red row: which other row is the reason. */
-function blockerFor(task: TeamTask | Milestone, all: readonly (TeamTask | Milestone)[]): string | null {
+function blockerFor(task: Milestone, all: readonly Milestone[]): string | null {
   if (task.status === 'blocked') {
     const failing = task.dependsOn.find((id) => {
       const dependency = all.find((candidate) => candidate.id === id);
@@ -182,7 +181,7 @@ function blockerFor(task: TeamTask | Milestone, all: readonly (TeamTask | Milest
     return failing ? `waiting on ${failing}, which did not pass` : 'a dependency did not pass';
   }
   if (task.status === 'failed') {
-    const report = 'lastReport' in task ? task.lastReport : task.attempts[task.attempts.length - 1]?.verification;
+    const report = task.attempts[task.attempts.length - 1]?.verification;
     const note = report?.notes?.[0];
     if (report?.diagnostics.length) {
       const first = report.diagnostics[0];
@@ -192,19 +191,13 @@ function blockerFor(task: TeamTask | Milestone, all: readonly (TeamTask | Milest
   }
   if (task.status === 'stopped') return 'stopped while it was running';
   if (task.status === 'unverified') {
-    const report = 'lastReport' in task ? task.lastReport : task.attempts[task.attempts.length - 1]?.verification;
+    const report = task.attempts[task.attempts.length - 1]?.verification;
     return firstSentence(report?.notes?.[0] ?? 'nothing checked this, so it is not proven', 160);
   }
   return null;
 }
 
-function checkFor(task: TeamTask | Milestone): string | null {
-  if ('lastReport' in task) {
-    const report = task.lastReport;
-    if (!report) return null;
-    const command = report.command ? ` · ${report.command.argv} exited ${report.command.exitCode ?? 'n/a'}` : '';
-    return `${report.verdict}${command}`;
-  }
+function checkFor(task: Milestone): string | null {
   const attempt = task.attempts[task.attempts.length - 1];
   if (!attempt?.verification) return null;
   const command = attempt.verification.command ? ` · ${attempt.verification.command.argv} exited ${attempt.verification.command.exitCode ?? 'n/a'}` : '';
@@ -225,27 +218,6 @@ function statusOfRun(status: RunStatus): RunViewStatus {
   switch (status) {
     case 'planning':
     case 'ready':
-      return 'planning';
-    case 'running':
-      return 'running';
-    case 'done':
-      return 'done';
-    case 'failed':
-      return 'failed';
-    case 'stopped':
-      return 'stopped';
-    case 'paused':
-      return 'paused';
-    case 'cancelled':
-      return 'stopped';
-    default:
-      return 'stopped';
-  }
-}
-
-function statusOfTeam(status: TeamState['status']): RunViewStatus {
-  switch (status) {
-    case 'planning':
       return 'planning';
     case 'running':
       return 'running';
@@ -314,27 +286,6 @@ function assemble(
   };
 }
 
-/** The team's state as rows a chat card can render, newest work first in plan order. */
-export function teamRows(tasks: readonly TeamTask[]): RunViewRow[] {
-  return tasks.map((task) => {
-    const touched = task.touchedFiles ?? [];
-    const review = task.pendingReview ?? [];
-    return {
-      id: task.id,
-      subject: firstSentence(task.title, 160) || task.id,
-      owner: findAgent(task.assignee).name,
-      status: task.status,
-      statusLabel: TASK_LABELS[task.status] ?? task.status,
-      attempt: task.attempts > 0 ? `attempt ${task.attempts}` : null,
-      files: filesOf(task.expectedFiles, touched, review),
-      review,
-      blocker: blockerFor(task, tasks),
-      check: checkFor(task),
-      active: task.status === 'running'
-    };
-  });
-}
-
 export function milestoneRows(milestones: readonly Milestone[]): RunViewRow[] {
   return milestones.map((milestone) => {
     const touched = milestone.touchedFiles ?? [];
@@ -355,27 +306,8 @@ export function milestoneRows(milestones: readonly Milestone[]): RunViewRow[] {
   });
 }
 
-export function teamRunView(state: TeamState | null, options: RunViewOptions = {}): RunViewModel | null {
-  if (!state) return null;
-  const rows = teamRows(state.tasks);
-  return assemble('team', statusOfTeam(state.status), rows, state.conflicts ?? [], state.error, options);
-}
-
 export function autonomyRunView(state: RunState | null, options: RunViewOptions = {}): RunViewModel | null {
   if (!state) return null;
   const rows = milestoneRows(state.milestones);
   return assemble('run', statusOfRun(state.status), rows, [], state.error, options);
-}
-
-/**
- * The view for whichever engine is live, from the orchestration message alone.
- * Returns null when there is nothing to render, so a card never shows a skeleton.
- */
-export function runViewFor(
-  kind: 'team' | 'autonomy',
-  team: TeamState | null,
-  run: RunState | null,
-  options: RunViewOptions = {}
-): RunViewModel | null {
-  return kind === 'team' ? teamRunView(team, options) : autonomyRunView(run, options);
 }

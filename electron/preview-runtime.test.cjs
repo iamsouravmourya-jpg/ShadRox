@@ -219,10 +219,12 @@ test('relocates a dev server whose pinned port is already taken', async () => {
 
   // The override is appended after the script's own flags so it wins.
   // Next gets no forced hostname: it binds localhost itself and serves HMR
-  // from the same origin the preview pane loads.
+  // from the same origin the preview pane loads. Next 16 parses `-p` after a
+  // `--` separator as a project directory, so the port flag is appended with
+  // NO `--` shim (a bare `-p <port>`), unlike other CLIs.
   assert.deepEqual(
     getRunArgs('npm', { name: 'dev' }, 'next dev -p 3000', 3001),
-    ['run', 'dev', '--', '-p', '3001']
+    ['run', 'dev', '-p', '3001']
   );
   assert.deepEqual(
     getRunArgs('npm', { name: 'dev' }, 'vite', 5174),

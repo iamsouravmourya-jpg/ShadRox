@@ -250,7 +250,7 @@ test('inspect handler serves the mobile overflow probe through the preview frame
   const run = handlers.get('preview-inspect:run');
 
   const mobile = await run(trustedEvent, 'ws-1', { action: 'mobile' });
-  assert.equal(mobile.ok, true);
+  assert.equal(mobile.ok, false, 'horizontal overflow is flagged as a failure at the source');
   assert.equal(mobile.mobileOverflow.scrollWidth, 820);
   assert.equal(mobile.mobileOverflow.clientWidth, 375);
   assert.deepEqual(mobile.mobileOverflow.offendingSelectors, ['div.hero', 'img#banner']);
@@ -266,6 +266,21 @@ test('inspect handler serves the mobile overflow probe through the preview frame
   const missing = await run(trustedEvent, 'ws-2', { action: 'mobile' });
   assert.equal(missing.ok, false);
   assert.match(missing.error, /not open/);
+});
+
+test('mobile probe passes (ok: true) when content fits the 375px viewport', async () => {
+  const { electron, handlers, trustedEvent } = fakeElectron({
+    frameResult: { scrollWidth: 375, clientWidth: 375, offendingSelectors: [] }
+  });
+  const runtime = (url) => (url.startsWith('http://localhost:5173') ? 'ws-1' : null);
+  registerPreviewInspect({ ...electron, getWorkspaceIdForUrl: runtime });
+  const run = handlers.get('preview-inspect:run');
+
+  const mobile = await run(trustedEvent, 'ws-1', { action: 'mobile' });
+  assert.equal(mobile.ok, true, 'no overflow ⇒ ok stays true');
+  assert.equal(mobile.mobileOverflow.scrollWidth, 375);
+  assert.equal(mobile.mobileOverflow.clientWidth, 375);
+  assert.deepEqual(mobile.mobileOverflow.offendingSelectors, []);
 });
 
 test('mobile probe fails honestly when the pane cannot be resized, and still restores', async () => {

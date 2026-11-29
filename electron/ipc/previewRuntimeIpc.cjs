@@ -339,6 +339,19 @@ function registerPreviewRuntimeHandlers({
     return previewRuntime.stop(workspaceId);
   });
 
+  // Reload only the preview page, not the dev-server process: the renderer
+  // remounts the preview iframe, so localStorage/session on the preview origin
+  // survive. This is the clean way to verify persistence after a change.
+  handleMachineSensitive('preview:reload', async (event, workspaceId) => {
+    assertTrustedRenderer(event);
+    const mainWindow = getMainWindow();
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return { ok: false, error: 'No ShadRox window is open to reload the preview in.' };
+    }
+    mainWindow.webContents.send('preview:reload', { workspaceId });
+    return { ok: true, reloaded: true };
+  });
+
   handleMachineSensitive('preview:status', async (event, workspaceId) => {
     assertTrustedRenderer(event);
     if (typeof workspaceId !== 'string' || !workspaceId) {

@@ -12,7 +12,8 @@ import { describeFinish } from './finishTool';
 import { MCP_TOOL_PREFIX } from './mcpTools';
 import type { ExternalToolDefinition } from './mcpTools';
 import type { ToolBundleCategory, ToolEffect } from './runPolicy';
-import { getTurn, hasTurnRead, noteRead } from './turnState';
+import { getTurn, hasTurnRead, isSessionReadFresh, noteRead } from './turnState';
+import { fnv1aHash } from './indexPersistence';
 import {
   getPendingChange,
   isAutoSaveEnabled,
@@ -30,7 +31,7 @@ import { SEMANTIC_SEARCH_TOOLS, SEMANTIC_SEARCH_SCHEMA, handleSemanticSearch } f
 import { WEB_TOOLS, WEB_TOOL_SCHEMAS, handleWebSearch, handleFetchUrl, handlePreviewInspect } from './webTools';
 import type { PreviewInspectBridge } from './webTools';
 import { evaluateMobileOverflow } from '../agents/mobileOverflow';
-import { INTERACTION_TOOLS, INTERACTION_SCHEMAS, handleAskUser, handleSpawnSubagent } from './subagent';
+import { INTERACTION_TOOLS, INTERACTION_SCHEMAS, handleAskUser } from './subagent';
 import { DIFF_REVIEW_TOOLS, DIFF_REVIEW_SCHEMA, handleDiffReview } from './diffReview';
 import { listToolBundleCatalog, resolveActiveTools, TOOL_CATEGORY_MAP, type WorkspaceToolContext } from './toolGatekeeper';
 import { serializeCallKey as canonicalSerializeCallKey } from './toolProtocol';
@@ -345,8 +346,8 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
   },
   {
     name: 'preview_control',
-    description: 'Control the live preview pane: start, stop, restart, or inspect status/logs/errors.',
-    parameters: 'action: "start"|"stop"|"restart"|"status" (required)'
+    description: 'Control the live preview pane: start, stop, restart, reload the page, or inspect status/logs/errors.',
+    parameters: 'action: "start"|"stop"|"restart"|"reload"|"status" (required)'
   },
   {
     name: 'terminal_state',
@@ -382,7 +383,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
   ...CODE_INTEL_TOOLS,
   ...SEMANTIC_SEARCH_TOOLS,
   ...WEB_TOOLS,
-  ...INTERACTION_TOOLS,
+  ...INTERACTION_TOOLS.filter((tool) => tool.name !== 'spawn_subagent'),
   ...DIFF_REVIEW_TOOLS
 ];
 
@@ -504,7 +505,7 @@ const NATIVE_TOOL_SCHEMAS: Record<string, Record<string, unknown>> = {
   preview_control: {
     type: 'object',
     properties: {
-      action: { type: 'string', enum: ['start', 'stop', 'restart', 'status'] }
+      action: { type: 'string', enum: ['start', 'stop', 'restart', 'reload', 'status'] }
     },
     required: ['action'],
     additionalProperties: false
@@ -656,7 +657,7 @@ const NATIVE_TOOL_SCHEMAS: Record<string, Record<string, unknown>> = {
   ...CODE_INTEL_SCHEMAS,
   semantic_search: SEMANTIC_SEARCH_SCHEMA,
   ...WEB_TOOL_SCHEMAS,
-  ...INTERACTION_SCHEMAS,
+  ask_user: INTERACTION_SCHEMAS.ask_user,
   diff_review: DIFF_REVIEW_SCHEMA
 };
 
@@ -727,7 +728,6 @@ const NATIVE_TOOL_EFFECTS: Record<string, ToolEffect> = {
   // Inspecting the preview reads a screenshot and console logs; it moves nothing.
   preview_inspect: 'read',
   ask_user: 'read',
-  spawn_subagent: 'read',
   diff_review: 'read'
 };
 
@@ -787,7 +787,7 @@ export function describeTools(
             ])
       : []),
     ...(hasAny('preview_control', 'preview_inspect')
-      ? ['PREVIEW: the embedded preview pane is controlled by preview_control (start/stop/restart/status), separate from run_command/job_control which manage raw processes. The pane is how the user sees a running app: use preview_control status to check current URL/port/logs/runtime errors, or preview_control start to serve it, and do not ALSO start the same dev server with run_command — two servers fight over one port and both end up broken. If the preview is white, stale, or points at a dead port after a server restart, use preview_control restart so the pane re-points at the live URL — do not leave the user staring at a blank pane. start may surface a one-time install/run consent dialog; if it returns approval-required, ask the user to approve rather than retrying blindly.']
+      ? ['PREVIEW: the embedded preview pane is controlled by preview_control (start/stop/restart/reload/status), separate from run_command/job_control which manage raw processes. The pane is how the user sees a running app: use preview_control status to check current URL/port/logs/runtime errors, or preview_control start to serve it, and do not ALSO start the same dev server with run_command — two servers fight over one port and both end up broken. If the preview is white, stale, or points at a dead port after a server restart, use preview_control restart so the pane re-points at the live URL — do not leave the user staring at a blank pane. Use preview_control reload to reload just the page (the server keeps running) and verify persistence (localStorage/session) after a change. start may surface a one-time install/run consent dialog; if it returns approval-required, ask the user to approve rather than retrying blindly.']
       : []),
     ...(hasAny('terminal_state', 'terminal_answer')
       ? ['TERMINAL: terminal_state reads the interactive shell (cwd, running command, last exit, silence, whether it waits for input). It never types. terminal_answer is the only way to type, and the user approves the exact bytes in a dialog first — say so, and never claim an answer was sent when the tool refused.']
@@ -1577,7 +1577,7 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
           ? '\n\n⚠ This file has unresolved git merge conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`) and will not compile until they are resolved. Fix it with a single write_file that keeps the correct side and removes every marker — edit_file snippets drawn from the duplicated region match more than once.'
           : '';
         const activeTurn = getTurn(workspaceId);
-        if (activeTurn) noteRead(activeTurn, normalized);
+        if (activeTurn) noteRead(activeTurn, normalized, fnv1aHash(file.content));
         const start = asNumber(call.args.start_line) ?? asNumber(call.args.startLine);
         const end = asNumber(call.args.end_line) ?? asNumber(call.args.endLine);
         if (start === undefined && end === undefined) {
@@ -1694,7 +1694,7 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
           const safe = isEnvFile ? maskEnvSecrets(content) : content;
           const lines = safe.split(/\r?\n/);
           const totalLines = lines.length;
-          if (activeTurn) noteRead(activeTurn, entry.path);
+          if (activeTurn) noteRead(activeTurn, entry.path, fnv1aHash(content));
           const hasExplicitRange = entry.start !== undefined || entry.end !== undefined;
           const from = hasExplicitRange ? Math.max(1, Math.trunc(entry.start ?? 1)) : 1;
           const to = hasExplicitRange
@@ -1891,13 +1891,22 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
         // too large to have entered the context honestly, which is refused.
         const turn = getTurn(workspaceId);
         const explicitlyReadThisTurn = Boolean(turn && hasTurnRead(turn, normalized));
+        // A file read in a prior turn whose bytes are unchanged on disk (same
+        // FNV-1a hash) satisfies read-before-write without a fresh read.
+        const currentHash = current ? fnv1aHash(current.content) : '';
+        const freshFromSession = Boolean(
+          turn && current && isSessionReadFresh(turn.workspaceId, normalized, currentHash)
+        );
         let autoReadNote = '';
-        if (turn && !explicitlyReadThisTurn) {
+        if (turn && !explicitlyReadThisTurn && !freshFromSession) {
           if (current && current.content.length > AUTO_READ_LIMIT) {
             return refusal(`${path} is ${current.content.length} characters and was not read this turn, so it is too large to auto-read. read_file it first (a line range covering the change is enough), then retry ${call.name}.`);
           }
-          noteRead(turn, normalized);
+          noteRead(turn, normalized, currentHash || undefined);
           if (current) autoReadNote = ` Auto-read ${path} before writing (it had not been read this turn).`;
+        } else if (turn && freshFromSession && !explicitlyReadThisTurn) {
+          // Record the hit in this turn's read-set so later gates see it too.
+          noteRead(turn, normalized, currentHash);
         }
 
         let content: string;
@@ -2582,7 +2591,7 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
           const bridge = desktop as typeof desktop & PreviewInspectBridge;
           if (typeof bridge.previewInspect === 'function') {
             const probe = await bridge.previewInspect(workspaceId, { action: 'mobile' });
-            if (probe && probe.ok === true && probe.mobileOverflow) {
+            if (probe && probe.mobileOverflow) {
               const mobile = evaluateMobileOverflow(probe.mobileOverflow);
               behaviorCheck = {
                 ran: true,
@@ -2864,8 +2873,8 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
       }
       case 'preview_control': {
         const action = asString(call.args.action);
-        if (action !== 'start' && action !== 'stop' && action !== 'restart' && action !== 'status') {
-          return refusal('preview_control needs action "start", "stop", "restart" or "status".');
+        if (action !== 'start' && action !== 'stop' && action !== 'restart' && action !== 'status' && action !== 'reload') {
+          return refusal('preview_control needs action "start", "stop", "restart", "reload" or "status".');
         }
         if (!workspaceId) return refusal('preview_control needs an opened folder workspace.');
         if (action === 'status') {
@@ -2931,6 +2940,27 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
             }
           }
           return { ok: true, content: clip(lines.join('\n')) };
+        }
+        if (action === 'reload') {
+          // Reload only the preview page (iframe remount in the renderer); the dev
+          // server process keeps running, so localStorage/session on the preview
+          // origin survives — the clean way to verify persistence after a change.
+          const reloadBridge = desktop as typeof desktop & { reloadPreview?: (id: string) => Promise<{ ok: boolean; error?: string }> };
+          if (typeof reloadBridge.reloadPreview === 'function') {
+            try {
+              const reloaded = await reloadBridge.reloadPreview(workspaceId);
+              if (reloaded && reloaded.ok) {
+                return { ok: true, content: 'Preview page reloaded; the dev server was left running. Use preview_inspect to confirm the change (e.g. localStorage/session persistence).' };
+              }
+              return { ok: false, content: '', error: reloaded?.error || 'The preview could not be reloaded.' };
+            } catch (error) {
+              return { ok: false, content: '', error: error instanceof Error ? error.message : String(error) };
+            }
+          }
+          if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+            window.dispatchEvent(new CustomEvent(PREVIEW_AGENT_CONTROL_EVENT, { detail: { action } }));
+          }
+          return { ok: true, content: 'Preview page reloaded; the dev server was left running. Use preview_inspect to confirm the change (e.g. localStorage/session persistence).' };
         }
         if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
           window.dispatchEvent(new CustomEvent(PREVIEW_AGENT_CONTROL_EVENT, { detail: { action } }));
@@ -3061,12 +3091,6 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
         return handlePreviewInspect(workspaceId, call.args);
       case 'ask_user':
         return handleAskUser(workspaceId, call.args);
-      case 'spawn_subagent':
-        return handleSpawnSubagent(workspaceId, call.args, {
-          signal: options?.signal,
-          slotIndex: options?.subagentSlot,
-          nested: options?.nestedSubagent
-        });
       case 'diff_review':
         return handleDiffReview(workspaceId, call.args);
       default:

@@ -92,7 +92,7 @@ export function OrchestrationCard({
 }) {
   const orchestration = message.orchestration;
   if (!orchestration) return null;
-  const Icon = orchestration.kind === 'team' ? Users : Bot;
+  const Icon = Bot;
   const status = ORCHESTRATION_STATUS[orchestration.status] ?? ORCHESTRATION_STATUS.stopped;
   const active = orchestration.status === 'planning' || orchestration.status === 'running';
   const report = orchestration.summaryReport;
@@ -110,7 +110,7 @@ export function OrchestrationCard({
           </span>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-ink">
-              <span>{orchestration.kind === 'team' ? 'Specialist Team' : 'Autonomous Run'}</span>
+              <span>Autonomous Run</span>
               {active && <Loader2 className="h-3 w-3 animate-spin text-accent" />}
               <span className={`rounded-md border px-1.5 py-px font-mono text-[9.5px] uppercase tracking-wide ${status.tone}`}>
                 {status.label}
@@ -129,11 +129,7 @@ export function OrchestrationCard({
               <button
                 type="button"
                 onClick={onPause}
-                title={
-                  orchestration.kind === 'autonomy'
-                    ? 'Pause at the next milestone. The run keeps its progress and can be resumed.'
-                    : 'Pause at the next task. A team plans once, so this halts the run rather than continuing it later.'
-                }
+                title="Pause at the next milestone. The run keeps its progress and can be resumed."
                 className="flex cursor-pointer items-center gap-1 rounded-md border border-cool/30 bg-surface px-2 py-0.5 text-[10px] font-medium text-cool transition-colors hover:bg-cool-soft"
               >
                 <Pause className="h-2.5 w-2.5" />
