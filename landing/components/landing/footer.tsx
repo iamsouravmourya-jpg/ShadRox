@@ -8,9 +8,8 @@ const cols = [
   {
     title: 'Product',
     links: [
-      { label: 'Features',        href: '/features' },
-      { label: 'AI agent',        href: '/agent' },
-      { label: 'How it works',    href: '/how-it-works' },
+      { label: 'Features', href: '/features' },
+      { label: 'How it works', href: '/how-it-works' },
       { label: 'Preview support', href: '/preview-support' },
       { label: 'Privacy',         href: '/privacy' },
       { label: 'Terms of Service', href: '/beta-terms' },

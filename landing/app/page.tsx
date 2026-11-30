@@ -5,7 +5,6 @@ import { Marquee } from '@/components/landing/marquee'
 import { WhatsNew } from '@/components/landing/whats-new'
 import { Features } from '@/components/landing/features'
 import { HowItWorks } from '@/components/landing/how-it-works'
-import { AgentSection } from '@/components/landing/agent-section'
 import { WhyNot } from '@/components/landing/why-not'
 import { PreviewSupport } from '@/components/landing/preview-support'
 import { Privacy } from '@/components/landing/privacy'
@@ -27,7 +26,6 @@ export default function Page() {
       <Features />
       <HowItWorks />
       <StarterPricing />
-      <AgentSection />
       <WhyNot />
       <PreviewSupport />
       <Privacy />

@@ -237,13 +237,6 @@ export default function HowItWorksPage() {
                     <Download className="size-4" />
                     Download for Windows
                   </a>
-                  <Link
-                    href="/agent"
-                    className="group inline-flex items-center gap-2 rounded-full border border-[var(--line)] bg-[var(--bg2)] px-6 py-3 text-sm font-bold text-[var(--ink)] transition hover:-translate-y-0.5 hover:border-[var(--ac)]"
-                  >
-                    Meet the agent
-                    <ArrowRight className="size-4 text-[var(--ac)] transition-transform group-hover:translate-x-0.5" />
-                  </Link>
                 </div>
 
                 <p className="mt-5 text-xs leading-5 text-[var(--mut)]">

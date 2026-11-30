@@ -152,9 +152,9 @@
     },
     "appx": {
       "applicationId": "ShadRox",
-      "identityName": "pyeater.ShadRox",
+      "identityName": "",
       "publisher": "CN=BB595925-809C-4DAA-A4E7-114BAE1C5431",
-      "publisherDisplayName": "pyeater",
+      "publisherDisplayName": "ShadRox",
       "displayName": "ShadRox",
       "artifactName": "ShadRox-v${version}.${ext}"
     },
