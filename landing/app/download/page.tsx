@@ -536,7 +536,7 @@ export default function DownloadPage() {
                   Questions about installing, signing in, or your AI key?
                 </p>
                 <Link
-                  href="/faq"
+                  href="/#faq"
                   className="group inline-flex shrink-0 items-center gap-1.5 text-sm font-semibold text-[var(--ac)] hover:underline hover:underline-offset-4"
                 >
                   Read the FAQ

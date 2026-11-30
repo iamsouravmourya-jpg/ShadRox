@@ -74,13 +74,6 @@ export default function FeaturesPage() {
                       <Download className="size-4" />
                       Download for Windows
                     </a>
-                    <Link
-                      href="/preview-support"
-                      className="group inline-flex items-center justify-center gap-2 rounded-full border border-[var(--line)] bg-[var(--card)] px-6 py-3 text-sm font-semibold text-[var(--ink)] transition hover:-translate-y-0.5 hover:border-[var(--ac)] hover:text-[var(--ac)]"
-                    >
-                      What it can preview
-                      <ArrowRight className="size-4 transition-transform group-hover:translate-x-1" />
-                    </Link>
                   </div>
 
                   <p className="mt-5 text-xs leading-5 text-[var(--mut)]">

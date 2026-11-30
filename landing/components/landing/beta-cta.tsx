@@ -65,12 +65,6 @@ export function BetaCta() {
                 Windows may warn about an unsigned installer — More → Run anyway.
                 The app checks for newer releases when it starts.
               </p>
-
-              <p className="mt-6 text-xs text-white/70">
-                Founded &amp; built by{' '}
-                <strong className="font-bold text-white">Sourav Maurya</strong>,
-                a 19-year-old developer from Delhi, India 🇮🇳
-              </p>
             </div>
           </div>
         </Reveal>

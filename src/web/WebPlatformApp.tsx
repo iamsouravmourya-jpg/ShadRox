@@ -97,7 +97,7 @@ export function WebPlatformApp({ onOpenWebIde }: WebPlatformAppProps) {
     path === '/reset-password';
 
   const isDashboardRoute =
-    path === '/dashboard' || path === '/billing' || path === '/pricing';
+    path === '/dashboard' || path === '/billing';
 
   return (
     <div className="flex min-h-screen flex-col bg-base text-ink">

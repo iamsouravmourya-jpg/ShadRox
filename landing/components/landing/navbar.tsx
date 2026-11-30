@@ -11,10 +11,8 @@ import { cn } from '@/lib/utils'
 
 const links = [
   { label: 'Features',     href: '/features' },
-  { label: 'Pricing',      href: '/#pricing' },
   { label: 'How it works', href: '/how-it-works' },
   { label: 'Download',     href: '/download' },
-  { label: 'FAQ',          href: '/faq' },
 ]
 
 export function Logo() {

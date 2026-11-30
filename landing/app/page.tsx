@@ -12,7 +12,6 @@ import { FeedbackNote } from '@/components/landing/feedback-note'
 import { BetaHonesty } from '@/components/landing/beta-honesty'
 import { Faq } from '@/components/landing/faq'
 import { BetaCta } from '@/components/landing/beta-cta'
-import { StarterPricing } from '@/components/landing/starter-pricing'
 import { Footer } from '@/components/landing/footer'
 
 export default function Page() {
@@ -25,7 +24,6 @@ export default function Page() {
       <WhatsNew />
       <Features />
       <HowItWorks />
-      <StarterPricing />
       <WhyNot />
       <PreviewSupport />
       <Privacy />

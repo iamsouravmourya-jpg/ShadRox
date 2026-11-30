@@ -4,13 +4,8 @@ Allow: /
 # Priority crawl paths
 Allow: /features
 Allow: /download
-Allow: /agent
 Allow: /how-it-works
-Allow: /preview-support
-Allow: /faq
 Allow: /releases
-Allow: /about
-Allow: /contributors
 
 # Disallow admin/internal paths
 Disallow: /api/

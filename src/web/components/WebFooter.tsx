@@ -15,7 +15,7 @@ export function WebFooter({ onNavigate }: WebFooterProps) {
   return (
     <footer className="border-t border-line bg-base-2">
       <div className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8">
-        <div className="grid gap-10 sm:grid-cols-2 lg:grid-cols-[1.6fr_repeat(4,1fr)]">
+        <div className="grid gap-10 sm:grid-cols-2 lg:grid-cols-[1.6fr_repeat(3,1fr)]">
           <div>
             <a
               href="/"
@@ -28,9 +28,6 @@ export function WebFooter({ onNavigate }: WebFooterProps) {
             <p className="mt-4 max-w-[290px] text-[13.5px] leading-6 text-ink-3">
               A local-first AI coding IDE built for desktop speed. Editor, autonomous agent, live
               preview, terminal, and Git in one native workspace.
-            </p>
-            <p className="mt-4 text-xs leading-5 text-ink-4">
-              Founded &amp; built by Sourav Maurya — Delhi, India.
             </p>
           </div>
 
@@ -51,7 +48,7 @@ export function WebFooter({ onNavigate }: WebFooterProps) {
               </li>
               <li>
                 <a href="/pricing" onClick={(e) => go(e, '/pricing')} className="hover:text-ink">
-                  Starter Plan (₹649)
+                  Starter Plan
                 </a>
               </li>
               <li>
@@ -100,51 +97,13 @@ export function WebFooter({ onNavigate }: WebFooterProps) {
                   Billing &amp; Invoices
                 </a>
               </li>
-              <li>
-                <a href="/forgot-password" onClick={(e) => go(e, '/forgot-password')} className="hover:text-ink">
-                  Reset Password
-                </a>
-              </li>
-            </ul>
-          </div>
-
-          <div>
-            <h3 className="mb-4 text-[11px] font-bold uppercase tracking-[0.16em] text-ink">
-              Project
-            </h3>
-            <ul className="space-y-2 text-[13.5px] text-ink-3">
-              <li>
-                <a
-                  href="https://github.com/iamsouravmourya-jpg/ShadRox/releases"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="hover:text-ink"
-                >
-                  GitHub Releases
-                </a>
-              </li>
-              <li>
-                <a
-                  href="https://www.linkedin.com/company/shadrox"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="hover:text-ink"
-                >
-                  LinkedIn
-                </a>
-              </li>
-              <li>
-                <a href="https://www.shadrox.cyou" target="_blank" rel="noreferrer" className="hover:text-ink">
-                  shadrox.cyou
-                </a>
-              </li>
             </ul>
           </div>
         </div>
 
         <div className="mt-12 flex flex-col gap-3 border-t border-line pt-7 text-xs text-ink-4 sm:flex-row sm:items-center sm:justify-between">
-          <span>© 2026 ShadRox · Founded &amp; owned by Sourav Maurya. All rights reserved.</span>
-          <span className="shrink-0">Desktop IDE · Local BYOK + Starter ₹649 One-Time · Made in India</span>
+          <span>© 2026 ShadRox. All rights reserved.</span>
+          <span className="shrink-0">Local BYOK + Starter · Made in India</span>
         </div>
       </div>
     </footer>

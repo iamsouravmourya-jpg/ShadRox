@@ -8,16 +8,13 @@ import {
   Download,
   GitBranch,
   KeyRound,
-  Layers,
   Loader2,
   ShieldCheck,
-  Sparkles,
   Terminal
 } from 'lucide-react';
 import { auth, googleAuthProvider } from '../../lib/firebase';
 import { STARTER_INPUT_MODELS, STARTER_OUTPUT_MODELS } from '../../lib/starterPlan';
 import { webApi } from '../apiClient';
-import { UsageTokenVisualizer } from '../components/UsageTokenVisualizer';
 
 interface LandingViewProps {
   onNavigate: (path: string) => void;
@@ -75,7 +72,6 @@ function GoogleIcon() {
 
 export function LandingView({ onNavigate }: LandingViewProps) {
   const [activeTab, setActiveTab] = useState(0);
-  const [previewMode, setPreviewMode] = useState<'starter' | 'free'>('starter');
 
   const [inlineBusy, setInlineBusy] = useState(false);
   const [inlineError, setInlineError] = useState<string | null>(null);
@@ -130,9 +126,8 @@ export function LandingView({ onNavigate }: LandingViewProps) {
 
             <p className="mx-auto mt-6 max-w-2xl text-pretty text-[16px] leading-relaxed text-ink-2 sm:text-lg">
               Code editor, unified autonomous agent, live browser preview, Git diffs, and terminal
-              in one fast Electron desktop app. Start free with your own API keys (BYOK), or
-              unlock Starter for <span className="font-mono font-semibold text-ink">₹649</span>{' '}
-              one-time — never a subscription.
+              in one fast Electron desktop app. Start free with your own API keys (BYOK) — no
+              subscription, your code stays on your machine.
             </p>
 
             <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
@@ -145,11 +140,11 @@ export function LandingView({ onNavigate }: LandingViewProps) {
                 Download Desktop App (No Sign-In)
               </a>
               <a
-                href="/pricing"
-                onClick={(e) => go(e, '/pricing')}
+                href="/ide"
+                onClick={(e) => go(e, '/ide')}
                 className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-line-2 bg-surface px-6 py-3.5 text-sm font-semibold text-ink transition-colors hover:border-accent-line sm:w-auto whitespace-nowrap shrink-0 cursor-pointer"
               >
-                Explore Starter · ₹649 One-Time
+                Open Web Workspace
                 <ArrowRight className="h-4 w-4 text-accent" />
               </a>
             </div>
@@ -426,156 +421,6 @@ export function LandingView({ onNavigate }: LandingViewProps) {
           </div>
         </div>
       </section>
-
-      {/* Free vs Starter Pricing + Live Usage Bar Preview */}
-      <section id="pricing" className="border-b border-line bg-base-2 py-20">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="mx-auto max-w-2xl text-center">
-            <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-accent">
-              Transparent Pricing
-            </p>
-            <h2 className="font-display mt-3 text-3xl font-bold tracking-[-0.03em] text-ink sm:text-4xl">
-              Free forever with BYOK, or{' '}
-              <span className="font-mono text-accent">₹649</span> one-time Starter.
-            </h2>
-            <p className="mt-3 text-[16px] text-ink-3">
-              No monthly recurring trap. Pay once for a massive base + gift token allowance, and
-              keep using your own API keys anytime.
-            </p>
-          </div>
-
-          <div className="mt-12 grid gap-6 lg:grid-cols-2">
-            {/* Free Plan */}
-            <div className="flex flex-col justify-between rounded-2xl border border-line bg-surface p-7">
-              <div>
-                <div className="flex items-center justify-between">
-                  <h3 className="font-display text-xl font-bold text-ink">Free · BYOK</h3>
-                  <span className="font-mono text-2xl font-bold tabular-nums text-ink">₹0</span>
-                </div>
-                <p className="mt-2 text-sm text-ink-3">
-                  Download and run the full desktop IDE immediately with your own keys.
-                </p>
-                <ul className="mt-6 space-y-2.5 text-sm text-ink-2">
-                  <li className="flex items-center gap-2.5">
-                    <Check className="h-4 w-4 shrink-0 text-ok" />
-                    Bring Your Own Key (Gemini, Groq, OpenAI, Anthropic, Ollama)
-                  </li>
-                  <li className="flex items-center gap-2.5">
-                    <Check className="h-4 w-4 shrink-0 text-ok" />
-                    Full local editor, live preview, Git diff review &amp; terminal
-                  </li>
-                  <li className="flex items-center gap-2.5">
-                    <Check className="h-4 w-4 shrink-0 text-ok" />
-                    0 platform token grant (use unlimited local turns via BYOK)
-                  </li>
-                </ul>
-              </div>
-              <div className="mt-8">
-                <a
-                  href="/download"
-                  onClick={(e) => go(e, '/download')}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-line-2 bg-base-2 px-4 py-3 text-sm font-semibold text-ink transition-colors hover:border-accent-line"
-                >
-                  <Download className="h-4 w-4" />
-                  Download Free Desktop App
-                </a>
-              </div>
-            </div>
-
-            {/* Starter Plan */}
-            <div className="flex flex-col justify-between rounded-2xl border border-accent-line bg-surface p-7 shadow-[var(--shadow-panel)]">
-              <div>
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <h3 className="font-display text-xl font-bold text-ink">ShadRox Starter</h3>
-                    <p className="mt-0.5 text-xs font-medium text-accent">
-                      One-time pack · Auto-renew disabled
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    <span className="font-mono text-3xl font-bold tabular-nums text-ink">₹649</span>
-                    <div className="font-mono text-[11px] text-ink-4">ONE-TIME</div>
-                  </div>
-                </div>
-                <p className="mt-3 text-sm text-ink-3">
-                  Built-in managed token allowance with automatic 90/10 routing and generous gift
-                  buffers. No agents, no team seats.
-                </p>
-                <ul className="mt-6 space-y-2.5 text-sm text-ink-2">
-                  <li className="flex items-center gap-2.5">
-                    <Sparkles className="h-4 w-4 shrink-0 text-accent" />
-                    <span>
-                      <strong className="font-mono text-ink">10M</strong> input tokens (6M base +{' '}
-                      <span className="text-ok font-semibold">4M GIFT</span>)
-                    </span>
-                  </li>
-                  <li className="flex items-center gap-2.5">
-                    <Sparkles className="h-4 w-4 shrink-0 text-cool" />
-                    <span>
-                      <strong className="font-mono text-ink">3M</strong> output tokens (2M base +{' '}
-                      <span className="text-ok font-semibold">1M GIFT</span>)
-                    </span>
-                  </li>
-                  <li className="flex items-center gap-2.5">
-                    <Check className="h-4 w-4 shrink-0 text-ok" />
-                    Claude Haiku 5.5, Qwen3.7/3.8 Flash, GPT-6 Luna &amp; DeepSeek V4.1
-                  </li>
-                  <li className="flex items-center gap-2.5">
-                    <Check className="h-4 w-4 shrink-0 text-ok" />
-                    BYOK remains unlocked forever · No per-message cap
-                  </li>
-                </ul>
-              </div>
-              <div className="mt-8">
-                <a
-                  href="/billing"
-                  onClick={(e) => go(e, '/billing')}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-accent-strong px-4 py-3 text-sm font-semibold text-white transition-opacity hover:opacity-90"
-                >
-                  Unlock Starter for ₹649
-                  <ArrowRight className="h-4 w-4" />
-                </a>
-              </div>
-            </div>
-          </div>
-
-          {/* Interactive Usage Visualizer Preview */}
-          <div className="mt-10">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-ink-3">
-                <Layers className="h-4 w-4 text-accent" />
-                Interactive In-App Allowance Preview
-              </div>
-              <div className="inline-flex rounded-xl border border-line bg-surface p-1">
-                <button
-                  type="button"
-                  onClick={() => setPreviewMode('free')}
-                  className={`rounded-lg px-3 py-1 text-xs font-medium cursor-pointer ${
-                    previewMode === 'free' ? 'bg-accent-soft text-accent' : 'text-ink-3'
-                  }`}
-                >
-                  Free · BYOK
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPreviewMode('starter')}
-                  className={`rounded-lg px-3 py-1 text-xs font-medium cursor-pointer ${
-                    previewMode === 'starter' ? 'bg-accent-soft text-accent' : 'text-ink-3'
-                  }`}
-                >
-                  Starter · ₹649
-                </button>
-              </div>
-            </div>
-            <UsageTokenVisualizer
-              entitlement={null}
-              previewStarter={previewMode === 'starter'}
-              onUpgradeClick={() => onNavigate('/billing')}
-            />
-          </div>
-        </div>
-      </section>
-
       {/* Local Enclave Security Banner */}
       <section className="bg-base py-20">
         <div className="mx-auto grid max-w-7xl items-center gap-10 px-4 sm:px-6 lg:grid-cols-2 lg:px-8">
@@ -613,7 +458,7 @@ export function LandingView({ onNavigate }: LandingViewProps) {
                 onClick={(e) => go(e, '/auth')}
                 className="inline-flex items-center gap-2 rounded-xl border border-line bg-surface px-5 py-2.5 text-sm font-semibold text-ink transition-colors hover:border-line-2"
               >
-                Create Free Account
+                Sign in
               </a>
             </div>
           </div>

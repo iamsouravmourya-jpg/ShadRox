@@ -318,7 +318,7 @@ export default function PrivacyPage() {
                     Download for Windows
                   </a>
                   <Link
-                    href="/faq"
+                    href="/#faq"
                     className="group inline-flex items-center justify-center gap-2 rounded-full border border-[var(--line)] bg-[var(--bg2)] px-6 py-3 text-sm font-semibold text-[var(--ink)] transition hover:border-[var(--ac)] hover:text-[var(--ac)]"
                   >
                     Read the FAQ
