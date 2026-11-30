@@ -66,11 +66,52 @@ export default function App() {
     return window.location.pathname.startsWith('/ide');
   });
 
+  useEffect(() => {
+    const onPopState = () => {
+      setForceIde(window.location.pathname.startsWith('/ide'));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   if (!desktop && !forceIde) {
     return <WebPlatformApp onOpenWebIde={() => setForceIde(true)} />;
   }
 
-  return <IdeWorkspace />;
+  const backToWebsite = () => {
+    window.history.pushState({}, '', '/');
+    setForceIde(false);
+  };
+
+  if (desktop) {
+    return <IdeWorkspace />;
+  }
+
+  return (
+    <>
+      <IdeWorkspace />
+      <button
+        type="button"
+        onClick={backToWebsite}
+        style={{
+          position: 'fixed',
+          top: 8,
+          left: 8,
+          zIndex: 9999,
+          padding: '6px 12px',
+          borderRadius: 8,
+          border: '1px solid rgba(255,255,255,0.2)',
+          background: 'rgba(17,17,17,0.85)',
+          color: '#fff',
+          fontSize: 13,
+          cursor: 'pointer',
+          backdropFilter: 'blur(6px)'
+        }}
+      >
+        ← Website
+      </button>
+    </>
+  );
 }
 
 function IdeWorkspace() {
