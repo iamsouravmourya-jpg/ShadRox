@@ -87,7 +87,7 @@ export function WebFooter({ onNavigate }: WebFooterProps) {
             <ul className="space-y-2 text-[13.5px] text-ink-3">
               <li>
                 <a href="/auth" onClick={(e) => go(e, '/auth')} className="hover:text-ink">
-                  Sign in / Create account
+                  Sign in
                 </a>
               </li>
               <li>

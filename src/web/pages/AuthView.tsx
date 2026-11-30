@@ -1,18 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useRef, useState } from 'react';
 import { signInWithPopup } from 'firebase/auth';
-import {
-  AlertCircle,
-  ArrowRight,
-  CheckCircle2,
-  Github,
-  KeyRound,
-  Loader2,
-  MailCheck
-} from 'lucide-react';
+import { AlertCircle, Check, Loader2, ShieldCheck } from 'lucide-react';
 import { auth, googleAuthProvider } from '../../lib/firebase';
 import { webApi } from '../apiClient';
-
-type AuthMode = 'signin' | 'signup' | 'forgot' | 'reset' | 'verify';
 
 interface AuthViewProps {
   currentPath: string;
@@ -43,120 +33,20 @@ function GoogleIcon() {
   );
 }
 
-function modeFromPath(path: string): AuthMode {
-  if (path === '/signup') return 'signup';
-  if (path === '/forgot-password') return 'forgot';
-  if (path === '/reset-password') return 'reset';
-  if (path === '/verify-email') return 'verify';
-  return 'signin';
-}
-
-const verifyTokenRequestCache = new Map<string, ReturnType<typeof webApi.verifyEmail>>();
-
-function verifyEmailOnce(token: string): ReturnType<typeof webApi.verifyEmail> {
-  const existing = verifyTokenRequestCache.get(token);
-  if (existing) return existing;
-  const req = webApi.verifyEmail(token).catch((err) => {
-    verifyTokenRequestCache.delete(token);
-    throw err;
-  });
-  verifyTokenRequestCache.set(token, req);
-  return req;
-}
-
-export function AuthView({ currentPath, onNavigate, onAuthSuccess }: AuthViewProps) {
-  const [mode, setMode] = useState<AuthMode>(() => modeFromPath(currentPath));
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [tokenInput, setTokenInput] = useState('');
+export function AuthView({ onNavigate, onAuthSuccess }: AuthViewProps) {
+  const [accepted, setAccepted] = useState(false);
+  const [termsHint, setTermsHint] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [previewLink, setPreviewLink] = useState<string | null>(null);
-
-  useEffect(() => {
-    setMode(modeFromPath(currentPath));
-    setError(null);
-    setNotice(null);
-    setPreviewLink(null);
-    const params = new URLSearchParams(window.location.search);
-    const urlToken = params.get('token');
-    const urlError = params.get('error');
-    if (urlToken) setTokenInput(urlToken);
-    if (urlError) setError(urlError);
-  }, [currentPath]);
-
-  useEffect(() => {
-    if (mode !== 'verify') return;
-    const params = new URLSearchParams(window.location.search);
-    const urlToken = params.get('token');
-    if (!urlToken) return;
-    let active = true;
-    setBusy(true);
-    verifyEmailOnce(urlToken)
-      .then(async () => {
-        if (!active) return;
-        setError(null);
-        setNotice('Email verified successfully. Your Free BYOK account is ready.');
-        await onAuthSuccess();
-      })
-      .catch((err) => {
-        if (!active) return;
-        setError(err instanceof Error ? err.message : 'Verification token is invalid or expired.');
-      })
-      .finally(() => {
-        if (active) setBusy(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [mode, onAuthSuccess]);
-
-  const handleSubmit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    setPreviewLink(null);
-
-    try {
-      if (mode === 'signup') {
-        const res = await webApi.signup({ name: name.trim(), email: email.trim(), password });
-        await onAuthSuccess();
-        if (res.verificationPreviewUrl) {
-          setPreviewLink(res.verificationPreviewUrl);
-          setNotice('Account created with Free · BYOK entitlement. Verify your email below or head to your dashboard.');
-        } else {
-          setNotice('Account created! Check your inbox to verify your email.');
-          onNavigate('/dashboard');
-        }
-      } else if (mode === 'signin') {
-        await webApi.signin({ email: email.trim(), password, clientKind: 'web' });
-        await onAuthSuccess();
-        onNavigate('/dashboard');
-      } else if (mode === 'forgot') {
-        const res = await webApi.forgotPassword(email.trim());
-        setNotice(res.message);
-        if (res.resetPreviewUrl) setPreviewLink(res.resetPreviewUrl);
-      } else if (mode === 'reset') {
-        const res = await webApi.resetPassword(tokenInput.trim(), password);
-        setNotice(res.message);
-        setMode('signin');
-      } else if (mode === 'verify') {
-        await webApi.verifyEmail(tokenInput.trim());
-        await onAuthSuccess();
-        setNotice('Email verified! Redirecting to your dashboard…');
-        onNavigate('/dashboard');
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Authentication request failed.');
-    } finally {
-      setBusy(false);
-    }
-  };
+  const termsRef = useRef<HTMLInputElement>(null);
 
   const handleGoogleSignIn = async () => {
+    if (busy) return;
+    if (!accepted) {
+      setTermsHint(true);
+      termsRef.current?.focus();
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -172,6 +62,11 @@ export function AuthView({ currentPath, onNavigate, onAuthSuccess }: AuthViewPro
     }
   };
 
+  const go = (event: React.MouseEvent<HTMLAnchorElement>, path: string) => {
+    event.preventDefault();
+    onNavigate(path);
+  };
+
   return (
     <div className="mx-auto flex min-h-[calc(100vh-14rem)] max-w-md flex-col justify-center px-4 py-12 sm:px-6">
       <div className="rounded-2xl border border-line bg-surface p-7 shadow-[var(--shadow-panel)]">
@@ -180,238 +75,101 @@ export function AuthView({ currentPath, onNavigate, onAuthSuccess }: AuthViewPro
             ShadRox Account
           </p>
           <h1 className="font-display mt-2 text-2xl font-bold tracking-[-0.03em] text-ink">
-            {mode === 'signup'
-              ? 'Create your Free account'
-              : mode === 'forgot'
-                ? 'Reset your password'
-                : mode === 'reset'
-                  ? 'Choose a new password'
-                  : mode === 'verify'
-                    ? 'Verify your email'
-                    : 'Sign in to ShadRox'}
+            Sign in to ShadRox
           </h1>
           <p className="mt-1.5 text-xs leading-relaxed text-ink-3">
-            {mode === 'signup'
-              ? 'Starts on Free · BYOK (0 token grant). Upgrade to Starter (₹649 one-time) anytime.'
-              : 'Manage your Starter token pool, desktop API keys, and billing.'}
+            Continue with Google to manage your Starter token pool, desktop API keys, and billing.
           </p>
         </div>
 
-        {(mode === 'signin' || mode === 'signup') && (
-          <div className="mt-5 flex rounded-xl border border-line bg-base-2 p-1 text-xs font-medium">
-            <button
-              type="button"
-              onClick={() => {
-                setMode('signin');
-                setError(null);
+        <button
+          type="button"
+          onClick={() => void handleGoogleSignIn()}
+          aria-disabled={busy || !accepted}
+          className={`mt-6 flex w-full items-center justify-center gap-3 rounded-xl bg-[var(--text)] px-4 py-3 text-sm font-semibold text-[var(--bg)] shadow-[0_1px_2px_rgba(0,0,0,0.25),inset_0_1px_0_rgba(255,255,255,0.08)] transition-[opacity,transform] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+            busy
+              ? 'cursor-wait opacity-70'
+              : accepted
+                ? 'cursor-pointer hover:opacity-90 active:scale-[0.99]'
+                : 'cursor-not-allowed opacity-60'
+          }`}
+        >
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <GoogleIcon />}
+          {busy ? 'Waiting for your browser…' : 'Continue with Google'}
+        </button>
+
+        {termsHint && !accepted && (
+          <p role="status" className="mt-2 text-center text-[11px] text-warn">
+            Tick the box below to continue.
+          </p>
+        )}
+
+        <label
+          htmlFor="auth-terms"
+          className="mt-3 flex w-full cursor-pointer select-none items-start gap-2.5 rounded-lg px-0.5 py-1"
+        >
+          <span className="relative mt-px flex h-4 w-4 shrink-0 items-center justify-center">
+            <input
+              id="auth-terms"
+              ref={termsRef}
+              type="checkbox"
+              checked={accepted}
+              onChange={(event) => {
+                setAccepted(event.target.checked);
+                if (event.target.checked) setTermsHint(false);
               }}
-              className={`flex-1 rounded-lg py-1.5 transition-colors cursor-pointer ${
-                mode === 'signin' ? 'bg-surface text-ink shadow-xs' : 'text-ink-3 hover:text-ink'
+              className="peer absolute inset-0 m-0 h-full w-full cursor-pointer opacity-0"
+            />
+            <span
+              aria-hidden="true"
+              className={`pointer-events-none flex h-4 w-4 items-center justify-center rounded-[5px] border border-line-2 bg-base-2 transition-[colors,box-shadow] peer-checked:border-accent peer-checked:bg-accent peer-focus-visible:ring-2 peer-focus-visible:ring-accent/40 ${
+                termsHint && !accepted ? 'ring-2 ring-warn/40' : ''
               }`}
             >
-              Sign in
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode('signup');
-                setError(null);
-              }}
-              className={`flex-1 rounded-lg py-1.5 transition-colors cursor-pointer ${
-                mode === 'signup' ? 'bg-surface text-ink shadow-xs' : 'text-ink-3 hover:text-ink'
-              }`}
-            >
-              Create account
-            </button>
-          </div>
-        )}
-
-        {(mode === 'signin' || mode === 'signup') && (
-          <div className="mt-5 grid grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleGoogleSignIn()}
-              className="flex items-center justify-center gap-2 rounded-xl border border-line bg-base-2 px-3 py-2.5 text-xs font-semibold text-ink transition-colors hover:border-line-2 disabled:opacity-50 cursor-pointer"
-            >
-              <GoogleIcon />
-              Google
-            </button>
-            <a
-              href="/api/auth/oauth/github/start"
-              className="flex items-center justify-center gap-2 rounded-xl border border-line bg-base-2 px-3 py-2.5 text-xs font-semibold text-ink transition-colors hover:border-line-2"
-            >
-              <Github className="h-4 w-4" />
-              GitHub
-            </a>
-          </div>
-        )}
-
-        {(mode === 'signin' || mode === 'signup') && (
-          <div className="my-5 flex items-center gap-3 text-[11px] uppercase tracking-wider text-ink-4">
-            <span className="h-px flex-1 bg-line" />
-            <span>or with email</span>
-            <span className="h-px flex-1 bg-line" />
-          </div>
-        )}
-
-        <form onSubmit={(e) => void handleSubmit(e)} className="mt-4 space-y-3.5">
-          {mode === 'signup' && (
-            <div>
-              <label htmlFor="auth-name" className="block text-xs font-medium text-ink-2">
-                Full name
-              </label>
-              <input
-                id="auth-name"
-                type="text"
-                required
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Sourav Maurya"
-                className="mt-1 w-full rounded-xl border border-line bg-base-2 px-3.5 py-2.5 text-sm text-ink outline-none focus:border-accent-line"
+              <Check
+                className={`h-3 w-3 text-white transition-colors ${accepted ? 'opacity-100' : 'opacity-0'}`}
+                strokeWidth={3}
               />
-            </div>
-          )}
-
-          {(mode === 'signin' || mode === 'signup' || mode === 'forgot') && (
-            <div>
-              <label htmlFor="auth-email" className="block text-xs font-medium text-ink-2">
-                Email address
-              </label>
-              <input
-                id="auth-email"
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@domain.com"
-                className="mt-1 w-full rounded-xl border border-line bg-base-2 px-3.5 py-2.5 text-sm text-ink outline-none focus:border-accent-line"
-              />
-            </div>
-          )}
-
-          {(mode === 'reset' || mode === 'verify') && (
-            <div>
-              <label htmlFor="auth-token" className="block text-xs font-medium text-ink-2">
-                Verification / Reset token
-              </label>
-              <input
-                id="auth-token"
-                type="text"
-                required
-                value={tokenInput}
-                onChange={(e) => setTokenInput(e.target.value)}
-                placeholder="Paste token from email"
-                className="mt-1 w-full rounded-xl border border-line bg-base-2 px-3.5 py-2.5 font-mono text-xs text-ink outline-none focus:border-accent-line"
-              />
-            </div>
-          )}
-
-          {(mode === 'signin' || mode === 'signup' || mode === 'reset') && (
-            <div>
-              <div className="flex items-center justify-between">
-                <label htmlFor="auth-password" className="block text-xs font-medium text-ink-2">
-                  Password
-                </label>
-                {mode === 'signin' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMode('forgot');
-                      setError(null);
-                    }}
-                    className="text-[11px] font-medium text-accent hover:underline cursor-pointer"
-                  >
-                    Forgot password?
-                  </button>
-                )}
-              </div>
-              <input
-                id="auth-password"
-                type="password"
-                required
-                minLength={8}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Minimum 8 characters"
-                className="mt-1 w-full rounded-xl border border-line bg-base-2 px-3.5 py-2.5 text-sm text-ink outline-none focus:border-accent-line"
-              />
-            </div>
-          )}
-
-          {error && (
-            <div
-              role="alert"
-              className="flex items-start gap-2 rounded-xl border border-danger/30 bg-danger/10 px-3 py-2.5 text-xs text-danger"
-            >
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{error}</span>
-            </div>
-          )}
-
-          {notice && (
-            <div
-              role="status"
-              className="flex flex-col gap-2 rounded-xl border border-ok/30 bg-ok/10 px-3 py-2.5 text-xs text-ok"
-            >
-              <div className="flex items-start gap-2">
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>{notice}</span>
-              </div>
-              {previewLink && (
-                <a
-                  href={previewLink}
-                  onClick={(e) => {
-                    try {
-                      const url = new URL(previewLink, window.location.origin);
-                      e.preventDefault();
-                      onNavigate(`${url.pathname}${url.search}`);
-                    } catch {
-                      /* allow navigation */
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 font-mono text-[11px] underline"
-                >
-                  <MailCheck className="h-3.5 w-3.5" />
-                  Open Verification / Reset Link
-                </a>
-              )}
-            </div>
-          )}
-
-          <button
-            type="submit"
-            disabled={busy}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-accent-strong px-4 py-2.5 text-sm font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
-          >
-            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />}
-            <span>
-              {mode === 'signup'
-                ? 'Create Free Account'
-                : mode === 'forgot'
-                  ? 'Send Reset Link'
-                  : mode === 'reset'
-                    ? 'Save New Password'
-                    : mode === 'verify'
-                      ? 'Verify Email'
-                      : 'Sign in'}
             </span>
-            {!busy && <ArrowRight className="h-4 w-4" />}
-          </button>
-        </form>
+          </span>
+          <span className="text-[11px] leading-relaxed text-ink-3">
+            I agree to the{' '}
+            <a
+              href="/beta-terms"
+              onClick={(e) => go(e, '/beta-terms')}
+              className="underline decoration-dotted underline-offset-2 text-ink-3 transition-colors hover:text-ink"
+            >
+              Terms of Service
+            </a>{' '}
+            and{' '}
+            <a
+              href="/privacy"
+              onClick={(e) => go(e, '/privacy')}
+              className="underline decoration-dotted underline-offset-2 text-ink-3 transition-colors hover:text-ink"
+            >
+              Privacy Policy
+            </a>
+            .
+          </span>
+        </label>
 
-        {(mode === 'forgot' || mode === 'reset' || mode === 'verify') && (
-          <button
-            type="button"
-            onClick={() => {
-              setMode('signin');
-              onNavigate('/auth');
-            }}
-            className="mt-4 w-full text-center text-xs font-medium text-ink-3 hover:text-ink cursor-pointer"
+        {error && (
+          <div
+            role="alert"
+            className="mt-4 flex items-start gap-2 rounded-xl border border-danger/30 bg-danger/10 px-3 py-2.5 text-xs text-danger"
           >
-            ← Back to Sign in
-          </button>
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{error}</span>
+          </div>
         )}
+
+        <div className="mt-7 flex items-start gap-2.5 rounded-xl border border-line bg-overlay px-3.5 py-3 text-[11px] leading-relaxed text-ink-3">
+          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-ok" />
+          <span>
+            Sign-in creates only your account row (email and name). ShadRox&apos;s servers never receive your code,
+            your project files, or your BYOK key.
+          </span>
+        </div>
       </div>
     </div>
   );

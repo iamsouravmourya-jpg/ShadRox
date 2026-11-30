@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { signInWithPopup } from 'firebase/auth';
 import {
   ArrowRight,
   Check,
@@ -13,6 +14,7 @@ import {
   Sparkles,
   Terminal
 } from 'lucide-react';
+import { auth, googleAuthProvider } from '../../lib/firebase';
 import { STARTER_INPUT_MODELS, STARTER_OUTPUT_MODELS } from '../../lib/starterPlan';
 import { webApi } from '../apiClient';
 import { UsageTokenVisualizer } from '../components/UsageTokenVisualizer';
@@ -60,46 +62,35 @@ const IDE_TABS = [
   }
 ];
 
+function GoogleIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" className="h-4 w-4 shrink-0">
+      <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.4a5.5 5.5 0 0 1-2.4 3.6v3h3.9c2.3-2.1 3.6-5.2 3.6-8.8Z" />
+      <path fill="#34A853" d="M12 24c3.2 0 5.9-1.1 7.9-2.9l-3.9-3c-1.1.7-2.4 1.2-4 1.2-3.1 0-5.7-2.1-6.6-4.9H1.4v3.1A12 12 0 0 0 12 24Z" />
+      <path fill="#FBBC05" d="M5.4 14.4a7.2 7.2 0 0 1 0-4.6V6.7H1.4a12 12 0 0 0 0 10.8l4-3.1Z" />
+      <path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.5 1.8l3.4-3.4A12 12 0 0 0 1.4 6.7l4 3.1C6.3 6.9 8.9 4.8 12 4.8Z" />
+    </svg>
+  );
+}
+
 export function LandingView({ onNavigate }: LandingViewProps) {
   const [activeTab, setActiveTab] = useState(0);
   const [previewMode, setPreviewMode] = useState<'starter' | 'free'>('starter');
 
-  const [inlineMode, setInlineMode] = useState<'signup' | 'signin'>('signup');
-  const [inlineName, setInlineName] = useState('');
-  const [inlineEmail, setInlineEmail] = useState('');
-  const [inlinePassword, setInlinePassword] = useState('');
   const [inlineBusy, setInlineBusy] = useState(false);
   const [inlineError, setInlineError] = useState<string | null>(null);
-  const [inlineNotice, setInlineNotice] = useState<string | null>(null);
-  const [inlinePreviewUrl, setInlinePreviewUrl] = useState<string | null>(null);
 
-  const handleInlineAuth = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const handleGoogleSignIn = async () => {
+    if (inlineBusy) return;
     setInlineBusy(true);
     setInlineError(null);
-    setInlineNotice(null);
-    setInlinePreviewUrl(null);
     try {
-      if (inlineMode === 'signup') {
-        const res = await webApi.signup({
-          name: inlineName.trim(),
-          email: inlineEmail.trim(),
-          password: inlinePassword
-        });
-        if (res.verificationPreviewUrl) {
-          setInlinePreviewUrl(res.verificationPreviewUrl);
-          setInlineNotice('Account created with Free · Verify email or go to dashboard.');
-        } else {
-          setInlineNotice('Account created! Redirecting to dashboard…');
-          setTimeout(() => onNavigate('/dashboard'), 1000);
-        }
-      } else {
-        await webApi.signin({ email: inlineEmail.trim(), password: inlinePassword, clientKind: 'web' });
-        setInlineNotice('Signed in successfully! Redirecting…');
-        setTimeout(() => onNavigate('/dashboard'), 800);
-      }
+      const cred = await signInWithPopup(auth, googleAuthProvider);
+      const idToken = await cred.user.getIdToken();
+      await webApi.firebaseAuth(idToken, 'web');
+      onNavigate('/dashboard');
     } catch (err) {
-      setInlineError(err instanceof Error ? err.message : 'Authentication failed.');
+      setInlineError(err instanceof Error ? err.message : 'Google sign-in failed or was cancelled.');
     } finally {
       setInlineBusy(false);
     }
@@ -163,129 +154,28 @@ export function LandingView({ onNavigate }: LandingViewProps) {
               </a>
             </div>
 
-            {/* Inline Hero Auth & Quick Signup Portal */}
+            {/* Inline Hero Auth — Google only */}
             <div className="mx-auto mt-10 max-w-md rounded-2xl border border-accent-line bg-surface p-6 text-left shadow-[var(--shadow-panel)]">
-              <div className="flex items-center justify-between border-b border-line pb-4">
-                <div>
-                  <h3 className="font-display text-base font-bold text-ink">Get Started Instantly</h3>
-                  <p className="text-xs text-ink-3">Create your Free · BYOK account or sign in.</p>
-                </div>
-                <div className="flex rounded-xl border border-line bg-base-2 p-1 text-xs font-medium">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setInlineMode('signup');
-                      setInlineError(null);
-                      setInlineNotice(null);
-                    }}
-                    className={`rounded-lg px-3 py-1.5 transition-colors cursor-pointer ${
-                      inlineMode === 'signup' ? 'bg-surface text-ink shadow-xs' : 'text-ink-3 hover:text-ink'
-                    }`}
-                  >
-                    Sign up
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setInlineMode('signin');
-                      setInlineError(null);
-                      setInlineNotice(null);
-                    }}
-                    className={`rounded-lg px-3 py-1.5 transition-colors cursor-pointer ${
-                      inlineMode === 'signin' ? 'bg-surface text-ink shadow-xs' : 'text-ink-3 hover:text-ink'
-                    }`}
-                  >
-                    Sign in
-                  </button>
-                </div>
+              <div className="border-b border-line pb-4">
+                <h3 className="font-display text-base font-bold text-ink">Get Started Instantly</h3>
+                <p className="text-xs text-ink-3">Continue with Google to sign in or create your account.</p>
               </div>
 
-              <form onSubmit={(e) => void handleInlineAuth(e)} className="mt-4 space-y-3.5">
-                {inlineMode === 'signup' && (
-                  <div>
-                    <label htmlFor="hero-name" className="block text-xs font-medium text-ink-2">
-                      Full name
-                    </label>
-                    <input
-                      id="hero-name"
-                      type="text"
-                      required
-                      value={inlineName}
-                      onChange={(e) => setInlineName(e.target.value)}
-                      placeholder="Sourav Maurya"
-                      className="mt-1 w-full rounded-xl border border-line bg-base-2 px-3 py-2 text-sm text-ink outline-none focus:border-accent-line"
-                    />
-                  </div>
-                )}
-                <div>
-                  <label htmlFor="hero-email" className="block text-xs font-medium text-ink-2">
-                    Email address
-                  </label>
-                  <input
-                    id="hero-email"
-                    type="email"
-                    required
-                    value={inlineEmail}
-                    onChange={(e) => setInlineEmail(e.target.value)}
-                    placeholder="you@domain.com"
-                    className="mt-1 w-full rounded-xl border border-line bg-base-2 px-3 py-2 text-sm text-ink outline-none focus:border-accent-line"
-                  />
+              <button
+                type="button"
+                onClick={() => void handleGoogleSignIn()}
+                disabled={inlineBusy}
+                className="mt-4 flex w-full items-center justify-center gap-3 rounded-xl bg-[var(--text)] px-4 py-3 text-sm font-semibold text-[var(--bg)] shadow-[0_1px_2px_rgba(0,0,0,0.25),inset_0_1px_0_rgba(255,255,255,0.08)] transition-[opacity,transform] duration-150 ease-out hover:opacity-90 active:scale-[0.99] disabled:opacity-50 cursor-pointer"
+              >
+                {inlineBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <GoogleIcon />}
+                {inlineBusy ? 'Waiting for your browser…' : 'Continue with Google'}
+              </button>
+
+              {inlineError && (
+                <div role="alert" className="mt-3 rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
+                  {inlineError}
                 </div>
-                <div>
-                  <label htmlFor="hero-password" className="block text-xs font-medium text-ink-2">
-                    Password
-                  </label>
-                  <input
-                    id="hero-password"
-                    type="password"
-                    required
-                    minLength={8}
-                    value={inlinePassword}
-                    onChange={(e) => setInlinePassword(e.target.value)}
-                    placeholder="Minimum 8 characters"
-                    className="mt-1 w-full rounded-xl border border-line bg-base-2 px-3 py-2 text-sm text-ink outline-none focus:border-accent-line"
-                  />
-                </div>
-
-                {inlineError && (
-                  <div role="alert" className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
-                    {inlineError}
-                  </div>
-                )}
-
-                {inlineNotice && (
-                  <div role="status" className="flex flex-col gap-1.5 rounded-xl border border-ok/30 bg-ok/10 px-3 py-2.5 text-xs text-ok">
-                    <span>{inlineNotice}</span>
-                    {inlinePreviewUrl && (
-                      <a
-                        href={inlinePreviewUrl}
-                        onClick={(e) => {
-                          try {
-                            const url = new URL(inlinePreviewUrl, window.location.origin);
-                            e.preventDefault();
-                            onNavigate(`${url.pathname}${url.search}`);
-                          } catch {
-                            onNavigate('/dashboard');
-                          }
-                        }}
-                        className="font-mono underline"
-                      >
-                        Open verification link ↗
-                      </a>
-                    )}
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={inlineBusy}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-accent-strong px-4 py-2.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                >
-                  {inlineBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  <span>{inlineMode === 'signup' ? 'Create Free Account · BYOK' : 'Sign in to Dashboard'}</span>
-                  {!inlineBusy && <ArrowRight className="h-3.5 w-3.5" />}
-                </button>
-              </form>
+              )}
             </div>
 
             <div className="mt-6 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs text-ink-3">

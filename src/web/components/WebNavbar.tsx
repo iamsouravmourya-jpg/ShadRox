@@ -219,7 +219,7 @@ export function WebNavbar({ currentPath, onNavigate, user, entitlement, onSignOu
                   onClick={(e) => handleLinkClick(e, '/auth')}
                   className="block w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-center text-sm font-semibold text-ink"
                 >
-                  Sign in / Create account
+                  Sign in
                 </a>
               )}
             </div>
