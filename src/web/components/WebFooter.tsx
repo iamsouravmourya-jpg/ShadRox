@@ -73,16 +73,6 @@ export function WebFooter({ onNavigate }: WebFooterProps) {
                 </a>
               </li>
               <li>
-                <a href="/download" onClick={(e) => go(e, '/download')} className="hover:text-ink">
-                  macOS (.dmg)
-                </a>
-              </li>
-              <li>
-                <a href="/download" onClick={(e) => go(e, '/download')} className="hover:text-ink">
-                  Linux (.AppImage / .deb)
-                </a>
-              </li>
-              <li>
                 <a href="/download#verify" onClick={(e) => go(e, '/download#verify')} className="hover:text-ink">
                   SHA-512 Checksums
                 </a>

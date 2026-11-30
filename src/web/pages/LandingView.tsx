@@ -129,7 +129,7 @@ export function LandingView({ onNavigate }: LandingViewProps) {
         <div className="relative mx-auto max-w-7xl px-4 pb-20 pt-16 sm:px-6 lg:px-8 lg:pb-24 lg:pt-20">
           <div className="mx-auto max-w-3xl text-center">
             <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.2em] text-accent">
-              Desktop IDE · v0.1.4 · Windows, macOS &amp; Linux
+              Desktop IDE · v0.1.4 · Windows 10 &amp; 11
             </p>
 
             <h1 className="font-display mt-5 text-[clamp(2.35rem,6vw,4.5rem)] font-bold leading-[1.04] tracking-[-0.04em] text-ink">
