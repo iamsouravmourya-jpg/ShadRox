@@ -12,6 +12,7 @@ import {
   FileCode2,
   FileDiff,
   FileText,
+  BarChart3,
   KeyRound,
   Loader2,
   ListTree,
@@ -40,6 +41,7 @@ import type { PermissionMode } from '../lib/agent/runPolicy';
 import { promptLooksMutating } from '../lib/agent/runPolicy';
 import type { ChatMessage, ExternalFileAttachment, PatchSet, RefineMode, SemanticStatus, SettingsTab, WorkspaceFile } from '../lib/types';
 import { ShadRoxLogo } from './Logo';
+import StarterUsagePanel from './chat/StarterUsagePanel';
 import { ChatEmptyState } from './chat/ChatEmptyState';
 import { PendingChangesBar } from './chat/PendingChangesBar';
 import {
@@ -471,6 +473,7 @@ export function ChatPanel({
   const imageInputRef = useRef<HTMLInputElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const [isModelMenuOpen, setIsModelMenuOpen] = useState(false);
+  const [isUsagePanelOpen, setIsUsagePanelOpen] = useState(false);
   const [modelSearchQuery, setModelSearchQuery] = useState('');
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
@@ -495,6 +498,34 @@ export function ChatPanel({
 
   /** `/name` in the composer completes workspace skills when `.shadrox/skills/*.md` exist. */
   const typedSlashName = /^\/([\w.-]*)$/.exec(input)?.[1]?.toLowerCase() ?? null;
+
+  // Starter plan usage — summed from per-message usage metadata. No cost shown;
+  // the plan is a fixed one-time token allowance (10M in / 3M out).
+  const starterTotals = useMemo(() => {
+    let inTok = 0, outTok = 0, reasoning = 0, cacheRead = 0, cacheWrite = 0;
+    const perModel = new Map<string, { input: number; output: number }>();
+    for (const message of messages) {
+      const usage = message.metrics;
+      if (!usage) continue;
+      const input = usage.inputTokens ?? 0;
+      const output = usage.outputTokens ?? 0;
+      inTok += input;
+      outTok += output;
+      cacheRead += usage.cachedTokens ?? 0;
+      const model = usage.model;
+      if (model) {
+        const entry = perModel.get(model) ?? { input: 0, output: 0 };
+        entry.input += input;
+        entry.output += output;
+        perModel.set(model, entry);
+      }
+    }
+    return {
+      totals: { input: inTok, output: outTok, reasoning, cacheRead, cacheWrite },
+      perModel: [...perModel.entries()].map(([modelId, usage]) => ({ modelId, ...usage }))
+    };
+  }, [messages]);
+
   const skillMatches = useMemo(() => {
     if (typedSlashName === null || slashDismissed || skills.length === 0) return [];
     const ordered = [...skills].sort((a, b) => skillKey(a.name).localeCompare(skillKey(b.name)));
@@ -1928,6 +1959,15 @@ export function ChatPanel({
               </div>
             </div>
           )}
+          {isUsagePanelOpen && (
+            <div className="absolute bottom-full right-2 z-30 mb-1">
+              <StarterUsagePanel
+                totals={starterTotals.totals}
+                perModel={starterTotals.perModel}
+                onClose={() => setIsUsagePanelOpen(false)}
+              />
+            </div>
+          )}
           {permissionMode !== 'agent' && promptLooksMutating(input) && (
             <div className="mx-2.5 mt-2 flex items-center justify-between gap-2 rounded-lg border border-accent-line/60 bg-accent-soft/50 px-2.5 py-1.5 text-[11px] text-ink-2">
               <span className="min-w-0">
@@ -2031,6 +2071,24 @@ export function ChatPanel({
                   </button>
                 ))}
               </div>
+
+              {/* Token usage: 100%-style remaining badge + Cursor-like usage panel */}
+              <button
+                type="button"
+                onClick={() => setIsUsagePanelOpen((value) => !value)}
+                title="Token usage (Starter plan)"
+                className="mr-1 flex shrink-0 items-center gap-1 rounded-md border border-line bg-surface-2/60 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-ink-3 transition-colors hover:text-ink cursor-pointer"
+              >
+                <BarChart3 size={11} />
+                {Math.max(
+                  0,
+                  100 -
+                    Math.round(
+                      (starterTotals.totals.input / 10_000_000) * 100
+                    )
+                )}
+                %
+              </button>
 
               {/* Quick trigger for @ mentions */}
               <button
