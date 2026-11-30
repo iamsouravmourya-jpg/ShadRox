@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
-import { AlertCircle, Check, Loader2, ShieldCheck } from 'lucide-react';
+import { AlertCircle, Check, KeyRound, Loader2, ShieldCheck } from 'lucide-react';
+import { setStoredDesktopToken, webApi } from '../web/apiClient';
 import { ShadRoxLogo } from './Logo';
 
 interface AuthScreenProps {
@@ -7,6 +8,7 @@ interface AuthScreenProps {
   busy: boolean;
   error: string | null;
   onSignIn: () => void;
+  onAccountLinked?: () => void;
 }
 
 function GoogleMark() {
@@ -20,21 +22,51 @@ function GoogleMark() {
   );
 }
 
-export function AuthScreen({ status, busy, error, onSignIn }: AuthScreenProps) {
+export function AuthScreen({ status, busy, error, onSignIn, onAccountLinked }: AuthScreenProps) {
   const [accepted, setAccepted] = useState(false);
   const [termsHint, setTermsHint] = useState(false);
+  const [showEmailLogin, setShowEmailLogin] = useState(false);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [emailBusy, setEmailBusy] = useState(false);
+  const [emailError, setEmailError] = useState<string | null>(null);
+  const [emailNotice, setEmailNotice] = useState<string | null>(null);
   const termsRef = useRef<HTMLInputElement>(null);
 
   const handleSignIn = () => {
     if (busy) return;
-    // A disabled button swallows the click, so a user who missed the checkbox
-    // sees nothing happen. Explain the gate and put the focus on it instead.
     if (!accepted) {
       setTermsHint(true);
       termsRef.current?.focus();
       return;
     }
     onSignIn();
+  };
+
+  const handleEmailSignIn = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!accepted) {
+      setTermsHint(true);
+      termsRef.current?.focus();
+      return;
+    }
+    setEmailBusy(true);
+    setEmailError(null);
+    setEmailNotice(null);
+    try {
+      const res = await webApi.signin({
+        email: email.trim(),
+        password,
+        clientKind: 'desktop'
+      });
+      if (res.sessionToken) setStoredDesktopToken(res.sessionToken);
+      setEmailNotice(`Linked ${res.user.email} (${res.entitlement.planName}).`);
+      onAccountLinked?.();
+    } catch (err) {
+      setEmailError(err instanceof Error ? err.message : 'Unable to sign in with email.');
+    } finally {
+      setEmailBusy(false);
+    }
   };
 
   if (status === 'loading') {
@@ -63,7 +95,7 @@ export function AuthScreen({ status, busy, error, onSignIn }: AuthScreenProps) {
         </span>
       </header>
 
-      <div className="flex-1 min-h-0 flex items-center justify-center px-6 pb-12">
+      <div className="flex-1 min-h-0 flex items-center justify-center px-6 pb-12 overflow-y-auto">
         <div className="w-full max-w-sm rounded-2xl border border-line bg-surface p-7 shadow-[var(--shadow-panel)]">
           <div className="mb-7 text-center">
             <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-accent-line bg-accent-soft">
@@ -71,8 +103,7 @@ export function AuthScreen({ status, busy, error, onSignIn }: AuthScreenProps) {
             </div>
             <h1 className="text-2xl font-semibold tracking-[-0.03em] text-ink">Sign in to ShadRox</h1>
             <p className="mt-2 text-sm leading-relaxed text-ink-3">
-              One Google account for the beta. Your projects and API keys stay on this device; AI requests go from here straight to
-              the provider you choose.
+              Connect your ShadRox or Google account. Your projects and BYOK API keys stay on this device.
             </p>
           </div>
 
@@ -101,6 +132,45 @@ export function AuthScreen({ status, busy, error, onSignIn }: AuthScreenProps) {
                 {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <GoogleMark />}
                 {busy ? 'Waiting for your browser…' : 'Continue with Google'}
               </button>
+
+              <button
+                type="button"
+                onClick={() => setShowEmailLogin((v) => !v)}
+                className="mt-2.5 flex w-full items-center justify-center gap-2 rounded-xl border border-line bg-base-2 px-4 py-2.5 text-xs font-semibold text-ink-2 transition-colors hover:border-line-2 hover:text-ink cursor-pointer"
+              >
+                <KeyRound className="h-3.5 w-3.5 text-accent" />
+                {showEmailLogin ? 'Hide email login' : 'Sign in with ShadRox Email'}
+              </button>
+
+              {showEmailLogin && (
+                <form onSubmit={(e) => void handleEmailSignIn(e)} className="mt-3 space-y-2.5 rounded-xl border border-line bg-base-2 p-3">
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@domain.com"
+                    className="w-full rounded-lg border border-line bg-surface px-3 py-2 text-xs text-ink outline-none focus:border-accent-line"
+                  />
+                  <input
+                    type="password"
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Password"
+                    className="w-full rounded-lg border border-line bg-surface px-3 py-2 text-xs text-ink outline-none focus:border-accent-line"
+                  />
+                  {emailError && <p className="text-[11px] text-danger">{emailError}</p>}
+                  {emailNotice && <p className="text-[11px] text-ok">{emailNotice}</p>}
+                  <button
+                    type="submit"
+                    disabled={emailBusy}
+                    className="w-full rounded-lg bg-accent-strong px-3 py-2 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                  >
+                    {emailBusy ? 'Signing in…' : 'Sign in with Email'}
+                  </button>
+                </form>
+              )}
 
               {termsHint && !accepted && (
                 <p role="status" className="mt-2 text-center text-[11px] text-warn">

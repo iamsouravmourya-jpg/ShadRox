@@ -42,6 +42,7 @@ import { promptLooksMutating } from '../lib/agent/runPolicy';
 import type { ChatMessage, ExternalFileAttachment, PatchSet, RefineMode, SemanticStatus, SettingsTab, WorkspaceFile } from '../lib/types';
 import { ShadRoxLogo } from './Logo';
 import StarterUsagePanel from './chat/StarterUsagePanel';
+import type { EntitlementSummary } from '../web/types';
 import { ChatEmptyState } from './chat/ChatEmptyState';
 import { PendingChangesBar } from './chat/PendingChangesBar';
 import {
@@ -188,6 +189,9 @@ interface ChatPanelProps {
   askUserPrompt?: { id: string; question: string; options: string[] } | null;
   /** answer=null dismisses the question (the agent proceeds with a stated assumption). */
   onAnswerAskUser?: (id: string, answer: string | null) => void;
+  /** Optional server-synced Free BYOK / Starter entitlement summary. */
+  entitlement?: EntitlementSummary | null;
+  onUpgradePlan?: () => void;
 }
 
 // The tier describes what the *provider* charges the user's own key, never a
@@ -460,7 +464,9 @@ export function ChatPanel({
   onRejectPlan,
   activeStatusMessage = null,
   askUserPrompt = null,
-  onAnswerAskUser
+  onAnswerAskUser,
+  entitlement = null,
+  onUpgradePlan
 }: ChatPanelProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
@@ -1964,6 +1970,11 @@ export function ChatPanel({
               <StarterUsagePanel
                 totals={starterTotals.totals}
                 perModel={starterTotals.perModel}
+                entitlement={entitlement}
+                onUpgradePlan={() => {
+                  setIsUsagePanelOpen(false);
+                  onUpgradePlan?.();
+                }}
                 onClose={() => setIsUsagePanelOpen(false)}
               />
             </div>
@@ -2072,22 +2083,35 @@ export function ChatPanel({
                 ))}
               </div>
 
-              {/* Token usage: 100%-style remaining badge + Cursor-like usage panel */}
+              {/* Token usage: Free BYOK badge or Starter remaining % */}
               <button
                 type="button"
                 onClick={() => setIsUsagePanelOpen((value) => !value)}
-                title="Token usage (Starter plan)"
+                title={
+                  entitlement?.planId === 'free'
+                    ? 'Free · BYOK plan'
+                    : 'Token usage (Starter plan)'
+                }
                 className="mr-1 flex shrink-0 items-center gap-1 rounded-md border border-line bg-surface-2/60 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-ink-3 transition-colors hover:text-ink cursor-pointer"
               >
                 <BarChart3 size={11} />
-                {Math.max(
-                  0,
-                  100 -
-                    Math.round(
-                      (starterTotals.totals.input / 10_000_000) * 100
-                    )
-                )}
-                %
+                {entitlement?.planId === 'free'
+                  ? 'BYOK'
+                  : `${
+                      entitlement?.planId === 'starter'
+                        ? Math.max(
+                            0,
+                            Math.round(
+                              (entitlement.inputRemaining /
+                                Math.max(1, entitlement.inputTotalAllowance)) *
+                                100
+                            )
+                          )
+                        : Math.max(
+                            0,
+                            100 - Math.round((starterTotals.totals.input / 10_000_000) * 100)
+                          )
+                    }%`}
               </button>
 
               {/* Quick trigger for @ mentions */}

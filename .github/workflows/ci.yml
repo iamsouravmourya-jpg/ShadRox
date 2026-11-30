@@ -11,6 +11,8 @@ jobs:
     env:
       VITE_SUPABASE_URL: https://ci.invalid
       VITE_SUPABASE_ANON_KEY: ci-placeholder
+      SESSION_SECRET: ci-session-secret-placeholder
+      RAZORPAY_SANDBOX_MODE: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

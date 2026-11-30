@@ -28,16 +28,25 @@
     "typecheck": "node node_modules/typescript-legacy/bin/tsc --noEmit"
   },
   "dependencies": {
+    "@types/cookie-parser": "^1.4.10",
+    "@types/pg": "^8.23.1",
     "bytenode": "^2.1.0",
     "chokidar": "^4.0.3",
+    "cookie-parser": "^1.4.7",
     "dotenv": "^17.2.3",
+    "drizzle-kit": "^0.31.11",
+    "drizzle-orm": "^0.45.4",
     "electron-updater": "^6.8.11",
     "express": "^4.21.2",
+    "firebase": "^13.4.0",
+    "firebase-admin": "^14.5.1",
     "node-pty": "^1.1.0",
+    "pg": "^8.23.1",
     "shell-quote": "^1.12.0",
     "tree-kill": "^1.2.2",
     "tsx": "^4.21.0",
-    "typescript-legacy": "npm:typescript@^5.9.3"
+    "typescript-legacy": "npm:typescript@^5.9.3",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@codemirror/autocomplete": "^6.20.3",

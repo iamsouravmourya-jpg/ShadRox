@@ -12,6 +12,32 @@ import promptRefine from './api/prompt/refine';
 import githubValidate from './api/github/validate';
 import githubCreateRepo from './api/github/create-repo';
 import githubPush from './api/github/push';
+import { publicReleasesHandler, RELEASES_VERSION } from './api/releases.ts';
+import {
+  createDesktopKeyHandler,
+  firebaseSessionHandler,
+  forgotPasswordHandler,
+  listDesktopKeysHandler,
+  meHandler,
+  oauthCallbackHandler,
+  oauthStartHandler,
+  resendVerificationHandler,
+  resetPasswordHandler,
+  revokeDesktopKeyHandler,
+  signinHandler,
+  signoutHandler,
+  signupHandler,
+  verifyEmailHandler
+} from './api/auth/handlers.ts';
+import {
+  createRazorpayOrderHandler,
+  entitlementHandler,
+  razorpayWebhookHandler,
+  stripeCheckoutHandler,
+  verifyRazorpayPaymentHandler
+} from './api/billing/handlers.ts';
+import { modelRouteHandler, usageHandler } from './api/usage/handlers.ts';
+import { isSqlConfigured } from './src/db/index.ts';
 import type { ApiRequest, ApiResponse } from './api/_http';
 import { sendJson } from './api/_http';
 
@@ -64,11 +90,20 @@ export function isTrustedApiRequest(
   return true;
 }
 
+function isPublicOrExternalRoute(reqPath: string): boolean {
+  return (
+    reqPath === '/api/health' ||
+    reqPath === '/api/releases' ||
+    reqPath.startsWith('/api/auth/oauth/') ||
+    reqPath === '/api/billing/razorpay/webhook'
+  );
+}
+
 /**
- * Local development server.
+ * Local & production Express server.
  *
- * Every /api route below is the exact same handler file Vercel deploys as a
- * serverless function, so local behaviour matches production.
+ * Every /api route works both inside the unified Node server and in serverless
+ * deployments.
  */
 export async function startServer(options: {
   mode?: 'development' | 'production';
@@ -83,11 +118,26 @@ export async function startServer(options: {
 
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-    if (req.path.startsWith('/api/')) {
+
+    const allowedCorsOrigin = process.env.CORS_ALLOWED_ORIGIN?.trim();
+    const requestOrigin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+    if (allowedCorsOrigin && requestOrigin && requestOrigin === allowedCorsOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', allowedCorsOrigin);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+      res.setHeader('Vary', 'Origin');
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+    }
+
+    if (req.path.startsWith('/api/') || req.path === '/usage') {
       res.setHeader('Cache-Control', 'no-store');
-      if (!isTrustedApiRequest(req.headers, { enforceLoopbackHost })) {
+      if (!isPublicOrExternalRoute(req.path) && !isTrustedApiRequest(req.headers, { enforceLoopbackHost })) {
         sendJson(res, 403, { error: 'Cross-origin or untrusted API request rejected.' });
         return;
       }
@@ -95,10 +145,17 @@ export async function startServer(options: {
     next();
   });
 
-  app.use(express.json({ limit: '20mb' }));
+  app.use(
+    express.json({
+      limit: '20mb',
+      verify: (req, _res, buf) => {
+        (req as unknown as { rawBody?: string }).rawBody = buf.toString('utf8');
+      }
+    })
+  );
 
   const mount = (
-    method: 'post' | 'get',
+    method: 'post' | 'get' | 'delete',
     route: string,
     handler: (req: ApiRequest, res: ApiResponse) => Promise<void>
   ) => {
@@ -110,10 +167,66 @@ export async function startServer(options: {
     });
   };
 
-  mount('get', '/api/health', async (_req, res) => {
-    sendJson(res, 200, { status: 'ok', brand: 'ShadRox' });
+  const healthPayload = () => ({
+    status: 'ok',
+    brand: 'ShadRox',
+    version: RELEASES_VERSION,
+    database: isSqlConfigured() ? 'postgresql' : 'local-fallback',
+    stripeEnabled: process.env.ENABLE_STRIPE === '1' && Boolean(process.env.STRIPE_SECRET_KEY),
+    timestamp: new Date().toISOString()
   });
 
+  mount('get', '/health', async (_req, res) => {
+    sendJson(res, 200, healthPayload());
+  });
+
+  mount('get', '/api/health', async (_req, res) => {
+    sendJson(res, 200, healthPayload());
+  });
+
+  // Public unauthenticated releases catalog (Windows .exe, macOS .dmg, Linux)
+  mount('get', '/api/releases', publicReleasesHandler);
+
+  // Auth routes (email/password + verification + reset + OAuth + Firebase + desktop tokens)
+  mount('post', '/api/auth/signup', signupHandler);
+  mount('post', '/api/auth/signin', signinHandler);
+  mount('post', '/api/auth/signout', signoutHandler);
+  mount('get', '/api/auth/me', meHandler);
+  mount('post', '/api/auth/verify-email', verifyEmailHandler);
+  mount('post', '/api/auth/resend-verification', resendVerificationHandler);
+  mount('post', '/api/auth/forgot-password', forgotPasswordHandler);
+  mount('post', '/api/auth/reset-password', resetPasswordHandler);
+  mount('post', '/api/auth/firebase', firebaseSessionHandler);
+  mount('get', '/api/auth/oauth/google', (req, res) => oauthStartHandler(req, res, 'google'));
+  mount('get', '/api/auth/oauth/google/callback', (req, res) => oauthCallbackHandler(req, res, 'google'));
+  mount('get', '/api/auth/oauth/github', (req, res) => oauthStartHandler(req, res, 'github'));
+  mount('get', '/api/auth/oauth/github/callback', (req, res) => oauthCallbackHandler(req, res, 'github'));
+  mount('get', '/api/auth/desktop/keys', listDesktopKeysHandler);
+  mount('post', '/api/auth/desktop/keys', createDesktopKeyHandler);
+  app.delete('/api/auth/desktop/keys/:id', (req, res) => {
+    revokeDesktopKeyHandler(
+      req as unknown as ApiRequest,
+      res as unknown as ApiResponse,
+      req.params.id
+    ).catch((error) => {
+      console.error('[api] revoke desktop key failed', error);
+      if (!res.headersSent) res.status(500).json({ error: 'Internal server error' });
+    });
+  });
+
+  // Billing & Entitlement routes
+  mount('get', '/api/entitlement', entitlementHandler);
+  mount('post', '/api/billing/razorpay/order', createRazorpayOrderHandler);
+  mount('post', '/api/billing/razorpay/verify', verifyRazorpayPaymentHandler);
+  mount('post', '/api/billing/razorpay/webhook', razorpayWebhookHandler);
+  mount('post', '/api/billing/stripe/checkout', stripeCheckoutHandler);
+
+  // Token Usage Metering & 90/10 Model Routing
+  mount('post', '/usage', usageHandler);
+  mount('post', '/api/usage', usageHandler);
+  mount('post', '/api/models/route', modelRouteHandler);
+
+  // Existing ShadRox Desktop IDE routes
   mount('post', '/api/byok/validate', byokValidate);
   mount('post', '/api/ai/chat', aiChat);
   mount('post', '/api/ai/fim', aiFim);

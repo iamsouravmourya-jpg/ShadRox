@@ -1,0 +1,42 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: shadrox
+      POSTGRES_PASSWORD: shadrox_dev_password
+      POSTGRES_DB: shadrox
+    ports:
+      - "5432:5432"
+    volumes:
+      - shadrox_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shadrox -d shadrox"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 3000
+      APP_URL: http://localhost:3000
+      SQL_HOST: postgres
+      SQL_USER: shadrox
+      SQL_PASSWORD: shadrox_dev_password
+      SQL_DB_NAME: shadrox
+      SESSION_SECRET: dev-docker-session-secret-change-in-prod
+      RAZORPAY_SANDBOX_MODE: "1"
+
+volumes:
+  shadrox_pgdata:

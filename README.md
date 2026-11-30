@@ -328,3 +328,19 @@ Proprietary software — **All Rights Reserved** (see [LICENSE](./LICENSE)). Cop
 Built by **[Sourav Maurya](https://www.shadrox.cyou/about)** · [Website](https://www.shadrox.cyou) · [Releases](https://www.shadrox.cyou/releases) · [LinkedIn](https://www.linkedin.com/in/sourav-maurya-45b272377)
 
 </div>
+
+
+---
+
+## Web Platform, Auth, Public Downloads & Starter Billing
+
+The web application and backend run from `server.ts` alongside the desktop IDE:
+
+- **Public Downloads (`/download`, `GET /api/releases`)**: Accessible with **no sign-in required** for Windows (`.exe`), macOS (`.dmg`), and Linux (`.AppImage` / `.deb`) with SHA-512 verification commands.
+- **Auth (`/auth`, `/api/auth/*`)**: Email + Password signup/signin, email verification, forgot/reset password, Google (Firebase + OAuth) & GitHub OAuth, and `shx_live_*` desktop API keys. Signup automatically grants a **Free · BYOK** entitlement (`0` platform tokens).
+- **ShadRox Starter (`₹649 One-Time`, `/billing`, `/api/billing/razorpay/*`)**: Never auto-renews (`autoRenew: false`), no agents, no team seats, and BYOK always remains allowed. Allowance: **10M input tokens** (`6M` base + `4M` GIFT) and **3M output tokens** (`2M` base + `1M` GIFT).
+- **90/10 Routing & Metering (`/api/models/route`, `POST /usage`)**:
+  - Input models: `anthropic/claude-haiku-5.5`, `qwen/qwen3.7-flash`, `openai/gpt-6-luna`
+  - Output models: `qwen/qwen3.8-flash` (~90% default), `deepseek/deepseek-v4.1-flash` (~10% heavy)
+  - `POST /usage` atomically decrements user pools with Postgres row locks, tracks `cacheRead` separately without double-charging input remaining, and enforces `402` `"Starter limit reached"` when depleted.
+- **Cloud SQL PostgreSQL**: Configured via `SQL_HOST`, `SQL_USER`, `SQL_PASSWORD`, and `SQL_DB_NAME` with Drizzle ORM (`src/db/schema.ts`, `src/db/repository.ts`).

@@ -17,6 +17,7 @@ import { useAuth } from './hooks/useAuth';
 import { useByok } from './hooks/useByok';
 import { useContextBuilder } from './hooks/useContextBuilder';
 import { useDiagnostics } from './hooks/useDiagnostics';
+import { useEntitlement } from './hooks/useEntitlement';
 import { useLanguageActions } from './hooks/useLanguageActions';
 import { useLocalPreviewController } from './hooks/useLocalPreviewController';
 import { useOrchestrationController } from './hooks/useOrchestrationController';
@@ -27,6 +28,7 @@ import { useRepoMapFiles } from './hooks/useRepoMap';
 import { useSemanticTokens } from './hooks/useSemanticTokens';
 import { useTaskGovernance } from './hooks/useTaskGovernance';
 import { useWorkspace } from './hooks/useWorkspace';
+import { WebPlatformApp } from './web/WebPlatformApp';
 import { setCodeIntelRoot } from './lib/agent/codeIntel';
 import { setProjectMemoryRoot } from './lib/agent/projectMemory';
 import { evictSemanticIndex } from './lib/agent/semanticIndex';
@@ -58,11 +60,26 @@ import type {
 } from './lib/types';
 
 export default function App() {
+  const desktop = getDesktopBridge();
+  const [forceIde, setForceIde] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.location.pathname.startsWith('/ide');
+  });
+
+  if (!desktop && !forceIde) {
+    return <WebPlatformApp onOpenWebIde={() => setForceIde(true)} />;
+  }
+
+  return <IdeWorkspace />;
+}
+
+function IdeWorkspace() {
   const [activeStage, setActiveStage] = useState<Stage>('STAGE_2');
 
   const workspace = useWorkspace();
   const byok = useByok();
   const auth = useAuth();
+  const account = useEntitlement();
   const files = workspace.files;
   const assets = workspace.assets;
 
@@ -708,6 +725,9 @@ export default function App() {
       workspaceFiles={workspace.files}
       onGenerateCommitMessage={() => governance.handleGenerateCommitMessage()}
       isWritingCommitMessage={governance.isWritingCommitMessage}
+      entitlement={account.entitlement}
+      userEmail={account.user?.email ?? auth.user?.email ?? null}
+      onRefreshEntitlement={() => void account.refresh()}
     />
   );
 
@@ -782,6 +802,7 @@ export default function App() {
           busy={auth.busy}
           error={auth.error}
           onSignIn={() => void auth.signIn()}
+          onAccountLinked={() => void account.refresh()}
         />
         <BetaDebugLogModal isOpen={isBetaLogsOpen} onClose={() => setIsBetaLogsOpen(false)} />
       </>
@@ -979,6 +1000,8 @@ export default function App() {
             onApprovePlan={patchManager.handleApprovePlan}
             onRejectPlan={patchManager.handleRejectPlan}
             activeStatusMessage={orchestration.activeStatusMessage}
+            entitlement={account.entitlement}
+            onUpgradePlan={() => openSettings('BILLING')}
           />
         </div>
 
