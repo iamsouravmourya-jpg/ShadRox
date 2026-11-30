@@ -118,7 +118,6 @@ const MUTATING_OR_EXECUTE_TOOLS: ReadonlySet<string> = new Set([
   'test_changed',
   'preview_control',
   'terminal_answer',
-  'memory_note',
   'rename_symbol',
   'update_tasks'
 ]);
@@ -218,6 +217,9 @@ export function isToolEnabledInContext(toolName: string, state: WorkspaceToolCon
     if (toolName === 'git_state') return activeBundles.has('git');
     if (toolName === 'git_diff') return activeBundles.has('git');
     if (toolName === 'memory_read') return activeBundles.has('memory');
+    // memory_note is a control effect (durable project note, not a code write),
+    // but remains unavailable unless the memory bundle is explicitly active.
+    if (toolName === 'memory_note') return activeBundles.has('memory');
     if (toolName === 'web_search' || toolName === 'fetch_url') {
       return activeBundles.has('web') && state.webAvailable !== false;
     }
@@ -229,7 +231,8 @@ export function isToolEnabledInContext(toolName: string, state: WorkspaceToolCon
     if (toolName === 'job_control') return state.activeJobCount > 0 || activeBundles.has('jobs');
     if (toolName === 'terminal_state') return state.hasActiveTerminal === true || state.terminalAwaitingInput || activeBundles.has('terminal');
     if (toolName === 'ask_user') return activeBundles.has('interaction');
-    // spawn_subagent is unwired (dead code): never enabled in any context.
+    // Helpers require an explicit interaction request and an execution turn;
+    // advisory/conversational turns and nested scouts stay read-only.
     if (toolName === 'spawn_subagent') return false;
     return false;
   }
@@ -284,7 +287,7 @@ export function isToolEnabledInContext(toolName: string, state: WorkspaceToolCon
   if (toolName === 'ask_user') {
     return activeBundles.has('interaction');
   }
-  // spawn_subagent is unwired (dead code): never enabled in any context.
+  // spawn_subagent stays unwired (dead code): never enabled, even if asked.
   if (toolName === 'spawn_subagent') {
     return false;
   }

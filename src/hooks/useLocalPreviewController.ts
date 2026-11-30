@@ -5,6 +5,7 @@ import {
   PREVIEW_AGENT_CONTROL_EVENT,
   type DesktopPreviewOutput,
   type DesktopPreviewState,
+  type DesktopPreviewStatus,
   type PreviewApprovalRequest,
   type PreviewProjectCandidate,
   type ShadRoxDesktopAPI
@@ -85,6 +86,7 @@ export function useLocalPreviewController({
    * spinner after a run already failed or was stopped.
    */
   const previewActiveRef = useRef(false);
+  const previewStopPendingRef = useRef(false);
   const previewStartAttemptRef = useRef(0);
   const previewLogBufferRef = useRef<DesktopPreviewOutput[]>([]);
   // Soft deadline resets on every progress event so a slow dependency install
@@ -145,6 +147,7 @@ export function useLocalPreviewController({
     setLocalRuntimeLogs([]);
     previewLogBufferRef.current = [];
     previewActiveRef.current = false;
+    previewStopPendingRef.current = false;
     setPreviewProjects([]);
     if (!desktop || !nativeWorkspaceId) return;
 
@@ -184,13 +187,33 @@ export function useLocalPreviewController({
             mode: normalized.startsWith('shadrox-preview://') ? 'static' : 'dev',
             hmr: normalized.startsWith('shadrox-preview://') ? false : true
           });
+          if (typeof desktop.getPreviewStatus === 'function') {
+            void desktop.getPreviewStatus(nativeWorkspaceId).then((status) => {
+              if (!previewActiveRef.current) return;
+              setLocalRuntime((previous) => previous.status === 'ready' && previous.url === normalized
+                ? { ...previous, owned: status.owned, reused: status.reused, hmr: status.hmr ?? previous.hmr }
+                : previous);
+            }).catch(() => { /* URL event remains usable if status IPC is unavailable. */ });
+          }
         }
       } else if (output.type === 'stopped') {
-        // Only intentional stopPreview calls emit this, and every caller sets pane state itself.
+        // Runtime emits stopped only after an owned close or external detach.
+        if (!previewActiveRef.current) {
+          previewStopPendingRef.current = false;
+          setLocalRuntime({ status: 'idle', url: null, owned: false, reused: false });
+        }
       } else if (output.type === 'error') {
-        if (!previewActiveRef.current) return;
+        if (!previewActiveRef.current && !previewStopPendingRef.current) return;
+        const stopFailed = previewStopPendingRef.current;
         previewActiveRef.current = false;
-        setLocalRuntime({ status: 'error', url: null, message: friendlyPreviewError(output.message) });
+        previewStopPendingRef.current = false;
+        if (stopFailed) {
+          // The owned server may still be alive: keep its URL visible and surface
+          // the failure instead of pretending the pane is idle.
+          setRuntimeError(friendlyPreviewError(output.message));
+        } else {
+          setLocalRuntime({ status: 'error', url: null, message: friendlyPreviewError(output.message) });
+        }
       } else if (output.type === 'status' && previewActiveRef.current) {
         // Only promote an idle/starting run.
         setLocalRuntime((previous) =>
@@ -213,9 +236,11 @@ export function useLocalPreviewController({
       previewStartAttemptRef.current += 1;
       if (action === 'stop') {
         previewActiveRef.current = false;
-        setLocalRuntime({ status: 'idle', url: null });
+        previewStopPendingRef.current = true;
+        setRuntimeError(null);
         return;
       }
+      previewStopPendingRef.current = false;
       currentPreviewRunIdRef.current += 1;
       previewActiveRef.current = true;
       previewLogBufferRef.current = [];
@@ -303,12 +328,15 @@ export function useLocalPreviewController({
       if (typeof result.url !== 'string' || !result.url) {
         throw new Error('Preview did not return a local URL.');
       }
+      const ownership = result as typeof result & { owned?: boolean; reused?: boolean };
       setPreviewProjects([]);
       setLocalRuntime({
         status: 'ready',
         url: result.url,
         mode: result.script === 'static' ? 'static' : 'dev',
-        hmr: result.script === 'static' ? false : result.hmr === true
+        hmr: result.script === 'static' ? false : result.hmr === true,
+        owned: ownership.owned,
+        reused: ownership.reused
       });
     } catch (error) {
       if (attempt !== previewStartAttemptRef.current) return;
@@ -349,14 +377,44 @@ export function useLocalPreviewController({
 
   const stopLocalPreview = useCallback(async () => {
     if (!desktop || !nativeWorkspaceId) return;
+    const readStatus = async (): Promise<DesktopPreviewStatus | null> => {
+      if (typeof desktop.getPreviewStatus !== 'function') return null;
+      return await desktop.getPreviewStatus(nativeWorkspaceId).catch(() => null);
+    };
+    const before = await readStatus();
     previewStartAttemptRef.current += 1;
     previewActiveRef.current = false;
-    await Promise.allSettled([
+    previewStopPendingRef.current = false;
+    setRuntimeError(null);
+    const [frontend, backend] = await Promise.allSettled([
       desktop.stopPreview(nativeWorkspaceId),
       desktopBridge?.stopBackendPreview?.(nativeWorkspaceId) ?? Promise.resolve()
     ]);
-    setLocalRuntime({ status: 'idle', url: null });
-  }, [desktop, desktopBridge, nativeWorkspaceId]);
+    const after = await readStatus();
+    const beforeActive = Boolean(before?.running || before?.url || before?.status === 'ready' || before?.status === 'starting');
+    const afterActive = Boolean(after?.running || after?.url || after?.status === 'ready' || after?.status === 'starting');
+    const frontendFailed = frontend.status === 'rejected'
+      || (frontend.value !== true && beforeActive && (!after || afterActive));
+    const failures: string[] = [];
+    if (frontend.status === 'rejected') failures.push(unwrapRuntimeError(frontend.reason));
+    else if (frontendFailed) failures.push('the runtime returned false without confirming that the preview stopped');
+    if (backend.status === 'rejected') failures.push(`backend: ${unwrapRuntimeError(backend.reason)}`);
+    if (failures.length > 0) {
+      const message = `Preview shutdown failed: ${failures.join('; ')}. The pane was not reported as idle.`;
+      setRuntimeError(message);
+      queuePreviewLog({ workspaceId: nativeWorkspaceId, type: 'error', message });
+      if (!afterActive) setLocalRuntime({ status: 'idle', url: null, owned: false, reused: false });
+      return;
+    }
+    setLocalRuntime({ status: 'idle', url: null, owned: false, reused: false });
+    if (before?.owned === false) {
+      queuePreviewLog({
+        workspaceId: nativeWorkspaceId,
+        type: 'status',
+        message: 'Detached from the external/reused preview server; it was left running.'
+      });
+    }
+  }, [desktop, desktopBridge, nativeWorkspaceId, queuePreviewLog]);
 
   const previewDiagnostics = useMemo(() => {
     const latestLogs = filterLogsForLatestPreviewRun(Array.isArray(localRuntimeLogs) ? localRuntimeLogs : []);

@@ -387,7 +387,11 @@ test('a URL the child printed wins over a port that answered before startup', as
   const spawnProcess = (command, args) => {
     if (command === 'taskkill.exe') {
       const killer = new EventEmitter();
-      setImmediate(() => killer.emit('close', 0));
+      setImmediate(() => {
+        child.exitCode = 1;
+        child.emit('close', 1);
+        killer.emit('close', 0);
+      });
       return killer;
     }
     if (!/\brun dev\b/.test([command, ...args].join(' '))) {
@@ -574,8 +578,10 @@ test('reuses a live Next server for the same project without stopping it', async
   const result = await runtime.start('next-reuse-workspace', root);
   assert.equal(result.url, `http://127.0.0.1:${port}`);
   assert.equal(spawnCount, 1);
-  assert.ok(output.some((entry) => entry.type === 'ready' && entry.message.includes('Reusing the existing project server')));
-  assert.equal(await runtime.stop('next-reuse-workspace'), false);
+  assert.ok(output.some((entry) => entry.type === 'ready' && entry.message.includes('existing external project server')));
+  assert.equal(result.owned, false);
+  assert.equal(result.reused, true);
+  assert.equal(await runtime.stop('next-reuse-workspace'), true);
   assert.equal(await (await fetch(result.url)).text(), 'existing project');
 });
 
@@ -640,10 +646,11 @@ test('does not mistake a fallback-port response for a Next server that then exit
   assert.equal(result.url, `http://127.0.0.1:${port}`);
   assert.deepEqual(
     output.filter((entry) => entry.type === 'ready').map((entry) => entry.message),
-    [`Reusing the existing project server at http://127.0.0.1:${port}`]
+    [`Reusing the existing external project server at http://127.0.0.1:${port}; ShadRox does not own it and will only detach on stop.`]
   );
   assert.equal(await (await fetch(result.url)).text(), 'existing project');
-  assert.equal(await runtime.stop('next-fallback-workspace'), false);
+  assert.equal(await runtime.stop('next-fallback-workspace'), true);
+  assert.equal(await (await fetch(result.url)).text(), 'existing project');
 });
 
 test('finds a single runnable nested project and refuses ambiguous roots', async (context) => {
@@ -696,6 +703,7 @@ test('does not pass ShadRox process secrets into the approved project process', 
   process.env.SHADROX_RUNTIME_TEST_TOKEN = 'must-not-leak';
   let capturedEnvironment;
   let server;
+  let devChild;
   context.after(() => server && new Promise((resolve) => server.close(resolve)));
   const spawnProcess = (command, _args, options) => {
     const child = new EventEmitter();
@@ -708,9 +716,14 @@ test('does not pass ShadRox process secrets into the approved project process', 
       return true;
     };
     if (command === 'taskkill.exe') {
-      setImmediate(() => child.emit('close', 0));
-      return child;
+      const killer = new EventEmitter();
+      setImmediate(() => {
+        devChild?.emit('close', 0);
+        killer.emit('close', 0);
+      });
+      return killer;
     }
+    devChild = child;
     capturedEnvironment = options.env;
     server = http.createServer((_request, response) => response.end('ready'));
     server.listen(0, '127.0.0.1', () => {
@@ -756,6 +769,12 @@ test('installs missing npm dependencies, starts the approved script, and stops t
     setImmediate(() => {
       const invocation = `${command} ${args.join(' ')}`;
       if (invocation.includes(' /pid ')) {
+        const targetPid = Number(args[args.indexOf('/pid') + 1]);
+        const target = children.find((entry) => entry.pid === targetPid);
+        if (target) {
+          target.exitCode = 1;
+          target.emit('close', 1);
+        }
         child.emit('close', 0);
         return;
       }
@@ -800,6 +819,7 @@ test('handles an HTTPS URL over a non-TLS local endpoint without hanging', async
   context.after(() => fs.rm(root, { recursive: true, force: true }));
   await fs.writeFile(path.join(root, 'package.json'), JSON.stringify({ scripts: { dev: 'node server.js' } }));
   let server;
+  let devChild;
   context.after(() => server && new Promise((resolve) => server.close(resolve)));
   const spawnProcess = (command) => {
     const child = new EventEmitter();
@@ -809,9 +829,14 @@ test('handles an HTTPS URL over a non-TLS local endpoint without hanging', async
     child.stderr = new PassThrough();
     child.kill = () => true;
     if (command === 'taskkill.exe') {
-      setImmediate(() => child.emit('close', 0));
-      return child;
+      const killer = new EventEmitter();
+      setImmediate(() => {
+        devChild?.emit('close', 0);
+        killer.emit('close', 0);
+      });
+      return killer;
     }
+    devChild = child;
     server = http.createServer((_request, response) => response.end('plain HTTP'));
     server.listen(0, '127.0.0.1', () => {
       child.stdout.write(`Local: https://127.0.0.1:${server.address().port}/`);

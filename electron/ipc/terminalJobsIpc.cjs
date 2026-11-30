@@ -31,6 +31,7 @@ const JOB_READ_DEFAULT_CHARS = 8_192;
 const FOREGROUND_OUTPUT_CAP = 2 * 1024 * 1024;
 const OUTPUT_FLUSH_MS = 250;
 const MAX_FINISHED_JOBS = 20;
+const JOB_TERMINATION_WAIT_MS = 5_000;
 
 let runtimeBridge = {
   getMainWindow: () => null,
@@ -178,6 +179,7 @@ function createJobRegistry() {
         endedAt: null,
         killedReason: null,
         child: null,
+        finalizationWaiters: new Set(),
         output: createOutputRing(JOB_BUFFER_BYTES),
         ...fields
       };
@@ -199,6 +201,25 @@ function createJobRegistry() {
 }
 
 const commandJobs = createJobRegistry();
+
+/** Resolve only after the normal finalize path has published the exit event. */
+function waitForJobFinalization(job, timeoutMs = JOB_TERMINATION_WAIT_MS) {
+  if (job.status !== 'running') return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const finish = (finalized) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) clearTimeout(timer);
+      job.finalizationWaiters.delete(finish);
+      resolve(finalized);
+    };
+    job.finalizationWaiters.add(finish);
+    timer = setTimeout(() => finish(false), timeoutMs);
+    if (job.status !== 'running') finish(true);
+  });
+}
 
 function killProcessTree(child) {
   return new Promise((resolve) => {
@@ -529,6 +550,8 @@ function executeCommandNow(text, cwd, meta = {}, releaseLock = null) {
         recordCommandProof(workspaceId, text, { stdout: stripAnsi(ring.text()), stderr: note, exitCode, timedOut, tier: job.tier, jobId: job.id, backgrounded: true });
       }
       commandJobs.prune();
+      for (const done of [...job.finalizationWaiters]) done(true);
+      job.finalizationWaiters.clear();
     };
 
     const resolveExitResult = (closeCode) => {
@@ -828,23 +851,30 @@ function registerTerminalAndJobHandlers({
 
     if (action === 'stop' || action === 'kill') {
       if (job.status !== 'running') {
-        return { ok: true, jobId: job.id, killed: false, status: job.status, message: `Job already ${job.status}.` };
+        return { ok: true, killed: false, ...summarize(job), message: `Job already ${job.status}.` };
       }
       const prevReason = job.killedReason;
       job.killedReason = 'user';
       const killed = await killProcessTree(job.child);
-      if (!killed && job.status === 'running') {
+      const childExited = Boolean(job.child && (typeof job.child.exitCode === 'number' || job.child.signalCode != null));
+      if (!killed && !childExited && job.status === 'running') {
         job.killedReason = prevReason;
         console.error('[jobs] job:control failed to terminate process tree', { jobId: job.id, action, pid: job.child?.pid });
+        return { ok: false, killed: false, ...summarize(job), error: `Could not terminate process tree for job ${job.id}.` };
+      }
+
+      const finalized = await waitForJobFinalization(job);
+      if (!finalized || job.status === 'running') {
+        if (job.status === 'running') job.killedReason = prevReason;
+        console.error('[jobs] job:control could not confirm job finalization', { jobId: job.id, action, pid: job.child?.pid });
         return {
           ok: false,
-          jobId: job.id,
           killed: false,
-          status: job.status,
-          error: `Could not terminate process tree for job ${job.id}.`
+          ...summarize(job),
+          error: `Termination was requested for job ${job.id}, but its final status could not be confirmed.`
         };
       }
-      return { ok: true, jobId: job.id, killed: true, status: job.status };
+      return { ok: true, killed: job.status === 'killed', ...summarize(job) };
     }
 
     return { ok: false, error: `Unknown job_control action "${action ?? ''}". Use "list", "read_output", "status" or "stop".` };

@@ -11,6 +11,7 @@ import { createMcpToolHandle } from './mcpTools';
 import type { McpBridge } from './mcpTools';
 import type { ChatTurn } from '../ai';
 import { flightRecorder } from '../observability/flightRecorder';
+import { terminalStateManager } from '../terminal/state';
 
 const fence = (body: string) => '```shadrox:tools\n' + body + '\n```';
 const toolBlock = (calls: unknown) => fence(JSON.stringify(calls));
@@ -1403,6 +1404,341 @@ test('read_files and patch_lines run end-to-end inside runToolRounds and update 
     assert.equal(files.get('src/a.ts'), 'export const a = 1;\nexport const b = 20;\n');
     assert.deepEqual(result.changedPaths, ['src/a.ts']);
     assert.equal(result.stopReason, 'complete');
+  });
+});
+
+test('read-only path requests can finish with files_changed:[] and keep prose answers single-round', async () => {
+  await withBridge({
+    readFile: async (_id: string, path: string) => ({ name: path, content: '{"total": 3}', version: 'v1' })
+  }, async () => {
+    const model = scripted([
+      toolBlock([{ name: 'read_file', args: { path: 'data.json' } }]),
+      toolBlock([{ name: 'finish', args: { summary: 'data.json contains one total: 3.', files_changed: [] } }])
+    ]);
+    const result = await runToolRounds({
+      messages: [{ role: 'user', content: 'Read data.json and summarize its contents.' }],
+      workspaceId: 'ws',
+      policy: { mode: 'agent' },
+      aborted: () => false,
+      stream: model.stream
+    });
+    assert.equal(result.stopReason, 'finish');
+    assert.equal(result.rounds, 2);
+    assert.equal(result.changedFiles, 0);
+    assert.match(result.text, /data\.json contains one total: 3\./);
+    assert.ok(!model.seen.some((turns) => turns.some((turn) => turn.content.includes('You have not created or edited any files yet'))));
+
+    const proseModel = scripted(['data.json contains one total: 3.']);
+    const proseResult = await runToolRounds({
+      messages: [{ role: 'user', content: 'Summarize data.json without changing it.' }],
+      workspaceId: 'ws',
+      policy: { mode: 'agent' },
+      aborted: () => false,
+      stream: proseModel.stream
+    });
+    assert.equal(proseResult.rounds, 1, 'a read-only prose request is not nudged to mutate a mentioned path');
+    assert.equal(proseResult.text, 'data.json contains one total: 3.');
+  });
+});
+
+test('a tool-only finish uses its structured summary for both the answer and activity output', async () => {
+  const model = scripted([toolBlock([{ name: 'finish', args: { summary: 'Inspected data.json; the total is 3.', files_changed: [] } }])]);
+  const result = await runToolRounds({
+    messages: [{ role: 'user', content: 'Inspect data.json.' }],
+    workspaceId: null,
+    aborted: () => false,
+    stream: model.stream
+  });
+  assert.equal(result.stopReason, 'finish');
+  assert.equal(result.text, 'Inspected data.json; the total is 3.');
+  const finishActivity = result.activity.find((entry) => entry.name === 'finish');
+  assert.equal(finishActivity?.output, result.finish?.summary);
+  assert.notEqual(finishActivity?.output, 'Turn finished.');
+});
+
+test('repeated job status, output, and list calls execute fresh instead of serving cached observations', async () => {
+  const counts = new Map<string, number>();
+  const jobCalls: string[] = [];
+  await withBridge({
+    jobControl: async (_id: string, request: Record<string, unknown>) => {
+      const action = String(request.action);
+      jobCalls.push(action);
+      const count = (counts.get(action) ?? 0) + 1;
+      counts.set(action, count);
+      if (action === 'list') {
+        return { ok: true, jobs: [{ jobId: 'J1', command: 'npm run dev', status: count === 1 ? 'running' : 'exited', exitCode: count === 1 ? null : 0, outputChars: count * 10 }] };
+      }
+      if (action === 'status') {
+        return { ok: true, jobId: 'J1', command: 'npm run dev', status: count === 1 ? 'running' : 'exited', exitCode: count === 1 ? null : 0, outputChars: count * 10 };
+      }
+      return { ok: true, jobId: 'J1', status: 'running', exitCode: null, start: 0, end: count, totalChars: count, text: `output-${count}` };
+    }
+  }, async () => {
+    const calls = [
+      { name: 'job_control', args: { action: 'status', jobId: 'J1' } },
+      { name: 'job_control', args: { action: 'read_output', jobId: 'J1' } },
+      { name: 'job_control', args: { action: 'list' } }
+    ];
+    const model = scripted([toolBlock(calls), toolBlock(calls), 'The job exited cleanly.']);
+    const result = await runToolRounds({ messages: baseMessages, workspaceId: 'ws', aborted: () => false, stream: model.stream });
+    assert.equal(jobCalls.length, 6);
+    assert.equal(result.activity.length, 6);
+    assert.notEqual(result.activity[0].output, result.activity[3].output);
+    assert.notEqual(result.activity[1].output, result.activity[4].output);
+    assert.notEqual(result.activity[2].output, result.activity[5].output);
+    assert.doesNotMatch(model.seen[2].at(-1)!.content, /unchanged since step/);
+    assert.equal(result.changedFiles, 0);
+  });
+});
+
+test('repeated terminal_state calls observe new output instead of a cached snapshot', async () => {
+  const sessionId = `tool-loop-cache-${Date.now()}`;
+  terminalStateManager.setActiveSession(sessionId);
+  terminalStateManager.feed(sessionId, 'first output\n');
+  let round = 0;
+  try {
+    await withBridge({}, async () => {
+      const asking = toolBlock([{ name: 'terminal_state', args: {} }]);
+      const model = {
+        stream: async () => {
+          if (round === 1) terminalStateManager.feed(sessionId, 'second output\n');
+          const text = round < 2 ? asking : 'The terminal printed both lines.';
+          round += 1;
+          return { text, error: null };
+        }
+      };
+      const result = await runToolRounds({
+        messages: baseMessages,
+        workspaceId: 'ws',
+        policy: { mode: 'ask' },
+        aborted: () => false,
+        stream: model.stream
+      });
+      assert.equal(result.activity.length, 2);
+      assert.match(result.activity[0].output ?? '', /first output/);
+      assert.doesNotMatch(result.activity[0].output ?? '', /second output/);
+      assert.match(result.activity[1].output ?? '', /second output/);
+      assert.equal(result.changedFiles, 0);
+    });
+  } finally {
+    terminalStateManager.setActiveSession(null);
+    terminalStateManager.dropSession(sessionId);
+  }
+});
+
+test('preview click, type, and mobile execute fresh and actionful inspection is sequenced', async () => {
+  const counts = new Map<string, number>();
+  const order: string[] = [];
+  await withBridge({
+    previewInspect: async (_id: string, request: Record<string, unknown>) => {
+      const action = String(request.action);
+      const count = (counts.get(action) ?? 0) + 1;
+      counts.set(action, count);
+      if (action === 'screenshot') {
+        order.push('screenshot:start');
+        await Promise.resolve();
+        order.push('screenshot:end');
+        return { ok: true, dataUrl: 'data:image/png;base64,AA==', width: 375, height: 812 };
+      }
+      order.push(action);
+      if (action === 'click') return { ok: true, found: true, clicked: true, dispatched: true, tag: `button-${count}` };
+      if (action === 'type') return { ok: true, typed: true, tag: `input-${count}` };
+      return { ok: true, mobileOverflow: { scrollWidth: 350 + count, clientWidth: 375, offendingSelectors: [] } };
+    }
+  }, async () => {
+    const calls = [
+      { name: 'preview_inspect', args: { action: 'screenshot' } },
+      { name: 'preview_inspect', args: { action: 'click', selector: '#save' } },
+      { name: 'preview_inspect', args: { action: 'type', selector: '#name', text: 'Ada' } },
+      { name: 'preview_inspect', args: { action: 'mobile' } }
+    ];
+    const model = scripted([toolBlock(calls), toolBlock(calls), 'Preview interactions completed.']);
+    const result = await runToolRounds({ messages: baseMessages, workspaceId: 'ws', aborted: () => false, stream: model.stream });
+    assert.deepEqual(order.slice(0, 6), ['screenshot:start', 'screenshot:end', 'click', 'type', 'mobile', 'screenshot:start']);
+    assert.equal(counts.get('click'), 2);
+    assert.equal(counts.get('type'), 2);
+    assert.equal(counts.get('mobile'), 2);
+    assert.equal(result.activity.length, 8);
+    assert.notEqual(result.activity[1].output, result.activity[5].output);
+    assert.notEqual(result.activity[2].output, result.activity[6].output);
+    assert.notEqual(result.activity[3].output, result.activity[7].output);
+    assert.doesNotMatch(model.seen[2].at(-1)!.content, /unchanged since step/);
+    assert.equal(result.changedFiles, 0, 'preview interactions do not count as workspace mutations');
+  });
+});
+
+test('repeated preview_control status calls execute fresh', async () => {
+  let statusCalls = 0;
+  await withBridge({
+    getPreviewStatus: async () => {
+      statusCalls += 1;
+      return { status: 'ready', url: `http://127.0.0.1:${5173 + statusCalls}/`, port: 5173 + statusCalls, hmr: true };
+    },
+    assertPreview: async () => ({ ok: true, errorCount: 0 })
+  }, async () => {
+    const asking = toolBlock([{ name: 'preview_control', args: { action: 'status' } }]);
+    const model = scripted([asking, asking, 'The preview is ready.']);
+    const result = await runToolRounds({ messages: baseMessages, workspaceId: 'ws', aborted: () => false, stream: model.stream });
+    assert.equal(statusCalls, 2);
+    assert.equal(result.activity.length, 2);
+    assert.match(result.activity[0].output ?? '', /5174/);
+    assert.match(result.activity[1].output ?? '', /5175/);
+    assert.doesNotMatch(model.seen[2].at(-1)!.content, /unchanged since step/);
+    assert.equal(result.changedFiles, 0);
+  });
+});
+
+test('ask mode allows job reads but refuses stop and kill before the bridge', async () => {
+  const actions: string[] = [];
+  await withBridge({
+    jobControl: async (_id: string, request: Record<string, unknown>) => {
+      actions.push(String(request.action));
+      if (request.action === 'list') return { ok: true, jobs: [] };
+      if (request.action === 'status') return { ok: true, jobId: 'J1', command: 'npm run dev', status: 'running', exitCode: null };
+      return { ok: true, jobId: 'J1', status: 'running', exitCode: null, text: 'ready' };
+    }
+  }, async () => {
+    const model = scripted([
+      toolBlock([
+        { name: 'job_control', args: { action: 'status', jobId: 'J1' } },
+        { name: 'job_control', args: { action: 'read_output', jobId: 'J1' } },
+        { name: 'job_control', args: { action: 'list' } }
+      ]),
+      toolBlock([
+        { name: 'job_control', args: { action: 'stop', jobId: 'J1' } },
+        { name: 'job_control', args: { action: 'kill', jobId: 'J1' } }
+      ]),
+      'I inspected the job without stopping it.'
+    ]);
+    const result = await runToolRounds({ messages: baseMessages, workspaceId: 'ws', policy: { mode: 'ask' }, aborted: () => false, stream: model.stream });
+    assert.deepEqual(actions, ['status', 'read_output', 'list']);
+    assert.deepEqual(result.activity.slice(0, 3).map((entry) => entry.ok), [true, true, true]);
+    assert.deepEqual(result.activity.slice(3).map((entry) => entry.refused), [true, true]);
+    assert.match(result.activity[3].error ?? '', /does not allow execute/);
+  });
+});
+
+for (const mode of ['ask', 'plan'] as const) {
+  test(`${mode} mode allows preview reads but refuses click, type, and mobile`, async () => {
+    const actions: string[] = [];
+    await withBridge({
+      previewInspect: async (_id: string, request: Record<string, unknown>) => {
+        const action = String(request.action);
+        actions.push(action);
+        if (action === 'screenshot') return { ok: true, dataUrl: 'data:image/png;base64,AA==', width: 375, height: 812 };
+        if (action === 'dom') return { ok: true, found: false };
+        if (action === 'console') return { ok: true, logs: [] };
+        return { ok: true, errors: [] };
+      }
+    }, async () => {
+      const model = scripted([
+        toolBlock([
+          { name: 'preview_inspect', args: { action: 'screenshot' } },
+          { name: 'preview_inspect', args: { action: 'dom', selector: '#app' } },
+          { name: 'preview_inspect', args: { action: 'console' } },
+          { name: 'preview_inspect', args: { action: 'network' } }
+        ]),
+        toolBlock([
+          { name: 'preview_inspect', args: { action: 'click', selector: '#save' } },
+          { name: 'preview_inspect', args: { action: 'type', selector: '#name', text: 'Ada' } },
+          { name: 'preview_inspect', args: { action: 'mobile' } }
+        ]),
+        'I inspected the preview without interacting with it.'
+      ]);
+      const result = await runToolRounds({ messages: baseMessages, workspaceId: 'ws', policy: { mode }, aborted: () => false, stream: model.stream });
+      assert.deepEqual(actions, ['screenshot', 'dom', 'console', 'network']);
+      assert.deepEqual(result.activity.slice(0, 4).map((entry) => entry.ok), [true, true, true, true]);
+      assert.deepEqual(result.activity.slice(4).map((entry) => entry.refused), [true, true, true]);
+      assert.match(result.activity[4].error ?? '', /does not allow execute/);
+    });
+  });
+}
+
+test('a failed post-change check blocks finish; a later successful check survives reads and live controls', async () => {
+  const files = new Map<string, string>();
+  let diagnosticsCalls = 0;
+  await withBridge({
+    readFile: async (_id: string, path: string) => {
+      if (!files.has(path)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return { name: path, content: files.get(path)!, version: 'v1' };
+    },
+    listDirectory: async () => ({ entries: [], nextCursor: null }),
+    diagnostics: async () => {
+      diagnosticsCalls += 1;
+      return {
+        diagnostics: diagnosticsCalls === 2 ? [{ file: 'src/a.ts', line: 0, severity: 'error', message: 'type error' }] : [],
+        truncated: false
+      };
+    },
+    verifyChangeSet: async () => ({ ok: true, issues: [] }),
+    saveFiles: async (_id: string, entries: Array<{ name: string; content: string }>) => {
+      for (const entry of entries) files.set(entry.name, entry.content);
+      return { errors: [], saved: entries.map((entry) => ({ name: entry.name })) };
+    },
+    jobControl: async (_id: string, request: Record<string, unknown>) => request.action === 'list'
+      ? { ok: true, jobs: [] }
+      : { ok: true, jobId: 'J1', command: 'npm run dev', status: request.action === 'stop' ? 'exited' : 'running', exitCode: request.action === 'stop' ? 0 : null, killed: request.action === 'stop' },
+    getPreviewStatus: async () => ({ status: 'ready', url: 'http://127.0.0.1:5173/', port: 5173 }),
+    assertPreview: async () => ({ ok: true, errorCount: 0 }),
+    previewInspect: async (_id: string, request: Record<string, unknown>) => {
+      if (request.action === 'console') return { ok: true, logs: [] };
+      if (request.action === 'click') return { ok: true, clicked: true, tag: 'button' };
+      if (request.action === 'type') return { ok: true, typed: true, tag: 'input' };
+      return { ok: true, mobileOverflow: { scrollWidth: 375, clientWidth: 375, offendingSelectors: [] } };
+    }
+  }, async () => {
+    const model = scripted([
+      toolBlock([{ name: 'write_file', args: { path: 'src/a.ts', content: 'export const a = 1;\n' } }]),
+      toolBlock([{ name: 'verify', args: {} }]),
+      finishWith('The change is verified.'),
+      toolBlock([{ name: 'verify', args: {} }]),
+      toolBlock([
+        readCall,
+        { name: 'job_control', args: { action: 'status', jobId: 'J1' } },
+        { name: 'job_control', args: { action: 'stop', jobId: 'J1' } },
+        { name: 'preview_control', args: { action: 'status' } },
+        { name: 'preview_inspect', args: { action: 'console' } },
+        { name: 'preview_inspect', args: { action: 'click', selector: '#save' } },
+        { name: 'preview_inspect', args: { action: 'type', selector: '#name', text: 'Ada' } },
+        { name: 'preview_inspect', args: { action: 'mobile' } }
+      ]),
+      updateTasks([{ id: 'done', subject: 'update and verify a.ts', status: 'done' }]),
+      finishWith('Updated src/a.ts and verified it cleanly.')
+    ]);
+    const result = await runToolRounds({ messages: baseMessages, workspaceId: 'ws', aborted: () => false, stream: model.stream });
+    assert.equal(diagnosticsCalls, 3);
+    assert.ok(
+      model.seen.some((turns) => turns.some((turn) => turn.content.includes('finish refused: this turn changed src/a.ts'))),
+      JSON.stringify(model.seen.map((turns) => turns.at(-1)?.content))
+    );
+    assert.equal(result.stopReason, 'finish');
+    assert.equal(result.changedFiles, 1, 'live controls and preview interactions do not inflate workspace mutations');
+    assert.match(result.finish?.summary ?? '', /Updated src\/a\.ts and verified it cleanly\./);
+    assert.doesNotMatch(result.finish?.summary ?? '', /NOT VERIFIED/);
+  });
+});
+
+test('a docs-only write can finish without a build or test check', async () => {
+  const files = new Map<string, string>();
+  await withBridge({
+    readFile: async (_id: string, path: string) => {
+      if (!files.has(path)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return { name: path, content: files.get(path)!, version: 'v1' };
+    },
+    verifyChangeSet: async () => ({ ok: true, issues: [] }),
+    saveFiles: async (_id: string, entries: Array<{ name: string; content: string }>) => {
+      for (const entry of entries) files.set(entry.name, entry.content);
+      return { errors: [], saved: entries.map((entry) => ({ name: entry.name })) };
+    }
+  }, async () => {
+    const model = scripted([
+      toolBlock([{ name: 'write_file', args: { path: 'README.md', content: '# Updated docs\n' } }]),
+      finishWith('Updated the README.')
+    ]);
+    const result = await runToolRounds({ messages: baseMessages, workspaceId: 'ws', aborted: () => false, stream: model.stream });
+    assert.equal(result.stopReason, 'finish');
+    assert.equal(result.changedFiles, 1);
+    assert.match(result.finish?.summary ?? '', /documentation-only turn/);
   });
 });
 

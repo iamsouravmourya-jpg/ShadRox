@@ -304,7 +304,9 @@ export function parseGroundingResponse(data: unknown): GroundedSearchOutcome | n
       sources.push({ title: (chunk.web.title ?? chunk.web.uri).slice(0, 200), url: chunk.web.uri.slice(0, 400), snippet: '' });
     }
   }
-  if (!text && sources.length === 0) return null;
+  // Model prose without search citations is not grounded evidence, even when
+  // the response looks confident. Only source chunks make this path usable.
+  if (sources.length === 0) return null;
   return { text, sources: sources.slice(0, 8) };
 }
 
@@ -378,12 +380,12 @@ export async function handleWebSearch(workspaceId: string, args: Record<string, 
       const sources = grounded.sources.length > 0 ? formatSearchResults(query, grounded.sources, 'Gemini google_search grounding') : '(no source chunks were returned)';
       return { ok: true, content: wrapFetched(`${summary}${sources}`, `web_search ${query}`) };
     }
-    return { ok: false, content: '', error: 'web_search: the configured Gemini key could not run a grounded search (model may not support google_search grounding, or the request failed). No results were invented. Try fetch_url on an allowlisted documentation domain, or pick a grounding-capable Gemini model in Settings.' };
+    return { ok: false, content: '', error: 'web_search: the configured Gemini request failed or returned no Google Search grounding chunks. Ungrounded model text is not accepted as search evidence. No results were invented. Use fetch_url on an allowlisted documentation URL for direct evidence, or pick a grounding-capable Gemini model in Settings and retry.' };
   }
   return {
     ok: false,
     content: '',
-    error: 'web_search needs a provider key: the keyless public endpoint is not reachable from the app (CORS), and no Gemini BYOK key is configured for grounded search. Ask the user to add a Gemini key in Settings, or use fetch_url on an allowlisted documentation domain. No results were invented.',
+    error: 'web_search needs a provider key: the keyless public endpoint was unreachable or returned no usable results, and no Gemini BYOK key is configured for grounded search. Ask the user to add a Gemini key in Settings, use fetch_url on an allowlisted documentation URL, or paste the source content. No results were invented.',
     refused: true
   };
 }
@@ -415,6 +417,11 @@ export interface PreviewInspectResponse {
   html?: string;
   text?: string;
   clicked?: boolean;
+  dispatched?: boolean;
+  defaultPrevented?: boolean;
+  beforeUrl?: string;
+  afterUrl?: string;
+  paintWaited?: boolean;
   typed?: boolean;
   note?: string;
   mobileOverflow?: { scrollWidth?: number; clientWidth?: number; offendingSelectors?: string[] };
@@ -543,7 +550,15 @@ export async function handlePreviewInspect(workspaceId: string, args: Record<str
       return { ok: true, content: `"${selector}" → ${response.count ?? 1} match(es), first <${response.tag ?? '?'}>:\n${html}${textPreview ? `\n\ntext: ${textPreview}` : ''}` };
     }
     if (action === 'click') {
-      return { ok: true, content: response.clicked ? `Clicked the first "${selector}" (<${response.tag ?? '?'}>) in the preview.` : `Nothing was clicked: "${selector}" was not found.` };
+      if (!response.found) return { ok: true, content: `Selector "${selector}" matched nothing in the preview DOM; no click was dispatched.` };
+      if (!response.dispatched) return { ok: false, content: '', error: `Found "${selector}", but the preview did not confirm click dispatch. No application-state change is claimed.` };
+      const prevention = response.defaultPrevented ? 'an event listener called preventDefault()' : 'no listener called preventDefault()';
+      const url = [response.beforeUrl, response.afterUrl].find((value) => typeof value === 'string' && value.length > 0);
+      const urlEvidence = response.beforeUrl && response.afterUrl
+        ? (response.beforeUrl === response.afterUrl ? ` URL stayed ${response.afterUrl}.` : ` URL changed from ${response.beforeUrl} to ${response.afterUrl}.`)
+        : url ? ` Observed URL: ${url}.` : '';
+      const paint = response.paintWaited ? ' Waited two animation frames after dispatch.' : ' Paint wait was not confirmed.';
+      return { ok: true, content: `Dispatched a click on the first "${selector}" (<${response.tag ?? '?'}>) in the preview; ${prevention}.${urlEvidence}${paint} This reports dispatch evidence, not verified application-state change.` };
     }
     return { ok: true, content: response.typed ? `Typed ${text?.length ?? 0} character(s) into the first "${selector}" (<${response.tag ?? '?'}>) and dispatched input/change events.` : `Nothing was typed: "${selector}" was not found or is not an input.` };
   } catch (error) {

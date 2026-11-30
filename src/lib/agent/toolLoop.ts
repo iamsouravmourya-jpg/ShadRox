@@ -42,9 +42,10 @@ import type { ToolExecutionEvent } from '../autonomy/types';
  *  - Stuck detection is PROGRESS-based, not repetition-based: 8 consecutive
  *    steps with zero progress signals AND no new information earn one nudge,
  *    then forceFinal. Repeating a call is not a crime — seeing nothing new is.
- *  - Duplicate calls are NEVER refused. A result cache keyed by the serialized
- *    call returns the earlier result prefixed "[unchanged since step N]", and
- *    entries are invalidated by content hash / mutation epoch — never by refusal.
+ *  - Stable duplicate calls are NEVER refused. A result cache keyed by the
+ *    serialized call returns the earlier result prefixed "[unchanged since step N]",
+ *    and entries are invalidated by content hash / mutation epoch — never by refusal.
+ *    Live job, terminal, and preview observations always execute fresh.
  *  - Every boundary lands in the local flight recorder, fail-open.
  */
 export const DEFAULT_MAX_TOOL_ROUNDS = 60;
@@ -221,6 +222,22 @@ function hashText(text: string): string {
 function normalizePath(value: unknown): string | null {
   if (typeof value !== 'string' || !value.trim()) return null;
   return value.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
+function effectForCall(call: ToolCall): ToolEffect {
+  const action = typeof call.args.action === 'string' ? call.args.action.toLowerCase() : '';
+  if (call.name === 'job_control') return action === 'stop' || action === 'kill' ? 'execute' : 'read';
+  if (call.name === 'preview_inspect') return action === 'click' || action === 'type' || action === 'mobile' ? 'execute' : 'read';
+  if (call.name === 'spawn_subagent') return 'execute';
+  return classifyToolEffect(call.name);
+}
+
+function isCacheableCall(call: ToolCall): boolean {
+  return !isControlTool(call.name)
+    && call.name !== 'job_control'
+    && call.name !== 'terminal_state'
+    && call.name !== 'preview_control'
+    && call.name !== 'preview_inspect';
 }
 
 /** The workspace paths a call names, so a mutation can invalidate precisely. */
@@ -402,7 +419,7 @@ function controlOutcome(call: ToolCall, plan: TaskPlan, guardUsed: boolean, turn
     const verified = docsOnly ? false : (mutated ? (satisfying?.ok ?? false) : (details.verified ?? true));
     const filesChanged = turn ? changedPathList(turn) : (details.filesChanged ?? []);
     const summary = renderFinishSummary(details, { verified, filesChanged, docsOnly });
-    return { outcome: { ok: true, content: 'Turn finished.' }, plan, finish: { summary, blocked: details.blocked }, stop: true };
+    return { outcome: { ok: true, content: summary }, plan, finish: { summary, blocked: details.blocked }, stop: true };
   }
   const result = applyTaskUpdates(plan, call.args.tasks ?? call.args);
   if (result.error && result.plan === plan) {
@@ -495,7 +512,7 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
     policyMode: policy?.mode ?? null
   }, runId);
 
-  // Result cache: a repeat of a succeeded call returns the earlier result,
+  // Result cache: a repeat of a succeeded cacheable call returns the earlier result,
   // prefixed "[unchanged since step N]" — NEVER a refusal. Failed or refused
   // calls are never cached, so they stay retryable. Invalidation is real:
   // a mutation touching a path drops that path's entries (content hashes
@@ -598,13 +615,10 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
   const HINGLISH_FILE_WORK_VERBS = /\b(banao|bana\s*de|likho|likh\s*de|jod\s*de|daal\s*de|kar\s*de)\b/i;
   const FILE_WORK_NOUNS = /\b(file|component|page|script|stylesheet|module|document|program|class|function|feature|route|endpoint|leaderboard|dashboard|api)\b/i;
   const FILE_PATH_RE = /\b[\w/.-]+\.(ts|tsx|js|jsx|html|css|json|md|py|go|rs|txt|env)\b/;
-  const INFORMATIONAL_QUESTION_START = /^\s*(?:what|where|why|how|when|who|which|explain|describe|show\s+me|tell\s+me|summarize|list)\b/i;
-  /** True when the user's ask is about creating or editing a file (or running a check on one). */
+  const INFORMATIONAL_QUESTION_START = /^\s*(?:(?:can|could|would)\s+you\s+(?:please\s+)?(?:explain|describe|show|tell|summarize|review|list)|what|where|why|how|when|who|which|explain|describe|show\s+me|tell\s+me|summarize|list)\b/i;
+  /** True when the user's ask calls for a concrete file mutation, not merely a path mention. */
   function userRequestedFileWork(ask: string): boolean {
-    return (FILE_WORK_VERBS.test(ask) && FILE_WORK_NOUNS.test(ask)) || FILE_PATH_RE.test(ask);
-  }
-  function isActionableFileWorkRequest(ask: string): boolean {
-    if (INFORMATIONAL_QUESTION_START.test(ask) && !FILE_WORK_VERBS.test(ask)) return false;
+    if (INFORMATIONAL_QUESTION_START.test(ask)) return false;
     return (FILE_WORK_VERBS.test(ask) && (FILE_WORK_NOUNS.test(ask) || FILE_PATH_RE.test(ask)))
       || (HINGLISH_FILE_WORK_VERBS.test(ask) && (FILE_WORK_NOUNS.test(ask) || FILE_PATH_RE.test(ask)));
   }
@@ -615,7 +629,7 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
     && (policy?.mode === 'agent' || policy?.mode === 'team')
     && !hasTurnWrites()
     && round < maxRounds
-    && isActionableFileWorkRequest(latestUserAsk);
+    && userRequestedFileWork(latestUserAsk);
   const inspectedWorkspace = () => activity.some((entry) => !isControlTool(entry.name));
   /** One nudge per turn, and only while a round is left to spend on it. */
   const mayNudgeExploration = () => !nudgeUsed && wantsExploration && !inspectedWorkspace() && round < maxRounds;
@@ -850,13 +864,13 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
           continue;
         }
         if (input.disallowSubagents && call.name === 'spawn_subagent') {
-          const effect = classifyToolEffect(call.name);
+          const effect = effectForCall(call);
           denied.push({ call, effect });
           problems.push(`${summarizeCall(call)} was refused: subagents cannot spawn nested subagents.`);
           continue;
         }
         if (policy) {
-          const effect = classifyToolEffect(call.name);
+          const effect = effectForCall(call);
           if (!allowsEffect(policy.mode, effect)) {
             denied.push({ call, effect });
             problems.push(
@@ -889,7 +903,7 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
         // Duplicates are served from the cache, never refused. Control tools
         // (plan/finish) are stateful and always re-run; they are never cached.
         const entry = cache.get(key);
-        if (entry && entry.epoch === epoch && !isControlTool(call.name)) {
+        if (entry && entry.epoch === epoch && isCacheableCall(call)) {
           cachedHits.push({ call, entry });
           flightRecorder.record('cache_hit', { tool: call.name, label: summarizeCall(call), step: entry.step }, runId);
           continue;
@@ -1078,7 +1092,7 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
         return outcome;
       };
       const hasSequentialStep = batch.some(
-        (call, position) => isExternal[position] || call.name === 'spawn_subagent' || classifyToolEffect(call.name) !== 'read'
+        (call, position) => isExternal[position] || call.name === 'spawn_subagent' || effectForCall(call) !== 'read'
       );
       let batchOutcomes: ToolOutcome[];
       if (hasSequentialStep) {
@@ -1214,9 +1228,9 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
     }
 
     // Feed the cache and the recorder now that the outcomes are known. Every
-    // successful non-control call is cached at the current epoch; a successful
-    // workspace mutation bumps the epoch FIRST — so earlier observations become
-    // re-runnable against the changed workspace — and invalidates the paths it
+    // successful cacheable non-control call is cached at the current epoch; a
+    // successful workspace mutation bumps the epoch FIRST — so earlier observations
+    // become re-runnable against the changed workspace — and invalidates the paths it
     // touched by content hash where one is known. Failed or refused calls are
     // never cached, so they stay retryable. Nothing here refuses a duplicate.
     let roundChangedFiles = 0;
@@ -1302,12 +1316,13 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
       }
       const effect = classifyToolEffect(call.name);
       const paths = effect === 'write' ? writePathsOf(call) : pathsOf(call);
-      // terminal_answer only submits prose to a waiting prompt; verify runs the
-      // project's checks but is a check, not a mutation; preview_control status is
-      // read-only inspection — counting it would stale the very verify finishGate
-      // just accepted.
-      const mutating = call.name !== 'terminal_answer'
+      // These calls may execute or inspect live state, but they do not mutate the
+      // workspace and must not stale a verification that already succeeded.
+      const mutating = call.name !== 'spawn_subagent'
+        && call.name !== 'terminal_answer'
         && call.name !== 'verify'
+        && call.name !== 'job_control'
+        && call.name !== 'preview_inspect'
         && !(call.name === 'preview_control' && call.args.action === 'status')
         && (effect === 'write' || effect === 'execute' || effect === 'external');
       if (mutating) {
@@ -1421,7 +1436,9 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
           workingMemory.inspectedRanges.push({ path: p });
         }
       }
-      cache.set(serializeCallKey(call), { outcome, step: round, epoch, paths, effect, contentHash });
+      if (isCacheableCall(call)) {
+        cache.set(serializeCallKey(call), { outcome, step: round, epoch, paths, effect, contentHash });
+      }
     });
     changedFilesTotal += roundChangedFiles;
 

@@ -121,24 +121,28 @@ type Listener = (event: TerminalDockEvent) => void;
 const listeners = new Set<Listener>();
 let queue: TerminalDockEvent[] = [];
 
-/** True when a mounted dock took the event; false means it is queued for the next mount. */
-/**
- * A `run: true` event must be typed into a real shell, so its success is an
- * acknowledgement rather than "a listener existed". The panel registers the
- * router while it is mounted; the queue never replays run events because the
- * session they were approved for may be gone by then.
- */
-let runRouter: ((event: TerminalCommandRequest) => boolean) | null = null;
+export type TerminalRunRouter = (event: TerminalCommandRequest) => boolean | Promise<boolean>;
 
-export function setTerminalRunRouter(router: ((event: TerminalCommandRequest) => boolean) | null): void {
+let runRouter: TerminalRunRouter | null = null;
+
+export function setTerminalRunRouter(router: TerminalRunRouter | null): void {
   runRouter = router;
 }
 
-export function publishTerminalDockEvent(event: TerminalDockEvent): boolean {
+/** Non-run events queue; run events await the PTY write and never replay. */
+export function publishTerminalDockEvent(event: TerminalDockEvent): boolean | Promise<boolean> {
   if (!event || (event.kind === 'command' && !String(event.command).trim())) return false;
   if (event.kind === 'command' && event.run) {
-    if (listeners.size === 0) return false;
-    return runRouter ? runRouter(event) : false;
+    if (listeners.size === 0 || !runRouter) return false;
+    try {
+      const accepted = runRouter(event);
+      if (accepted && typeof (accepted as Promise<boolean>).then === 'function') {
+        return Promise.resolve(accepted).then((value) => value === true).catch(() => false);
+      }
+      return accepted === true;
+    } catch {
+      return false;
+    }
   }
   if (listeners.size === 0) {
     queue.push(event);

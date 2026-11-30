@@ -434,15 +434,16 @@ export interface StaticPreviewProjectCandidate {
 export type PreviewProjectCandidate = NodePreviewProjectCandidate | StaticPreviewProjectCandidate;
 
 export type DesktopPreviewStartResult =
-  | { status: 'ready'; url: string; script: string; hmr?: boolean; port?: number }
+  | { status: 'ready'; url: string; script: string; hmr?: boolean; port?: number; owned?: boolean; reused?: boolean }
   | { status: 'approval-required'; approval: PreviewApprovalRequest }
   | { status: 'selection-required'; projects: PreviewProjectCandidate[] };
 
-export type DesktopPreviewState =
+export type DesktopPreviewState = (
   | { status: 'idle'; url: null }
   | { status: 'starting'; url: null }
   | { status: 'ready'; url: string; /** `static` previews reload on file changes; `dev` servers may use their own HMR. */ mode?: 'dev' | 'static'; hmr?: boolean }
-  | { status: 'error'; url: null; message: string };
+  | { status: 'error'; url: null; message: string }
+) & { owned?: boolean; reused?: boolean };
 
 /** Fired by agent tools when they start/stop the preview outside the pane's own buttons, so the pane follows. */
 export const PREVIEW_AGENT_CONTROL_EVENT = 'shadrox:preview-agent-control';
@@ -475,6 +476,8 @@ export interface DesktopPreviewStatus {
   port: number | null;
   script: string | null;
   hmr: boolean;
+  owned?: boolean;
+  reused?: boolean;
   backendUrl?: string | null;
   backendPort?: number | null;
   lastError: string | null;

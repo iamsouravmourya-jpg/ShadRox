@@ -166,6 +166,67 @@ test('without a dialog host the native fallback declines, so nothing is typed', 
   assert.equal(sink.events.length, 0);
 });
 
+test('approved injection waits briefly for real output and an actual exit marker', async () => {
+  seedExecutingSession();
+  const outcome = await injectStdinWithApproval('inject-session', 'y', {
+    confirm: async () => true,
+    stateWaitMs: 1_000,
+    publish: () => {
+      setTimeout(() => terminalStateManager.feed('inject-session', 'done\r\n\x1b]133;D;0\x07'), 5);
+      return true;
+    }
+  });
+  assert.equal(outcome.ok, true);
+  assert.equal(terminalStateManager.getSessionState('inject-session')?.isExecuting, false);
+  assert.equal(terminalStateManager.getSessionState('inject-session')?.lastCommand?.exitCode, 0);
+});
+
+test('a quiet successful write never claims the command exited', async () => {
+  seedExecutingSession();
+  const outcome = await injectStdinWithApproval('inject-session', 'y', {
+    confirm: async () => true,
+    stateWaitMs: 5,
+    publish: () => true
+  });
+  assert.equal(outcome.ok, true);
+  assert.equal(terminalStateManager.getSessionState('inject-session')?.isExecuting, true);
+  assert.doesNotMatch(formatInjectionOutcome(outcome), /exit|exited/i);
+});
+
+test('approval is bound to the original execution and cannot type into a later command', async () => {
+  seedExecutingSession();
+  const sink = published();
+  const outcome = await injectStdinWithApproval('inject-session', 'y', {
+    confirm: async () => {
+      terminalStateManager.feed('inject-session', '\x1b]133;D;0\x07\x1b]133;A\x07\x1b]633;E;next command\x07\x1b]133;C\x07');
+      return true;
+    },
+    publish: sink.publish
+  });
+  assert.equal(outcome.ok, false);
+  assert.match((outcome as { reason: string }).reason, /exited or changed/);
+  assert.equal(sink.events.length, 0);
+});
+
+test('an asynchronous PTY acknowledgement must succeed before injection reports acceptance', async () => {
+  seedExecutingSession();
+  const rejected = await injectStdinWithApproval('inject-session', 'y', {
+    confirm: async () => true,
+    stateWaitMs: 0,
+    publish: async () => false
+  });
+  assert.equal(rejected.ok, false);
+  assert.match((rejected as { reason: string }).reason, /did not accept/);
+
+  const thrown = await injectStdinWithApproval('inject-session', 'y', {
+    confirm: async () => true,
+    stateWaitMs: 0,
+    publish: async () => { throw new Error('write failed'); }
+  });
+  assert.equal(thrown.ok, false);
+  assert.match((thrown as { reason: string }).reason, /failed while accepting/);
+});
+
 test('describeInjectedBytes renders control bytes and counts the trailing Enter', () => {
   assert.equal(describeInjectedBytes('y'), 'y + Enter (2 bytes)');
   assert.equal(describeInjectedBytes('a\tb'), 'a<TAB>b + Enter (4 bytes)');

@@ -149,6 +149,7 @@ const PreviewIframe = memo(
           key={reloadKey}
           ref={assignRef}
           title="ShadRox Local Project Preview"
+          data-shadrox-local-preview="true"
           src={url ?? undefined}
           sandbox="allow-scripts allow-forms allow-modals allow-popups allow-same-origin"
           className="block shrink-0 border-0 bg-base shadow-2xl"
@@ -389,6 +390,16 @@ export const PreviewPane = memo(function PreviewPane({
                 </span>
               ) : null
             )}
+            {localPreviewState.status === 'ready' && typeof localPreviewState.owned === 'boolean' && (
+              <span
+                title={localPreviewState.owned
+                  ? 'ShadRox owns this server; Stop awaits its close.'
+                  : 'External/reused server; Stop detaches and leaves it running.'}
+                className="rounded-full border border-line bg-overlay px-1.5 py-0.5 text-[10px] font-mono text-ink-3 shrink-0"
+              >
+                {localPreviewState.owned ? 'owned' : 'external'}
+              </span>
+            )}
             {localPreviewState.status === 'ready' && (() => {
               const port = previewPortOf(localPreviewState.url);
               return port === null ? null : (
@@ -500,8 +511,12 @@ export const PreviewPane = memo(function PreviewPane({
             <button
               type="button"
               onClick={onStopLocalPreview}
-              title={localPreviewState.status === 'starting' ? 'Cancel project startup' : 'Stop Local Project'}
-              aria-label={localPreviewState.status === 'starting' ? 'Cancel project startup' : 'Stop local project'}
+              title={localPreviewState.status === 'starting'
+                ? 'Cancel project startup'
+                : localPreviewState.owned === false ? 'Detach external server (left running)' : 'Stop owned local project'}
+              aria-label={localPreviewState.status === 'starting'
+                ? 'Cancel project startup'
+                : localPreviewState.owned === false ? 'Detach external server' : 'Stop local project'}
               className="rounded-lg border border-line p-1.5 text-ink-4 transition-colors hover:border-danger/40 hover:text-danger cursor-pointer"
             >
               <Square className="w-3.5 h-3.5" />

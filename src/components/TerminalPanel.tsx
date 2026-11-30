@@ -162,8 +162,8 @@ interface TerminalSurfaceHandle {
   search: SearchAddon;
   /** Prints text in the transcript without touching the shell. */
   echo(text: string): void;
-  /** Types a command into the shell and runs it. */
-  run(command: string): void;
+  /** Types a command into the shell and acknowledges the actual PTY write. */
+  run(command: string): Promise<boolean>;
   restart(): void;
   kill(): void;
   focus(): void;
@@ -406,6 +406,7 @@ function TerminalSurface({
       ptySessionId = null;
       spawnSequence += 1;
       terminal.reset();
+      terminalStateManager.resetSession(session.key);
       // The old shell's queued output must not print into the new one.
       writeQueue.clear();
       pendingOutput.length = 0;
@@ -424,6 +425,7 @@ function TerminalSurface({
       const previous = ptySessionId;
       ptySessionId = null;
       spawnSequence += 1;
+      terminalStateManager.dropSession(session.key);
       dropTerminalTranscript(transcriptKey);
       if (previous) void desktop.closeTerminal(workspaceId, previous).catch(() => {});
     };
@@ -435,9 +437,15 @@ function TerminalSurface({
         appendTerminalTranscript(transcriptKey, text);
         terminal.write(text);
       },
-      run(command) {
-        if (!ptySessionId) return;
-        void desktop.writeTerminal(workspaceId, ptySessionId, `${command}\r`).catch(() => {});
+      async run(command) {
+        const targetSessionId = ptySessionId;
+        if (!targetSessionId || disposed) return false;
+        try {
+          await desktop.writeTerminal(workspaceId, targetSessionId, `${command}\r`);
+          return true;
+        } catch {
+          return false;
+        }
       },
       restart,
       kill,
@@ -599,11 +607,10 @@ export function TerminalPanel({ desktop, workspaceId, workspaceName, onClose }: 
   }, [active?.key]);
 
   // ── hung watch ──────────────────────────────────────────────────────────────
-  // Silence is the only signal a shell gives for "stuck" and for "waiting on you",
-  // so the dock polls its own shell state once a second while a command runs and
-  // nothing else changes. The interval never re-renders an idle dock.
+  // Silence drives the countdown; revisions refresh output and lifecycle state.
   const [hungThresholdSeconds, setHungThresholdSeconds] = useState(() => readHungThresholdSetting(getStorage()));
   const [quietTick, setQuietTick] = useState(0);
+  const observedRevisionRef = useRef(0);
   const [hungNotice, setHungNotice] = useState<string | null>(null);
   const [answerDraft, setAnswerDraft] = useState('');
   const [isAnswerOpen, setIsAnswerOpen] = useState(false);
@@ -614,10 +621,18 @@ export function TerminalPanel({ desktop, workspaceId, workspaceName, onClose }: 
     writeHungThresholdSetting(getStorage(), hungThresholdSeconds);
   }, [hungThresholdSeconds]);
 
-  // Only while a command is running: the badge has to move with the silence.
+  // Refresh after exit too, so an answered prompt cannot leave a stale panel.
+  useEffect(() => {
+    observedRevisionRef.current = terminalStateManager.getRevision(active?.key ?? null);
+  }, [active?.key]);
+
   useEffect(() => {
     const id = window.setInterval(() => {
-      if (terminalStateManager.getSummaryFor(active?.key ?? null).isExecuting) setQuietTick((tick) => tick + 1);
+      const sessionKey = active?.key ?? null;
+      const revision = terminalStateManager.getRevision(sessionKey);
+      const changed = revision !== observedRevisionRef.current;
+      observedRevisionRef.current = revision;
+      if (changed || terminalStateManager.getSummaryFor(sessionKey).isExecuting) setQuietTick((tick) => tick + 1);
     }, 1000);
     return () => window.clearInterval(id);
   }, [active?.key]);
@@ -663,6 +678,7 @@ export function TerminalPanel({ desktop, workspaceId, workspaceName, onClose }: 
     setAnswerDraft('');
     setIsAnswerOpen(false);
     const outcome = await injectStdinWithApproval(session.key, text, { label: session.name, source: 'user' });
+    setQuietTick((tick) => tick + 1);
     const surface = surfacesRef.current.get(session.key);
     surface?.echo(formatInjectionOutcome(outcome));
     surface?.focus();
@@ -693,11 +709,10 @@ export function TerminalPanel({ desktop, workspaceId, workspaceName, onClose }: 
   useEffect(() => {
     // Approved stdin goes only to the session it was approved for. Falling back
     // to whichever tab happens to be active would type a "y" into an idle shell.
-    setTerminalRunRouter((event) => {
+    setTerminalRunRouter(async (event) => {
       const target = event.sessionKey ? surfacesRef.current.get(event.sessionKey) ?? null : null;
       if (!target || !isSafeCommandLine(event.command)) return false;
-      target.run(event.command);
-      return true;
+      return target.run(event.command);
     });
     const unsubscribe = subscribeTerminalDockEvents((event) => routeDockEvent(event, surfacesRef.current, active?.key ?? null));
     return () => {

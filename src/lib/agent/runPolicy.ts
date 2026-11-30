@@ -112,6 +112,38 @@ const EXPLORATION_VERB_RE =
 const NO_EDIT_GUARD_RE =
   /\b(?:just\s+(?:answer|explain|tell|review|plan|list|show)|don'?t\s+(?:edit|change|modify|touch|write)|do\s+not\s+(?:edit|change|modify|touch|write)|without\s+(?:editing|changing|modifying)|no\s+(?:edits?|changes?|code\s+changes?|writes?)|read[-\s]?only|plan\s+only)\b/i;
 
+const MEMORY_INTENT_RE = /\b(?:memory|memory_note|remember|project\.md|note\s+for\s+future|conventions?)\b/i;
+
+const MEMORY_REQUEST_RE =
+  /^(?:please\s+)?(?:(?:add|write|save|create|update)\s+(?:a\s+)?(?:(?:project\s+)?memory(?:_note|\s+note)?|note\s+for\s+future)\b|(?:project\s+)?memory(?:_note|\s+note)?\s*:|remember\b)/i;
+
+const MEMORY_PAYLOAD_RE =
+  /^(?:please\s+)?(?:remember\s+(?:that|to)\b|(?:add|write|save|create|update)\s+(?:a\s+)?(?:(?:project\s+)?memory(?:_note|\s+note)?|note\s+for\s+future)\s*(?::|\s+(?:that|saying|which|with)\b)|(?:project\s+)?memory(?:_note|\s+note)?\s*:|note\s+for\s+future\s*:)/i;
+
+const MEMORY_LEAD_SEARCH_RE = new RegExp(
+  `(?:${MEMORY_REQUEST_RE.source.replace(/^\^/, '')}|`
+  + '(?:save|write|store)\\s+(?:a\\s+)?note\\s+(?:to|in)\\s+(?:project\\s+)?memory'
+  + '|(?:save|update|write)\\s+(?:to\\s+)?(?:the\\s+)?project\\s+memory)',
+  'gi'
+);
+
+const MEMORY_PAYLOAD_SEARCH_RE = new RegExp(
+  `(?:${MEMORY_PAYLOAD_RE.source.replace(/^\^/, '')}|`
+  + '(?:save|write|store)\\s+(?:a\\s+)?note\\s+(?:to|in)\\s+(?:project\\s+)?memory(?:\\s*:|\\s+(?:that|saying|with)\\b)'
+  + '|(?:save|update|write)\\s+(?:to\\s+)?(?:the\\s+)?project\\s+memory(?:\\s*:|\\s+(?:that|with)\\b)'
+  + '|remember\\s+(?:this|it)\\s*:)',
+  'i'
+);
+
+const EXPLANATORY_COMPLEMENT_RE =
+  /\b(?:how\s+to|whether|what\s+to|(?:ways?|steps?|process)\s+to|how\s+(?:i|we)\s+(?:can|could|should|would))\b/i;
+
+const EXPLANATORY_LEAD_SEARCH_RE =
+  /(?:^|[,;.!?]|\b(?:and|but)\b)\s*(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?(?:just\s+)?(?:answer|explain|review|describe|summarize|walkthrough|overview|audit|compare|tell\s+me|plan|list|show|read[-\s]?only|plan\s+only)\b/gi;
+
+const INTERROGATIVE_LEAD_SEARCH_RE =
+  /(?:^|[,;.!?]|\b(?:and|but)\b)\s*(?:please\s+)?(?:why|what|how|when|where|which|who|is|are|does|do)\b/gi;
+
 const PLAN_ASK_RE =
   /^(?:make|create|give|write|propose|draft|outline)\s+(?:a|an|me\s+a)?\s*(?:plan|architecture|roadmap|proposal|approach|design\s+doc)\b|\b(?:how\s+should\s+(?:we|i)|what\s+is\s+the\s+best\s+way\s+to|suggest\s+(?:an?\s+)?(?:approach|plan|architecture)|architectural\s+plan)\b/i;
 
@@ -133,17 +165,20 @@ const GENERAL_CONCEPTUAL_QA_RE =
 const META_FOLLOWUP_RE =
   /(?:\b(?:kyu|kyun|kyon)\s+(?:nhi|nahi|nai)\s+(?:kar|kiya|kr|hua|ho)|^(?:why\s+(?:didn'?t|did\s+not|aren'?t|are\s+not|haven'?t|wouldn'?t)\s+you|why\s+did\s+you\s+(?:just|stop|ignore|skip|reply|respond|wait)|what\s+were\s+you\s+doing)\b|\b(?:kya\s+kar\s+raha\s+(?:tha|hai)|kyu\s+bol\s+raha|pehle\s+(?:kyu|kyon)\s+(?:nhi|nahi)\s+kiya|tune\s+(?:kyu|kyon)\s+(?:nhi|nahi)|tumne\s+(?:kyu|kyon)\s+(?:nhi|nahi)|ab\s+(?:jakar|jaake)\s+hua|aise\s+kyu\s+kiya)\b)/i;
 
+const SUBAGENT_INTENT_RE = /\b(?:subagents?|spawn[_\s]+(?:sub)?agents?|spawn\s+agent|delegate|use\s+(?:sub)?agents?|(?:parallel|multiple|2|two|do)\s+(?:sub)?agents?|swarm|scouts?)\b/i;
+const INTERACTION_INTENT_RE = new RegExp(`(?:\\bask\\s+me\\b|${SUBAGENT_INTENT_RE.source})`, 'i');
+
 const BUNDLE_RULES: Array<[ToolBundleCategory, RegExp]> = [
   ['preview', /\b(?:preview|ui|ux|css|tailwind|style|layout|blank|white\s*screen|screenshot|render|console|dom|viewport|responsive|navbar|sidebar|modal|button|logo|svg|icon|page|route|component|visual|animation|dark\s*mode|theme|frontend)\b/i],
   ['git', /\b(?:git|commit|commits|branch|branches|diff|staged|unstaged|merge|rebase|stash|blame)\b/i],
   ['delete', /\b(?:delete|remove|rm|unlink|drop\s+file)\b/i],
   ['web', /\b(?:web|search\s+(?:online|web|google|docs)|internet|url|https?:\/\/|fetch|documentation|mdn|npm\s+package|latest\s+version)\b/i],
-  ['memory', /\b(?:memory|remember|project\.md|note\s+for\s+future|conventions?)\b/i],
+  ['memory', MEMORY_INTENT_RE],
   ['code_intel', /\b(?:references?|usages?|definition|go\s+to\s+def|rename\s+symbol|semantic\s+search|callers|where\s+is\s+\S+\s+used|refactor)\b/i],
   ['review', /\b(?:diff\s*review|code\s*review|review\s+(?:my|the|this)\s+(?:diff|changes)|audit\s+diff)\b/i],
   ['jobs', /\b(?:background\s+job|jobs|job_control|running\s+server|dev\s+server|port\s+already\s+in\s+use|eaddrinuse|kill\s+server)\b/i],
   ['terminal', /\b(?:terminal|pty|stdin|waiting\s+for\s+input|interactive\s+prompt|answer\s+prompt)\b/i],
-  ['interaction', /\b(?:ask\s+me|subagents?|spawn[_\s]+(?:sub)?agents?|spawn\s+agent|delegate|use\s+(?:sub)?agents?|(?:parallel|multiple|2|two|do)\s+(?:sub)?agents?|swarm|scouts?)\b/i],
+  ['interaction', INTERACTION_INTENT_RE],
   ['apply_patch', /\b(?:multi[-\s]?file|across\s+files|refactor|migrate|patch|apply_patch|full[-\s]?stack|end[-\s]?to[-\s]?end)\b/i],
   ['mcp', /\b(?:mcp|external\s+tool|connector|plugin)\b/i]
 ];
@@ -163,6 +198,69 @@ function hasMultiDirectoryOrModuleCue(prompt: string): boolean {
     if (dirs.size >= 2) return true;
   }
   return false;
+}
+
+function hasCoordinatedMutation(text: string): boolean {
+  const coordinated = /\b(?:and\s+then|and|then|also|but|after\s+that)\s+(?:please\s+)?([a-z]+)/gi;
+  for (const match of text.matchAll(coordinated)) {
+    if (EXECUTION_IMPERATIVE_RE.test(match[1])) return true;
+  }
+  return false;
+}
+
+function hasMutationAfterBoundary(text: string, ignoreLeading = false): boolean {
+  const boundary = /(?:^|[.!?;\n]\s*|,\s*(?=(?:then|also)\b))(?:please\s+)?(?:(?:then|also)\s+)?([a-z]+)/gi;
+  for (const match of text.matchAll(boundary)) {
+    if (ignoreLeading && match.index === 0) continue;
+    if (EXECUTION_IMPERATIVE_RE.test(match[1])) return true;
+  }
+  return false;
+}
+
+function hasPoliteMutationRequest(text: string): boolean {
+  const request = /\b(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:help\s+me\s+)?(?:also\s+)?([a-z]+)\b/gi;
+  for (const match of text.matchAll(request)) {
+    if (EXECUTION_IMPERATIVE_RE.test(match[1])) return true;
+  }
+  return false;
+}
+
+function withoutNoEditGuards(text: string): string {
+  return text.replace(new RegExp(NO_EDIT_GUARD_RE.source, 'gi'), ' ');
+}
+
+function hasActionBeforeLead(prompt: string, index: number): boolean {
+  const prefix = withoutNoEditGuards(prompt.slice(0, index)).replace(/^\s*(?:please\s+)+/i, '');
+  return hasMutationAfterBoundary(prefix) || hasCoordinatedMutation(prefix) || hasPoliteMutationRequest(prefix);
+}
+
+function findLeadMatchWithoutPriorAction(prompt: string, pattern: RegExp): RegExpMatchArray | null {
+  for (const match of prompt.matchAll(new RegExp(pattern.source, 'gi'))) {
+    if (!hasActionBeforeLead(prompt, match.index ?? 0)) return match;
+  }
+  return null;
+}
+
+function findLeadWithoutPriorAction(prompt: string, pattern: RegExp): boolean {
+  return Boolean(findLeadMatchWithoutPriorAction(prompt, pattern));
+}
+
+/** No-edit wording protects its own clause, not a separate mutation request. */
+function hasActionableMutationOutsideNoEditGuard(prompt: string): boolean {
+  if (!NO_EDIT_GUARD_RE.test(prompt)) return false;
+  const outsideGuard = withoutNoEditGuards(prompt);
+  const memoryRequest = findLeadMatchWithoutPriorAction(prompt, MEMORY_LEAD_SEARCH_RE);
+  const explanatoryLead = findLeadWithoutPriorAction(prompt, EXPLANATORY_LEAD_SEARCH_RE);
+  const interrogativeLead = findLeadWithoutPriorAction(prompt, INTERROGATIVE_LEAD_SEARCH_RE);
+  if (!memoryRequest && !explanatoryLead && !interrogativeLead) {
+    return EXECUTION_IMPERATIVE_RE.test(outsideGuard);
+  }
+  if (hasPoliteMutationRequest(prompt) || hasMutationAfterBoundary(outsideGuard, true)) return true;
+
+  const memoryPayload = memoryRequest
+    && MEMORY_PAYLOAD_SEARCH_RE.test(prompt.slice(memoryRequest.index ?? 0));
+  if ((explanatoryLead && EXPLANATORY_COMPLEMENT_RE.test(prompt)) || memoryPayload) return false;
+  return hasCoordinatedMutation(outsideGuard);
 }
 
 export function detectIntentToolBundles(input: TurnIntentInput): Set<ToolBundleCategory> {
@@ -245,8 +343,16 @@ export function classifyTurnIntent(input: TurnIntentInput): TurnIntentResult {
   }
 
   const enabledBundles = detectIntentToolBundles(input);
+  const requestsSubagents = SUBAGENT_INTENT_RE.test(prompt);
+  const hasNoEditGuard = NO_EDIT_GUARD_RE.test(prompt);
+  const hasScopedMutation = hasNoEditGuard && hasActionableMutationOutsideNoEditGuard(prompt);
 
-  if (NO_EDIT_GUARD_RE.test(prompt) || PLAN_ASK_RE.test(prompt)) {
+  if (
+    !requestsSubagents && (
+      PLAN_ASK_RE.test(prompt) ||
+      (hasNoEditGuard && !hasScopedMutation)
+    )
+  ) {
     return {
       kind: 'advisory',
       enabledBundles,
@@ -258,8 +364,10 @@ export function classifyTurnIntent(input: TurnIntentInput): TurnIntentResult {
   }
 
   if (
-    ((QUESTION_LEAD_RE.test(prompt) || EXPLORATION_VERB_RE.test(prompt)) && !EXECUTION_IMPERATIVE_RE.test(prompt)) ||
-    (INTERROGATIVE_QA_LEAD_RE.test(prompt) && !POLITE_OR_ACTION_REQUEST_RE.test(prompt))
+    !requestsSubagents && !hasScopedMutation && (
+      ((QUESTION_LEAD_RE.test(prompt) || EXPLORATION_VERB_RE.test(prompt)) && !EXECUTION_IMPERATIVE_RE.test(prompt)) ||
+      (INTERROGATIVE_QA_LEAD_RE.test(prompt) && !POLITE_OR_ACTION_REQUEST_RE.test(prompt))
+    )
   ) {
     return {
       kind: 'advisory',
@@ -290,5 +398,6 @@ export function classifyTurnIntent(input: TurnIntentInput): TurnIntentResult {
 export function promptLooksMutating(prompt: string): boolean {
   const text = prompt.trim();
   if (!text) return false;
-  return EXECUTION_IMPERATIVE_RE.test(text) || FILE_PATH_OR_EXT_RE.test(text);
+  if (NO_EDIT_GUARD_RE.test(text) && !hasActionableMutationOutsideNoEditGuard(text)) return false;
+  return EXECUTION_IMPERATIVE_RE.test(text) || FILE_PATH_OR_EXT_RE.test(text) || SUBAGENT_INTENT_RE.test(text);
 }

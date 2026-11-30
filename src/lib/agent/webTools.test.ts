@@ -151,11 +151,13 @@ test('handleWebSearch never invents results when no path works', async () => {
     assert.equal(noKey.ok, false);
     assert.equal(noKey.refused, true);
     assert.ok(noKey.error?.includes('No results were invented'));
+    assert.ok(noKey.error?.includes('fetch_url'));
 
     storage.set('shadrox.byok.gemini', 'AIzaSyTEST-KEY-PLACEHOLDER-000000000');
     const withKey = await wt.handleWebSearch('ws', { query: 'react server components' });
     assert.equal(withKey.ok, false);
     assert.ok(withKey.error?.includes('No results were invented'));
+    assert.ok(withKey.error?.includes('fetch_url'));
     storage.clear();
 
     const empty = await wt.handleWebSearch('ws', { query: '  ' });

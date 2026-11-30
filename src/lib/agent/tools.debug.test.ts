@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   TOOL_DEFINITIONS,
+  classifyToolEffect,
   clipToolOutput,
   describeTools,
   isKnownTool,
@@ -15,7 +16,7 @@ test('debugger_state has been removed from the active built-in tools', () => {
   assert.equal(definition, undefined);
 });
 
-test('the tool registry holds thirty-eight active tools including write, preview, and upgrade tools', () => {
+test('the tool registry holds thirty-seven active tools including write, preview, and upgrade tools', () => {
   assert.equal(TOOL_DEFINITIONS.length, 37);
   assert.equal(TOOL_DEFINITIONS.filter((tool) => tool.name === 'debugger_state').length, 0);
   assert.equal(TOOL_DEFINITIONS.filter((tool) => tool.name === 'write_file').length, 1);

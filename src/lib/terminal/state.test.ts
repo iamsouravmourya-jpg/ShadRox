@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { ShellIntegrationParser } from './shellIntegration';
 import {
   DEFAULT_HUNG_THRESHOLD_SECONDS,
+  DEFAULT_STATE_CHANGE_WAIT_MS,
   MAX_HUNG_THRESHOLD_SECONDS,
   MIN_HUNG_THRESHOLD_SECONDS,
   readHungThresholdSetting,
@@ -185,6 +186,106 @@ test('the hung flag clears when output resumes or the command exits', () => {
   const afterExit = terminalStateManager.getSummary(Date.now() + 60_000);
   assert.equal(afterExit.isHung, false, 'an exited command is never hung');
   assert.equal(afterExit.hungSeconds, 0);
+});
+
+test('a real raw prompt is awaiting input and wins over the hung threshold', () => {
+  const prompts = [
+    'Proceed? (yes/no): ',
+    'Overwrite? [y/N] \x1b[0m',
+    'Continue? (Y/n)',
+    'Delete file? ',
+    'Enter first digit: ',
+    'Password: ',
+    'Select an option:\r\n  1. Yes\r\n  2. No\r\n',
+    'Choose [1/2]: ',
+    'Enter value > '
+  ];
+  for (const [index, prompt] of prompts.entries()) {
+    terminalStateManager.clearAll();
+    terminalStateManager.setHungThresholdSeconds(DEFAULT_HUNG_THRESHOLD_SECONDS);
+    terminalStateManager.getOrCreateParser(`prompt-${index}`, '/repo');
+    terminalStateManager.feed(`prompt-${index}`, `\x1b]633;E;node ask.js\x07\x1b]133;C\x07${prompt}`);
+    const summary = terminalStateManager.getSummaryFor(`prompt-${index}`, Date.now() + 30_000);
+    assert.equal(summary.isExecuting, true, prompt);
+    assert.equal(summary.awaitingInput, true, prompt);
+    assert.equal(summary.isHung, false, `a detected prompt must not be called hung: ${prompt}`);
+    assert.equal(terminalStateManager.consumeHungNotice(`prompt-${index}`, Date.now() + 30_000), false);
+  }
+});
+
+test('ordinary build output does not become a prompt or suppress hung detection', () => {
+  const outputs = [
+    'Tests: 42 passed\r\n',
+    'Error: Cannot find module\r\n',
+    'Local: http://localhost:3000/\r\n',
+    '1. Compile\r\n2. Bundle\r\n',
+    'Password: incorrect\r\n',
+    'value: 42\r\n',
+    'building => done\r\n'
+  ];
+  for (const [index, output] of outputs.entries()) {
+    terminalStateManager.clearAll();
+    terminalStateManager.getOrCreateParser(`build-${index}`, '/repo');
+    terminalStateManager.feed(`build-${index}`, `\x1b]133;C\x07${output}`);
+    const summary = terminalStateManager.getSummaryFor(`build-${index}`, Date.now() + 30_000);
+    assert.equal(summary.awaitingInput, false, output);
+    assert.equal(summary.isHung, true, output);
+  }
+});
+
+test('a new command cannot inherit the previous command prompt tail', () => {
+  terminalStateManager.clearAll();
+  terminalStateManager.getOrCreateParser('tail-reset', '/repo');
+  terminalStateManager.feed('tail-reset', '\x1b]133;C\x07Overwrite? [y/N] ');
+  terminalStateManager.feed('tail-reset', '\x1b]133;D;0\x07\x1b]133;A\x07\x1b]633;E;npm test\x07\x1b]133;C\x07Tests: 42 passed\r\n');
+  const summary = terminalStateManager.getSummaryFor('tail-reset', Date.now() + 30_000);
+  assert.equal(summary.awaitingInput, false);
+  assert.equal(summary.isHung, true);
+  assert.doesNotMatch(terminalStateManager.getOutputTail('tail-reset'), /Overwrite/);
+});
+
+test('output/state revisions are monotonic and waits ignore unrelated sessions', async () => {
+  terminalStateManager.clearAll();
+  terminalStateManager.getOrCreateParser('revision-a', '/repo');
+  terminalStateManager.getOrCreateParser('revision-b', '/repo');
+  const before = terminalStateManager.getRevision('revision-a');
+  assert.equal(DEFAULT_STATE_CHANGE_WAIT_MS, 250);
+  assert.equal(await terminalStateManager.waitForChange('revision-a', before, 0), false);
+
+  let settled = false;
+  const waiting = terminalStateManager.waitForChange('revision-a', before, 1_000).then((changed) => {
+    settled = true;
+    return changed;
+  });
+  terminalStateManager.feed('revision-b', 'other tab\r\n');
+  await Promise.resolve();
+  assert.equal(settled, false, 'another tab must not satisfy this wait');
+  terminalStateManager.feed('revision-a', '\x1b]133;C\x07Proceed? (yes/no):');
+  assert.equal(await waiting, true);
+  assert.ok(terminalStateManager.getRevision('revision-a') > before);
+  assert.equal(await terminalStateManager.waitForChange('revision-a', terminalStateManager.getRevision('revision-a'), 5), false);
+});
+
+test('clearAll and resetSession remove raw tails and invalidate pending waits', async () => {
+  terminalStateManager.clearAll();
+  terminalStateManager.getOrCreateParser('cleanup', '/repo');
+  terminalStateManager.feed('cleanup', '\x1b]133;C\x07Password: ');
+  const executionId = terminalStateManager.getSessionState('cleanup')?.executionId;
+  const waiting = terminalStateManager.waitForChange('cleanup', terminalStateManager.getRevision('cleanup'), 1_000);
+  terminalStateManager.resetSession('cleanup');
+  assert.equal(await waiting, true);
+  assert.equal(terminalStateManager.getOutputTail('cleanup'), '');
+  assert.equal(terminalStateManager.getSessionState('cleanup')?.isExecuting, false);
+  assert.notEqual(terminalStateManager.getSessionState('cleanup')?.executionId, executionId);
+
+  terminalStateManager.feed('cleanup', 'old shell prompt: ');
+  const clearedWait = terminalStateManager.waitForChange('cleanup', terminalStateManager.getRevision('cleanup'), 1_000);
+  terminalStateManager.clearAll();
+  assert.equal(await clearedWait, false);
+  assert.equal(terminalStateManager.getOutputTail('cleanup'), '');
+  assert.equal(terminalStateManager.hasSession('cleanup'), false);
+  terminalStateManager.getOrCreateParser('cleanup', '/repo');
+  assert.equal(terminalStateManager.getOutputTail('cleanup'), '', 'reusing a cleared id must not resurrect old bytes');
 });
 
 test('hung fields are inert with no session', () => {

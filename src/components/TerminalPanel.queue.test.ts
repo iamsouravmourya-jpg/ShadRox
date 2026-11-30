@@ -77,6 +77,9 @@ test('the display path no longer writes parser cleanText (the hidden-prompt root
   assert.equal(panelSource.includes('terminal.write(clean)'), false, 'cleanText must not drive the display');
   assert.ok(panelSource.includes('terminalStateManager.feed(session.key, text)'), 'state is still fed from the raw stream');
   assert.ok(panelSource.includes('writeQueue.push(output.data)'), 'pty data rides the bounded queue');
+  assert.ok(panelSource.includes('run(command: string): Promise<boolean>'), 'the run route can acknowledge the real PTY write');
+  assert.ok(panelSource.includes('return target.run(event.command)'), 'the router must propagate write rejection instead of claiming success');
+  assert.ok(panelSource.includes('terminalStateManager.getRevision(sessionKey)'), 'the panel refreshes on post-injection output/lifecycle revisions');
 });
 
 test('heavy output is coalesced into bounded batches with zero loss', () => {
@@ -159,7 +162,7 @@ test('terminal_answer input travels the approval gate and run router into the pt
     return true;
   });
   try {
-    const outcome = await injectStdinWithApproval(sessionId, 'y', { confirm: async () => true });
+    const outcome = await injectStdinWithApproval(sessionId, 'y', { confirm: async () => true, stateWaitMs: 0 });
     assert.equal(wasInjected(outcome), true);
     assert.deepEqual(ptyWrites, ['y\r'], 'the approved answer reaches the pty write path');
     const refused = await injectStdinWithApproval(sessionId, 'y', { confirm: async () => false });

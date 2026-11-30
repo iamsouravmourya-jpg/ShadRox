@@ -42,9 +42,12 @@ function truncatePreviewText(text, max) {
 
 function normalizePreviewStartResult(result) {
   if (!result || typeof result !== 'object') return result;
+  if (result.status === 'ready') {
+    return { owned: true, reused: false, ...result };
+  }
   if (result.status) return result;
   if (typeof result.url === 'string' && result.url) {
-    return { status: 'ready', ...result };
+    return { status: 'ready', owned: true, reused: false, ...result };
   }
   return result;
 }
@@ -355,7 +358,7 @@ function registerPreviewRuntimeHandlers({
   handleMachineSensitive('preview:status', async (event, workspaceId) => {
     assertTrustedRenderer(event);
     if (typeof workspaceId !== 'string' || !workspaceId) {
-      return { running: false, status: 'idle', url: null, port: null, script: null, hmr: false, backendUrl: null, backendPort: null, lastError: null, recentOutput: '' };
+      return { running: false, status: 'idle', url: null, port: null, script: null, hmr: false, owned: false, reused: false, backendUrl: null, backendPort: null, lastError: null, recentOutput: '' };
     }
     return previewRuntime.getStatus(workspaceId);
   });
@@ -489,7 +492,7 @@ function registerPreviewRuntimeHandlers({
       { ...plan, args, cwd: absoluteCwd, port: chosenPort },
       { root: workspace.root }
     );
-    return { status: 'ready', url: started.url, script: plan.adapter, hmr: false };
+    return { status: 'ready', url: started.url, script: plan.adapter, hmr: false, owned: true, reused: false };
   });
 
   handleMachineSensitive('preview:stop-backend', async (event, workspaceId) => {

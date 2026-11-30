@@ -49,6 +49,13 @@ test('verified=false is ALWAYS visible in the text', () => {
   assert.match(text, /Files changed: a\.ts/);
 });
 
+test('a no-change turn does not claim an unverified last change', () => {
+  const details = parseFinishDetails({ summary: 'I inspected the project.', verified: false })!;
+  const text = renderFinishSummary(details, { verified: false, filesChanged: [], docsOnly: false });
+  assert.match(text, /No files changed; build\/test verification was not applicable\./);
+  assert.doesNotMatch(text, /last change|NOT VERIFIED/);
+});
+
 test('a docs-only turn says verification does not apply', () => {
   const details = parseFinishDetails({ summary: 'updated the readme' })!;
   const text = renderFinishSummary(details, { verified: false, filesChanged: ['README.md'], docsOnly: true });

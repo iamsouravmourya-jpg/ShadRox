@@ -26,6 +26,7 @@ import { globalRepairSession } from '../repairSession';
 
 interface StubBridge {
   runCommand?: (workspaceId: string, command: string, notice?: string) => Promise<unknown>;
+  readFile?: (workspaceId: string, path: string) => Promise<unknown>;
   listDirectory?: (workspaceId: string, dir: string, cursor?: number | null) => Promise<unknown>;
   jobControl?: (workspaceId: string, request: Record<string, unknown>) => Promise<unknown>;
 }
@@ -77,6 +78,30 @@ test('a verify that auto-backgrounds waits for the job and reports the real exit
     assert.match(outcome.content, /python -m pytest -x -q/);
     assert.doesNotMatch(outcome.content, /became background job/);
     assert.doesNotMatch(outcome.content, /exited 0/, 'exit 0 with no failing tests is a pass, not an error line');
+  });
+});
+
+test('verify trusts a real exit 0 even when successful output contains error-shaped fixtures', async () => {
+  reset();
+  await withBridge({
+    readFile: async (_id: string, path: string) => {
+      assert.equal(path, 'package.json');
+      return { name: path, content: JSON.stringify({ scripts: { build: 'node build.js' } }), version: 'v1' };
+    },
+    listDirectory: async () => ({ entries: [{ path: 'package-lock.json', kind: 'file' }], nextCursor: null }),
+    runCommand: async (_id: string, command: string) => {
+      assert.equal(command, 'npm run build');
+      return {
+        stdout: "src/fixture.ts(1,1): error TS2322: expected fixture text\nbuild completed\n",
+        stderr: '',
+        exitCode: 0
+      };
+    }
+  }, async () => {
+    const outcome = await runTool('ws', { name: 'verify', args: {} });
+    assert.equal(outcome.ok, true, outcome.error ?? outcome.content);
+    assert.match(outcome.content, /verify: OK/);
+    assert.doesNotMatch(outcome.content, /expected fixture text/);
   });
 });
 

@@ -11,7 +11,7 @@ import {
   type ToolBundleCategory,
   type TurnIntentResult
 } from '../lib/agent/runPolicy';
-import { DEFAULT_MAX_TOOL_ROUNDS, runToolRounds, type ToolLoopResumeState } from '../lib/agent/toolLoop';
+import { DEFAULT_MAX_TOOL_ROUNDS, runToolRounds, type ToolLoopResumeState, type ToolLoopResult } from '../lib/agent/toolLoop';
 import { abortActiveSubagents } from '../lib/agent/subagent';
 import { invalidateSemanticIndexPaths } from '../lib/agent/semanticIndex';
 import { parseToolBlocks, repairAndParseNativeToolArgs, stripToolBlocks } from '../lib/agent/toolProtocol';
@@ -174,6 +174,32 @@ export interface UseOrchestrationControllerOptions {
  */
 const isTransientStreamError = (error: string): boolean =>
   /\b(?:429|5\d{2})\b|rate.?limit|timeout|timed\s?out|temporarily|unavailable|overloaded|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|ECONNREFUSED|fetch failed|stream.*(?:error|closed)|certificate|tls|ssl error/i.test(error);
+
+const FINISH_PLACEHOLDER_RE = /^Step\s+\d+\s*[—–-]\s*finish\s*:?\s*$/i;
+
+function meaningfulAnswer(value: string | undefined): string {
+  const text = value?.trim() ?? '';
+  return text && !FINISH_PLACEHOLDER_RE.test(text) ? text : '';
+}
+
+/** Prefer the finish summary; streamed prose is only a fallback. */
+export function composeLoopAnswer(
+  loop: Pick<ToolLoopResult, 'text' | 'finish'>,
+  fallback = ''
+): string {
+  const loopText = meaningfulAnswer(loop.text);
+  const previous = meaningfulAnswer(fallback);
+  if (!loop.finish) return loopText || previous;
+
+  const summary = meaningfulAnswer(loop.finish.summary);
+  const blocked = loop.finish.blocked?.trim() ?? '';
+  const answer = summary || loopText || previous || 'Turn finished.';
+  if (!blocked) return answer;
+
+  const escaped = blocked.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const blockedLine = new RegExp(`(?:^|\\n)\\s*(?:>\\s*)?(?:blocked|stopped early)\\s*:\\s*${escaped}\\s*(?=\\n|$)`, 'i');
+  return blockedLine.test(answer) ? answer : `${answer}\n\n> Stopped early: ${blocked}`;
+}
 
 export function useOrchestrationController({
   desktop,
@@ -660,11 +686,29 @@ export function useOrchestrationController({
       const wallDurationMs = Math.max(1, Date.now() - turnStartedAt);
       if (!reply.trim()) {
         const lower = error.toLowerCase();
-        const hint = /api key|authenticate|unauthorized|invalid.*key|permission denied|\b401\b|\b403\b/.test(lower)
-          ? 'Check your key or model selection in Settings.'
-          : /rate.?limit|quota|too many requests|\b429\b/.test(lower)
-            ? 'Limits are usually per model — switch models in Settings or retry in a minute.'
-            : 'Retry, or switch the model in Settings if it keeps happening.';
+        // Never surface a raw "Generation Error" on screen. A failed turn shows a
+        // calm, solid status and a concrete next step instead of the provider's
+        // error text — the cause still lives in the flight recorder / logs.
+        const isRateLimit = /rate.?limit|quota|too many requests|\b429\b/.test(lower);
+        const isAuth = /api key|authenticate|unauthorized|invalid.*key|permission denied|\b401\b|\b403\b/.test(lower);
+        const byokActive = Boolean(byok.activeKey);
+        let content: string;
+        if (isRateLimit) {
+          content = byokActive
+            ? '**Rate limit reached.** Your provider is throttling this model right now. Switch to another model in Settings, or retry in a minute — your work is safe.'
+            : '**You have hit a usage limit on the free models.** Switch to the Starter plan for higher limits and uninterrupted runs, or try again shortly.';
+        } else if (isAuth) {
+          content = byokActive
+            ? '**Connection needs attention.** Your key or model selection could not be used. Open Settings to check the key or pick another model, then retry.'
+            : '**Connection needs attention.** Open Settings to check your key or model, then retry.';
+        } else {
+          content = byokActive
+            ? '**That request could not complete.** Retry, or switch the model in Settings if it keeps happening.'
+            : '**That request could not complete.** Retry shortly, or move to the Starter plan for more reliable runs.';
+        }
+        if (!byokActive && !isAuth) {
+          content += '\n\n*Want fewer interruptions? The Starter plan keeps long runs going.*';
+        }
         setMessages((previous) =>
           previous.map((message) =>
             message.id === modelMessage.id
@@ -672,7 +716,7 @@ export function useOrchestrationController({
                   ...message,
                   streaming: false,
                   durationMs: wallDurationMs,
-                  content: `**Generation Error:** ${error}\n\n${hint}`
+                  content
                 }
               : message
           )
@@ -978,9 +1022,19 @@ export function useOrchestrationController({
       const wallDurationMs = Math.max(1, Date.now() - startedAt);
       if (tweakError && !reply.trim() && !controller.signal.aborted) {
         turnSignals.streamError = tweakError;
+        const lower = tweakError.toLowerCase();
+        const isRateLimit = /rate.?limit|quota|too many requests|\b429\b/.test(lower);
+        const byokActive = Boolean(byok.activeKey);
+        const content = isRateLimit
+          ? (byokActive
+              ? '**Rate limit reached.** Switch models in Settings or retry in a minute — your work is safe.'
+              : '**You have hit a usage limit on the free models.** Move to the Starter plan for higher limits, or retry shortly.')
+          : (byokActive
+              ? '**That request could not complete.** Retry, or switch the model in Settings.'
+              : '**That request could not complete.** Retry shortly, or move to the Starter plan for more reliable runs.');
         setMessages((previous) => previous.map((message) => (
           message.id === modelMessage.id
-            ? { ...message, streaming: false, durationMs: wallDurationMs, content: `**Generation Error:** ${tweakError}` }
+            ? { ...message, streaming: false, durationMs: wallDurationMs, content }
             : message
         )));
       } else {
@@ -1173,7 +1227,7 @@ export function useOrchestrationController({
             markInterrupted(loop.error);
           }
         } else {
-          const answer = reply || loop.text;
+          const answer = composeLoopAnswer(loop, reply);
           const wallDurationMs = Math.max(1, Date.now() - turnStartedAt);
           turnSignals.activity = loop.activity;
           turnSignals.blocked = loop.finish?.blocked ?? null;
@@ -1200,9 +1254,7 @@ export function useOrchestrationController({
                   ...message,
                   streaming: false,
                   durationMs: wallDurationMs,
-                  content: loop.finish?.blocked
-                    ? `${answer}\n\n> Stopped early: ${loop.finish.blocked}`
-                    : answer,
+                  content: answer,
                   toolActivity: loop.activity.length > 0 ? loop.activity : undefined,
                   toolRounds: loop.rounds,
                   taskPlan: closedPlan.length > 0 ? closedPlan : undefined,
@@ -2383,31 +2435,40 @@ export function useOrchestrationController({
             setMessages((previous) =>
               previous.map((message) =>
                 message.id === messageId
-                  ? { ...message, streaming: false, resumable: true, content: `**Generation Error:** ${err}\n\n${hint}` }
+                  ? {
+                      ...message,
+                      streaming: false,
+                      resumable: true,
+                      content: `**Generation Error:** ${err}\n\n${hint}`,
+                      toolActivity: loopResult.activity.length > 0 ? loopResult.activity : undefined,
+                      toolRounds: loopResult.rounds,
+                      taskPlan: loopResult.plan.length > 0 ? loopResult.plan : undefined,
+                      selfHealingProof: loopResult.failureProof ?? message.selfHealingProof
+                    }
                   : message
               )
             );
             setResumePrefixes((previous) => ({ ...previous, [messageId]: loopResult.text || '' }));
+          } else {
+            setMessages((previous) =>
+              previous.map((message) =>
+                message.id === messageId
+                  ? {
+                      ...message,
+                      streaming: false,
+                      resumable: false,
+                      durationMs: Date.now() - (message.startedAt ?? resumeStartedAt),
+                      content: composeLoopAnswer(loopResult, message.content),
+                      toolActivity: loopResult.activity.length > 0 ? loopResult.activity : undefined,
+                      toolRounds: loopResult.rounds,
+                      taskPlan: loopResult.plan.length > 0 ? loopResult.plan : undefined,
+                      finishedWith: loopResult.finish ?? undefined,
+                      selfHealingProof: loopResult.failureProof ?? message.selfHealingProof
+                    }
+                  : message
+              )
+            );
           }
-
-          setMessages((previous) =>
-            previous.map((message) =>
-              message.id === messageId
-                ? {
-                    ...message,
-                    streaming: false,
-                    resumable: false,
-                    durationMs: Date.now() - (message.startedAt ?? resumeStartedAt),
-                    content: loopResult.text || message.content,
-                    toolActivity: loopResult.activity.length > 0 ? loopResult.activity : undefined,
-                    toolRounds: loopResult.rounds,
-                    taskPlan: loopResult.plan.length > 0 ? loopResult.plan : undefined,
-                    finishedWith: loopResult.finish ?? undefined,
-                    selfHealingProof: loopResult.failureProof ?? message.selfHealingProof
-                  }
-                : message
-            )
-          );
         } catch (error) {
           if (controller.signal.aborted) return;
           const message = error instanceof Error ? error.message : 'Unknown error';

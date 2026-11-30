@@ -1,6 +1,6 @@
 import { classifyCommandFailure } from '../autoFix';
 import type { CommandFailureClassification } from '../autoFix';
-import { ShellIntegrationParser } from './shellIntegration';
+import { detectInteractivePrompt, ShellIntegrationParser, stripTerminalAnsi } from './shellIntegration';
 import type { StructuredTerminalState } from './shellIntegration';
 
 /**
@@ -20,6 +20,9 @@ export const HUNG_THRESHOLD_STORAGE_KEY = 'shadrox.terminal.hungSeconds';
  * "awaiting input" from inviting an answer into a busy stdin.
  */
 export const DEFAULT_AWAITING_INPUT_SECONDS = 10;
+/** Long enough for a prompt echo/exit marker, short enough to keep tool calls responsive. */
+export const DEFAULT_STATE_CHANGE_WAIT_MS = 250;
+const MAX_STATE_CHANGE_WAIT_MS = 5_000;
 /** Raw pty bytes kept per session so the agent can read interactive prompts. */
 const RAW_TAIL_LIMIT = 8000;
 
@@ -91,14 +94,59 @@ class TerminalStateManager {
   private parsers = new Map<string, ShellIntegrationParser>();
   private runs = new Map<string, RunTracking>();
   private rawTails = new Map<string, string>();
+  private sessionRevisions = new Map<string, number>();
+  private changeWaiters = new Set<() => void>();
+  private revision = 0;
   private activeSessionId: string | null = null;
   private hungThresholdSeconds = DEFAULT_HUNG_THRESHOLD_SECONDS;
+
+  /** Global revision with no argument; per-session revision when one is named. */
+  public getRevision(sessionId?: string | null): number {
+    if (sessionId === undefined) return this.revision;
+    if (!sessionId) return 0;
+    return this.sessionRevisions.get(sessionId) ?? 0;
+  }
+
+  private touch(sessionId: string): void {
+    this.revision += 1;
+    this.sessionRevisions.set(sessionId, this.revision);
+    for (const notify of [...this.changeWaiters]) notify();
+  }
+
+  /** Resolve on this session's next output/lifecycle change, never on an assumed exit. */
+  public waitForChange(sessionId: string, sinceRevision: number, timeoutMs = DEFAULT_STATE_CHANGE_WAIT_MS): Promise<boolean> {
+    if (!this.hasSession(sessionId)) return Promise.resolve(false);
+    if (this.getRevision(sessionId) !== sinceRevision) return Promise.resolve(true);
+    const requested = Number(timeoutMs);
+    const bounded = Number.isFinite(requested) ? Math.min(MAX_STATE_CHANGE_WAIT_MS, Math.max(0, requested)) : 0;
+    if (bounded === 0) return Promise.resolve(false);
+
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const finish = (changed: boolean) => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) clearTimeout(timer);
+        this.changeWaiters.delete(check);
+        resolve(changed);
+      };
+      const check = () => {
+        if (!this.hasSession(sessionId)) finish(false);
+        else if (this.getRevision(sessionId) !== sinceRevision) finish(true);
+      };
+      this.changeWaiters.add(check);
+      timer = setTimeout(() => finish(false), bounded);
+      check();
+    });
+  }
 
   public getOrCreateParser(sessionId: string, initialCwd: string = ''): ShellIntegrationParser {
     let parser = this.parsers.get(sessionId);
     if (!parser) {
       parser = new ShellIntegrationParser(sessionId, initialCwd);
       this.parsers.set(sessionId, parser);
+      this.touch(sessionId);
     }
     return parser;
   }
@@ -111,8 +159,13 @@ class TerminalStateManager {
     const parser = this.getOrCreateParser(sessionId);
     const { cleanText, events } = parser.feed(chunk);
     for (const event of events) this.trackEvent(sessionId, event.type);
-    const tail = (this.rawTails.get(sessionId) ?? '') + chunk;
-    this.rawTails.set(sessionId, tail.length > RAW_TAIL_LIMIT ? tail.slice(tail.length - RAW_TAIL_LIMIT) : tail);
+    // Clear the previous command's prompt while retaining this chunk's bytes.
+    if (events.some((event) => event.type === 'command-executed')) this.rawTails.delete(sessionId);
+    if (chunk) {
+      const tail = (this.rawTails.get(sessionId) ?? '') + chunk;
+      this.rawTails.set(sessionId, tail.length > RAW_TAIL_LIMIT ? tail.slice(tail.length - RAW_TAIL_LIMIT) : tail);
+      this.touch(sessionId);
+    }
     return cleanText;
   }
 
@@ -123,10 +176,7 @@ class TerminalStateManager {
   public getOutputTail(sessionId: string | null, maxChars = 1600): string {
     if (!sessionId) return '';
     const raw = this.rawTails.get(sessionId) ?? '';
-    const plain = raw
-      .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
-      .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
-      .replace(/\x1b[@-_]/g, '');
+    const plain = stripTerminalAnsi(raw);
     return plain.length > maxChars ? plain.slice(plain.length - maxChars) : plain;
   }
 
@@ -150,6 +200,20 @@ class TerminalStateManager {
     return parser ? parser.getState() : null;
   }
 
+  /** Reset a reused tab key without leaving the previous shell's prompt behind. */
+  public resetSession(sessionId: string, cwd = ''): void {
+    const parser = this.parsers.get(sessionId);
+    if (!parser) return;
+    parser.reset(cwd);
+    this.runs.delete(sessionId);
+    this.rawTails.delete(sessionId);
+    this.touch(sessionId);
+  }
+
+  private hasDetectedPrompt(sessionId: string, state: Readonly<StructuredTerminalState>): boolean {
+    return state.isExecuting && detectInteractivePrompt(this.getOutputTail(sessionId, RAW_TAIL_LIMIT));
+  }
+
   public hasSession(sessionId: string): boolean {
     return this.parsers.has(sessionId);
   }
@@ -167,7 +231,9 @@ class TerminalStateManager {
     const parser = this.parsers.get(sessionId);
     if (!parser) return false;
     const state = parser.getState();
-    return state.isExecuting && parser.getHungSeconds(now) >= this.hungThresholdSeconds;
+    return state.isExecuting
+      && !this.hasDetectedPrompt(sessionId, state)
+      && parser.getHungSeconds(now) >= this.hungThresholdSeconds;
   }
 
   /**
@@ -229,7 +295,8 @@ class TerminalStateManager {
   private summaryFor(sessionId: string, parser: ShellIntegrationParser, now: number): TerminalStateSummary {
     const state = parser.getState();
     const hungSeconds = state.isExecuting ? parser.getHungSeconds(now) : 0;
-    const isHung = state.isExecuting && hungSeconds >= this.hungThresholdSeconds;
+    const promptDetected = this.hasDetectedPrompt(sessionId, state);
+    const isHung = state.isExecuting && !promptDetected && hungSeconds >= this.hungThresholdSeconds;
     const last = state.lastCommand;
     const exitCode = last?.exitCode ?? null;
     const failed = Boolean(last) && exitCode !== null && exitCode !== 0;
@@ -244,7 +311,7 @@ class TerminalStateManager {
       hungThresholdSeconds: this.hungThresholdSeconds,
       isHung,
       secondsToHung: isHung ? 0 : Math.max(0, this.hungThresholdSeconds - hungSeconds),
-      awaitingInput: state.isExecuting && !isHung && hungSeconds >= DEFAULT_AWAITING_INPUT_SECONDS,
+      awaitingInput: state.isExecuting && (promptDetected || (!isHung && hungSeconds >= DEFAULT_AWAITING_INPUT_SECONDS)),
       lastFailure: failed
         ? classifyCommandFailure({
             command: last?.command ?? '',
@@ -257,9 +324,15 @@ class TerminalStateManager {
   }
 
   public dropSession(sessionId: string): void {
+    const existed = this.parsers.has(sessionId) || this.runs.has(sessionId) || this.rawTails.has(sessionId);
     this.parsers.delete(sessionId);
     this.runs.delete(sessionId);
     this.rawTails.delete(sessionId);
+    this.sessionRevisions.delete(sessionId);
+    if (existed) {
+      this.revision += 1;
+      for (const notify of [...this.changeWaiters]) notify();
+    }
     if (this.activeSessionId === sessionId) {
       const next = this.parsers.keys().next();
       this.activeSessionId = next.done ? null : next.value;
@@ -269,7 +342,12 @@ class TerminalStateManager {
   public clearAll(): void {
     this.parsers.clear();
     this.runs.clear();
+    this.rawTails.clear();
+    this.sessionRevisions.clear();
     this.activeSessionId = null;
+    // Keep the global counter monotonic while waking waits with no live session.
+    this.revision += 1;
+    for (const notify of [...this.changeWaiters]) notify();
   }
 }
 

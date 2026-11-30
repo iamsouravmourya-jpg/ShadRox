@@ -25,6 +25,8 @@ export interface StructuredTerminalState {
   currentCommand: string | null;
   isPromptActive: boolean;
   isExecuting: boolean;
+  /** Monotonic within a parser; changes only when a new command starts. */
+  executionId: number;
   lastOutputAt: number;
   lastCommand: StructuredCommandRecord | null;
   recentCommands: StructuredCommandRecord[];
@@ -33,9 +35,57 @@ export interface StructuredTerminalState {
 const OSC_SEQUENCE_REGEX = /\x1b\](133|633);([A-Za-z0-9_=;\-\/\.\:\s]+)(\x07|\x1b\\)/g;
 const OSC_7_CWD_REGEX = /\x1b\]7;file:\/\/[^\/]*([^\x07\x1b]+)(\x07|\x1b\\)/g;
 
+/** Strip complete terminal control sequences and remaining control bytes. */
+export function stripTerminalAnsi(text: string): string {
+  return String(text ?? '')
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/\x1b[@-_]/g, '')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f]/g, '');
+}
+
+/** Detect readline-style input prompts without treating build output as a prompt. */
+export function detectInteractivePrompt(rawTail: string): boolean {
+  const plain = stripTerminalAnsi(rawTail).replace(/\r\n?/g, '\n').trimEnd();
+  if (!plain) return false;
+  const lines = plain.split('\n').map((line) => line.trim()).filter(Boolean);
+  const last = lines.at(-1) ?? '';
+  if (!last || last.length > 240) return false;
+
+  const binaryChoice = /\[[^\]]*\b(?:y\s*\/\s*n|yes\s*\/\s*no)\b[^\]]*\]|\([^)]*\b(?:y\s*\/\s*n|yes\s*\/\s*no)\b[^)]*\)/i;
+  if (binaryChoice.test(last) && /(?:\?|:|>|\)|\])\s*$/.test(last)) return true;
+
+  if (/\b(?:overwrite|replace|continue|proceed|retry|abort|delete|remove|apply|commit|confirm)\b/i.test(last)
+    && /(?:\?|:|\[[yn][^\]]*\])\s*$/i.test(last)) return true;
+
+  if (/^(?:(?:please\s+)?(?:enter|type|provide)\s+(?:your\s+)?)?(?:password|passphrase|pin)(?:\s+for\s+[^:>]{0,60})?\s*:\s*$/i.test(last)) return true;
+
+  const inputColon = /^(?:(?:please\s+)?(?:enter|input|provide|type|select|choose|what|which|how)\b[^:]{0,120}|(?:name|value|answer|response|option|selection|number|file|filename|path|directory|folder|url|command|confirmation)\b[^:]{0,80}):\s*$/i;
+  if (inputColon.test(last)) return true;
+
+  if (/(?:\?|\[[^\]]+\]|\([^)]+\))\s*:?\s*$/.test(last)
+    && /\b(?:yes|no|continue|overwrite|proceed|retry|abort|delete|remove|apply|confirm|select|choose|enter|what|which)\b/i.test(last)) return true;
+
+  if (/^(?:>|>>)\s*$/.test(last)) return true;
+  if (/>\s*$/.test(last) && !/[-=<>]$/.test(last.trimEnd().slice(0, -1))
+    && /\b(?:enter|input|select|choose|choice|option|answer|response|value|name|path|file|command|continue|proceed)\b/i.test(last)) return true;
+
+  const optionLine = /^(?:\([a-z0-9]+\)|\[[a-z0-9]+\]|[a-z][.)]|\d+[.)])\s+\S/i;
+  const recent = lines.slice(-8);
+  let options = 0;
+  for (const line of recent) if (optionLine.test(line)) options += 1;
+  if (options >= 2) {
+    const hasChoiceCue = /\b(?:select|choose|choice|options?|enter|which|what|please|available)\b/i.test(recent.join('\n'));
+    if (hasChoiceCue || /[:>?]\s*$/.test(last)) return true;
+  }
+
+  return false;
+}
+
 export class ShellIntegrationParser {
   private buffer = '';
   private state: StructuredTerminalState;
+  private executionSequence = 0;
   private currentTail = '';
   private maxHistory = 10;
   private maxTailLength = 4096;
@@ -47,6 +97,7 @@ export class ShellIntegrationParser {
       currentCommand: null,
       isPromptActive: true,
       isExecuting: false,
+      executionId: 0,
       lastOutputAt: Date.now(),
       lastCommand: null,
       recentCommands: []
@@ -130,6 +181,8 @@ export class ShellIntegrationParser {
 
           case 'C': // Command Executed / Output Start
             this.state.isExecuting = true;
+            this.executionSequence += 1;
+            this.state.executionId = this.executionSequence;
             this.currentTail = '';
             events.push({ type: 'command-executed', timestamp: now });
             break;
@@ -196,12 +249,14 @@ export class ShellIntegrationParser {
   public reset(cwd: string = ''): void {
     this.buffer = '';
     this.currentTail = '';
+    this.executionSequence += 1;
     this.state = {
       sessionId: this.state.sessionId,
       cwd: cwd || this.state.cwd,
       currentCommand: null,
       isPromptActive: true,
       isExecuting: false,
+      executionId: this.executionSequence,
       lastOutputAt: Date.now(),
       lastCommand: null,
       recentCommands: []

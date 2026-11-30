@@ -157,6 +157,24 @@ test('a run event is refused when no shell accepted it', () => {
   });
 });
 
+test('an asynchronous run router acknowledges the PTY write without queueing failures', async () => {
+  clearTerminalDockQueue();
+  const received: TerminalDockEvent[] = [];
+  const unsubscribe = subscribeTerminalDockEvents((event) => received.push(event));
+  try {
+    setTerminalRunRouter(async () => false);
+    assert.equal(await publishTerminalDockEvent({ kind: 'command', command: 'y', source: 'assistant', run: true, sessionKey: 'tab-1' }), false);
+    assert.equal(pendingTerminalDockEvents().length, 0, 'approved stdin is never replayed later');
+    assert.equal(received.length, 0);
+    setTerminalRunRouter(async () => true);
+    assert.equal(await publishTerminalDockEvent({ kind: 'command', command: 'y', source: 'assistant', run: true, sessionKey: 'tab-1' }), true);
+  } finally {
+    setTerminalRunRouter(null);
+    unsubscribe();
+    clearTerminalDockQueue();
+  }
+});
+
 test('an empty command is never delivered', () => {
   withSubscriber((received) => {
     assert.equal(publishTerminalDockEvent({ kind: 'command', command: '   ', source: 'user' }), false);

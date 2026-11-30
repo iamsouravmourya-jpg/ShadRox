@@ -15,7 +15,7 @@ import { confirmAction } from '../confirm';
 import type { ConfirmRequest } from '../confirm';
 import { isSafeCommandLine, publishTerminalDockEvent } from './echoChannel';
 import type { TerminalCommandRequest, TerminalDockSource } from './echoChannel';
-import { terminalStateManager } from './state';
+import { DEFAULT_STATE_CHANGE_WAIT_MS, terminalStateManager } from './state';
 import type { StructuredTerminalState } from './shellIntegration';
 
 /** A prompt answer is short by nature; a wall of text is a sign of a paste, not an answer. */
@@ -27,7 +27,9 @@ export interface InjectStdinOptions {
   /** Who asked for the bytes. Defaults to 'user' because only the user approves. */
   source?: TerminalDockSource;
   confirm?: (request: ConfirmRequest) => Promise<boolean>;
-  publish?: (event: TerminalCommandRequest) => boolean;
+  publish?: (event: TerminalCommandRequest) => boolean | Promise<boolean>;
+  /** Bounded output/state wait after the PTY accepts the bytes; 0 disables it in tests. */
+  stateWaitMs?: number;
 }
 
 export interface InjectStdinAccepted {
@@ -149,15 +151,33 @@ export async function injectStdinWithApproval(
   const accepted = await confirm({ title, body, confirmLabel: 'Send input', cancelLabel: 'Cancel', tone: 'danger' });
   if (!accepted) return refused('Cancelled: nothing was typed.');
 
-  const routed = publish({
-    kind: 'command',
-    command: raw,
-    source: options.source ?? 'user',
-    run: true,
-    sessionKey: sessionId
-  });
+  // Revalidate the exact execution after approval; the tab alone is not enough.
+  const current = terminalStateManager.getSessionState(sessionId);
+  if (!dockMounted || !terminalStateManager.hasSession(sessionId)) {
+    return refused('The terminal dock closed while approval was open, so nothing was typed.');
+  }
+  if (!current?.isExecuting || current.executionId !== state.executionId) {
+    return refused('That command exited or changed while approval was open, so nothing was typed.');
+  }
+
+  const revision = terminalStateManager.getRevision(sessionId);
+  let routed: boolean;
+  try {
+    routed = await publish({
+      kind: 'command',
+      command: raw,
+      source: options.source ?? 'user',
+      run: true,
+      sessionKey: sessionId
+    });
+  } catch {
+    return refused('The terminal failed while accepting the input, so nothing was typed.');
+  }
   if (!routed) return refused('The terminal did not accept the input, so nothing was typed.');
 
+  // Give the renderer's output forwarder and shell-integration marker a short
+  // window to land. This observes real state only; it never infers an exit.
+  await terminalStateManager.waitForChange(sessionId, revision, options.stateWaitMs ?? DEFAULT_STATE_CHANGE_WAIT_MS);
   return { ok: true, sessionId, text: raw, byteLength: new TextEncoder().encode(raw).length + 1 };
 }
 

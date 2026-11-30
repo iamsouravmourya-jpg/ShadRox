@@ -30,6 +30,16 @@ function extractConstant(name) {
   return new Function(`return ${match[1]};`)();
 }
 
+function extractHandler(channel) {
+  const start = mainSource.indexOf(`handleMachineSensitive('${channel}'`);
+  assert.notEqual(start, -1, `${channel} handler must exist`);
+  const next = mainSource.indexOf('handleMachineSensitive(', start + 10);
+  const endMatch = next === -1 ? /\r?\n\}\r?\n\r?\nmodule\.exports/.exec(mainSource.slice(start)) : null;
+  const end = next === -1 ? (endMatch ? start + endMatch.index : -1) : next;
+  assert.notEqual(end, -1, `${channel} handler must have a parseable end`);
+  return mainSource.slice(start, end);
+}
+
 const COMMAND_IDLE_TIMEOUT_MS = extractConstant('COMMAND_IDLE_TIMEOUT_MS');
 const COMMAND_AUTO_BACKGROUND_MS = extractConstant('COMMAND_AUTO_BACKGROUND_MS');
 const JOB_CEILING_MS = extractConstant('JOB_CEILING_MS');
@@ -39,6 +49,7 @@ const JOB_READ_DEFAULT_CHARS = extractConstant('JOB_READ_DEFAULT_CHARS');
 const FOREGROUND_OUTPUT_CAP = extractConstant('FOREGROUND_OUTPUT_CAP');
 const OUTPUT_FLUSH_MS = extractConstant('OUTPUT_FLUSH_MS');
 const MAX_FINISHED_JOBS = extractConstant('MAX_FINISHED_JOBS');
+const JOB_TERMINATION_WAIT_MS = extractConstant('JOB_TERMINATION_WAIT_MS');
 
 const { tokenizeCommand, quoteCmdToken } = new Function(
   `${extractFunction('tokenizeCommand')}\n${extractFunction('quoteCmdToken')}\nreturn { tokenizeCommand, quoteCmdToken };`
@@ -228,6 +239,7 @@ function buildExecutor(overrides = {}) {
   const spawns = [];
   const registry = createRegistry();
   const platform = overrides.platform || 'win32';
+  const killProcessTree = overrides.killProcessTree || (async (child) => { kills.push(child); child.emitClose(1); return true; });
   const spawn = overrides.spawn || ((file, args, options) => {
     const child = createFakeChild();
     spawns.push({ file, args, options, child });
@@ -260,7 +272,7 @@ function buildExecutor(overrides = {}) {
     // Coalesced output rides its own channel in production; the harness records
     // both streams in one array so lifecycle assertions stay simple.
     (event) => events.push(event),
-    overrides.killProcessTree || (async (child) => { kills.push(child); child.emitClose(1); return true; }),
+    killProcessTree,
     overrides.checkReadyUrl || (async () => true),
     async (workspaceId, command, run) => proofs.push({ workspaceId, command, run }),
     READINESS_LOG_PATTERN,
@@ -277,7 +289,34 @@ function buildExecutor(overrides = {}) {
     isPackageInstallCommand,
     unwrapErrorMessage
   );
-  return { executeCommand, timers, events, proofs, kills, spawns, registry };
+  return { executeCommand, timers, events, proofs, kills, spawns, registry, killProcessTree };
+}
+
+function attachJobControl(harness, overrides = {}) {
+  const handlers = new Map();
+  const waitForJobFinalization = new Function(
+    'setTimeout', 'clearTimeout', 'JOB_TERMINATION_WAIT_MS',
+    `${extractFunction('waitForJobFinalization')}\nreturn waitForJobFinalization;`
+  )(
+    harness.timers.setTimeout.bind(harness.timers),
+    harness.timers.clearTimeout.bind(harness.timers),
+    JOB_TERMINATION_WAIT_MS
+  );
+  const deps = {
+    handleMachineSensitive(channel, fn) { handlers.set(channel, fn); },
+    assertTrustedRenderer() {},
+    workspaceAccess: { getWorkspace: (id) => id === 'w1' ? { mode: 'folder', root: 'C:\\proj' } : null },
+    commandJobs: harness.registry,
+    killProcessTree: overrides.killProcessTree || harness.killProcessTree,
+    waitForJobFinalization,
+    JOB_READ_DEFAULT_CHARS,
+    JOB_BUFFER_BYTES,
+    stripAnsi,
+    console: { error() {} }
+  };
+  const names = Object.keys(deps);
+  new Function(...names, extractHandler('job:control'))(...names.map((name) => deps[name]));
+  return handlers.get('job:control');
 }
 
 test('a simple shim command keeps the hardened quoted-line spawn', async () => {
@@ -596,6 +635,81 @@ test('failed killProcessTree keeps job running without setting killedReason or a
   harness.spawns[0].child.emitClose(0);
   assert.equal(job.status, 'exited');
   assert.equal(job.exitCode, 0);
+});
+
+test('job_control stop awaits the real close, returns final status/exit code, and emits one normal exit', async () => {
+  const harness = buildExecutor({ killProcessTree: async () => true });
+  const pending = harness.executeCommand('node long.js', 'C:\\proj', { workspaceId: 'w1' });
+  const child = harness.spawns[0].child;
+  harness.timers.advance(COMMAND_AUTO_BACKGROUND_MS);
+  await pending;
+  const control = attachJobControl(harness);
+
+  let settled = false;
+  const stopping = control({}, 'w1', { action: 'stop', jobId: 'J1' }).then((result) => {
+    settled = true;
+    return result;
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false, 'stop must not acknowledge before finalization');
+  assert.equal(harness.registry.get('J1').status, 'running');
+
+  child.emitClose(1);
+  const result = await stopping;
+  assert.equal(result.ok, true);
+  assert.equal(result.killed, true);
+  assert.equal(result.status, 'killed');
+  assert.equal(result.exitCode, 1);
+  assert.equal(typeof result.endedAt, 'number');
+  const exits = harness.events.filter((event) => event.type === 'exit');
+  assert.equal(exits.length, 1, 'the normal finalize path emits the exit event exactly once');
+  assert.equal(exits[0].status, 'killed');
+  assert.equal(exits[0].exitCode, 1);
+
+  const again = await control({}, 'w1', { action: 'kill', jobId: 'J1' });
+  assert.equal(again.ok, true);
+  assert.equal(again.killed, false);
+  assert.equal(again.status, 'killed');
+  assert.equal(again.exitCode, 1);
+});
+
+test('job_control reports an unconfirmed termination as failure and leaves no fake exit event', async () => {
+  const harness = buildExecutor({ killProcessTree: async () => true });
+  const pending = harness.executeCommand('node long.js', 'C:\\proj', { workspaceId: 'w1' });
+  const child = harness.spawns[0].child;
+  harness.timers.advance(COMMAND_AUTO_BACKGROUND_MS);
+  await pending;
+  const control = attachJobControl(harness);
+
+  const stopping = control({}, 'w1', { action: 'kill', jobId: 'J1' });
+  await new Promise((resolve) => setImmediate(resolve));
+  harness.timers.advance(JOB_TERMINATION_WAIT_MS);
+  const result = await stopping;
+  assert.equal(result.ok, false);
+  assert.equal(result.killed, false);
+  assert.equal(result.status, 'running');
+  assert.equal(result.exitCode, null);
+  assert.match(result.error, /could not be confirmed/);
+  assert.equal(harness.events.some((event) => event.type === 'exit'), false);
+  assert.equal(harness.registry.get('J1').killedReason, null);
+
+  child.emitClose(0);
+  assert.equal(harness.registry.get('J1').status, 'exited');
+});
+
+test('job_control reports a rejected process-tree kill immediately and honestly', async () => {
+  const harness = buildExecutor({ killProcessTree: async () => false });
+  const pending = harness.executeCommand('node long.js', 'C:\\proj', { workspaceId: 'w1' });
+  harness.timers.advance(COMMAND_AUTO_BACKGROUND_MS);
+  await pending;
+  const control = attachJobControl(harness);
+  const result = await control({}, 'w1', { action: 'stop', jobId: 'J1' });
+  assert.equal(result.ok, false);
+  assert.equal(result.status, 'running');
+  assert.equal(result.exitCode, null);
+  assert.match(result.error, /Could not terminate/);
+  assert.equal(harness.registry.get('J1').killedReason, null);
+  harness.spawns[0].child.emitClose(0);
 });
 
 test('blob: window openings enforce sandbox, contextIsolation, and nodeIntegration false', () => {

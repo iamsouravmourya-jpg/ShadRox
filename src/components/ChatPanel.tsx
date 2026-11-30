@@ -48,7 +48,7 @@ import {
   SelfHealingProofCard,
   StreamingResponseFooter,
   TaskPlanView,
-  ThinkingTrace,
+  ThinkingStatus,
   ToolActivityFeed,
   SubagentActivityFeed,
   type SubagentActivityItem,
@@ -1288,7 +1288,7 @@ export function ChatPanel({
                 )}
 
                 {message.reasoning && (
-                  <ThinkingTrace reasoning={message.reasoning} streaming={message.streaming} durationMs={message.durationMs} />
+                  <ThinkingStatus reasoning={message.reasoning} streaming={message.streaming} durationMs={message.durationMs} />
                 )}
 
                 {(() => {

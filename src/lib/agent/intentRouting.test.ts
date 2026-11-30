@@ -322,11 +322,12 @@ test('contextDedup serializes deterministic describeTools keys, deduplicates man
   evictSemanticIndex('ws-nonexistent');
 });
 
-test('spawn_subagent is unwired (dead code) and never exposed, even for parallel/subagent prompts', () => {
+test('spawn_subagent is unwired (dead code): never exposed, even for explicit scout cues', () => {
   for (const prompt of [
     'use 2 parallel subagents to inspect frontend and backend',
     'launch an agent swarm to trace auth flow',
-    'update src/api/routes.ts and electron/workspace.cjs'
+    'update src/api/routes.ts and electron/workspace.cjs',
+    'explain the repo without editing'
   ]) {
     const intent = classifyTurnIntent({ prompt, workspaceOpen: true });
     const tools = nativeToolDefinitions(true, {
@@ -337,15 +338,5 @@ test('spawn_subagent is unwired (dead code) and never exposed, even for parallel
     }).map((t) => t.name);
     assert.ok(!tools.includes('spawn_subagent'), `spawn_subagent must stay unwired for "${prompt}"`);
   }
-
-  const plainAdvisory = classifyTurnIntent({ prompt: 'explain the repo without editing', workspaceOpen: true });
-  assert.equal(plainAdvisory.kind, 'advisory');
-  const advisoryTools = nativeToolDefinitions(true, {
-    ...buildWorkspaceToolContext({ filePaths: ['src/App.tsx'], workspaceOpen: true }),
-    turnIntent: 'advisory',
-    enabledBundles: plainAdvisory.enabledBundles,
-    isReadOnlyTurn: true
-  }).map((t) => t.name);
-  assert.ok(!advisoryTools.includes('spawn_subagent'));
 });
 

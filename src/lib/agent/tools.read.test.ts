@@ -11,6 +11,24 @@ function withBridge(stub: Record<string, unknown>, body: () => Promise<void>) {
   });
 }
 
+test('list_directory accepts every root spelling without passing a dot to the bridge', async () => {
+  const directories: string[] = [];
+  await withBridge({
+    readFile: async () => { throw new Error('ENOENT'); },
+    listDirectory: async (_id: string, dir: string) => {
+      directories.push(dir);
+      return { entries: [{ path: 'package.json', kind: 'file' }], nextCursor: null };
+    }
+  }, async () => {
+    for (const path of ['.', './', '']) {
+      const outcome = await runTool('ws', { name: 'list_directory', args: { path } });
+      assert.equal(outcome.ok, true);
+      assert.match(outcome.content, /package\.json/);
+    }
+  });
+  assert.deepEqual(directories, ['', '', '']);
+});
+
 test('read_file defaults to reading up to 400 lines in one call (main agent)', async () => {
   const long = Array.from({ length: 500 }, (_, i) => `line ${i + 1}`).join('\n');
   await withBridge({ readFile: async () => ({ name: 'src/big.ts', content: long, version: 'v1' }) }, async () => {

@@ -213,6 +213,7 @@ export function createFlightRecorder(options: {
   let currentRunId: string | null = null;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   let warnedOnce = false;
+  let lastStartedAt = 0;
   const runs = new Map<string, RunState>();
 
   const readIndex = (): FlightRunSummary[] => {
@@ -362,12 +363,14 @@ export function createFlightRecorder(options: {
   };
 
   const startRun: FlightRecorder['startRun'] = (meta = {}) => {
-    const runId = `run-${now().toString(36)}-${(idCounter++).toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
+    const startedAt = Math.max(now(), lastStartedAt + 1);
+    lastStartedAt = startedAt;
+    const runId = `run-${startedAt.toString(36)}-${(idCounter++).toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
     const summary: FlightRunSummary = {
       runId,
       kind: meta.kind ?? 'tool-loop',
       workspaceId: meta.workspaceId ?? null,
-      startedAt: now(),
+      startedAt,
       endedAt: null,
       stopReason: null,
       events: 0

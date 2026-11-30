@@ -5,6 +5,7 @@ import {
   classifyTurnIntent,
   holdReplyApply,
   normalizePermissionMode,
+  promptLooksMutating,
   shouldGatePlanApproval,
   type ApplyHold,
   type ToolEffect
@@ -167,4 +168,73 @@ test('explicit subagent or scout cues unlock interaction bundle for spawn_subage
     const intent = classifyTurnIntent({ prompt, workspaceOpen: true });
     assert.ok(intent.enabledBundles.has('interaction'), `Expected interaction bundle for "${prompt}"`);
   }
+});
+
+test('a no-edit clause does not cancel mutation requested outside its scope', () => {
+  for (const prompt of [
+    'fix the bug but do not edit tests',
+    'update the footer, do not change styles',
+    "don't touch tests; patch the failing handler",
+    'review and fix the parser, but do not edit snapshots',
+    'explain how to fix the auth bug, then patch it without editing tests',
+    'explain how to fix the auth bug; update the footer without changing styles',
+    'remember to run tests. Then fix the bug without editing snapshots',
+    'save a note to memory that we use tabs. Then fix the bug without editing tests',
+    'remember this convention and fix the bug, but do not edit tests',
+    'explain the issue and fix it without editing code',
+    'why is the footer blank? Fix it without changing styles',
+    'update the footer without changing styles and do not edit tests'
+  ]) {
+    const intent = classifyTurnIntent({ prompt, workspaceOpen: true });
+    assert.equal(intent.kind, 'execution', `Expected execution for "${prompt}"`);
+    assert.equal(intent.writesFiles, true);
+    assert.equal(intent.skipVerify, false);
+    assert.equal(promptLooksMutating(prompt), true);
+  }
+});
+
+test('pure explanation, review, and memory-only no-edit prompts stay advisory', () => {
+  for (const prompt of [
+    'explain how to fix the auth bug without editing code',
+    'explain how to fix and update the auth flow without editing code',
+    'can you explain whether we should change state management? do not edit files',
+    'review the proposed fix and do not modify files',
+    'review the proposed fix, do not modify files, and do not change styles',
+    'why is the footer blank? Do not change anything.',
+    'remember that this project uses tabs, without editing code',
+    'remember to run tests and update docs, but do not edit code',
+    'memory note: always run tests and update snapshots; no changes',
+    'add a note for future that we should fix lint warnings; do not edit files',
+    'add a memory note that releases require a changelog; do not edit files',
+    'do not change anything, just explain the fix',
+    'no edits. Review how to fix and update the footer',
+    'without editing code, can you explain how to fix the auth bug?',
+    'do not edit code, remember to run tests and update docs',
+    'save a note to memory that we run tests before releases, do not edit files',
+    'do not edit tests and review the proposed fix',
+    'why does the fix fail without editing code?',
+    'explain how to fix the footer without editing code and without changing styles'
+  ]) {
+    const intent = classifyTurnIntent({ prompt, workspaceOpen: true });
+    assert.equal(intent.kind, 'advisory', `Expected advisory for "${prompt}"`);
+    assert.equal(intent.writesFiles, false);
+    assert.equal(intent.skipVerify, true);
+    assert.equal(promptLooksMutating(prompt), false);
+  }
+});
+
+test('explicit remember and memory prompts keep the memory bundle enabled', () => {
+  for (const prompt of [
+    'remember that we use tabs, without editing code',
+    'memory: the release checklist lives in docs; no edits',
+    'memory_note: run tests before releases; do not edit files',
+    'note for future: keep public APIs stable; no changes',
+    'save a note to memory that releases use pnpm; no edits',
+    'please remember this convention and do not touch files'
+  ]) {
+    const intent = classifyTurnIntent({ prompt, workspaceOpen: true });
+    assert.equal(intent.enabledBundles.has('memory'), true, `Expected memory bundle for "${prompt}"`);
+  }
+  const plainMemory = classifyTurnIntent({ prompt: 'remember that this repo uses pnpm', workspaceOpen: true });
+  assert.equal(plainMemory.enabledBundles.has('memory'), true);
 });

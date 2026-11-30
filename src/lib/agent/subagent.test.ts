@@ -237,9 +237,8 @@ test('spawn_subagent validates its task and refuses without a key when no stream
   assert.ok(noKey.error?.includes('BYOK'));
 });
 
-// Subagents are unwired (dead code) as of the billing/plans pass: spawn_subagent is
-// no longer advertised or dispatched, so the parallel-scout loop cannot run. Re-enable
-// this test when the 2-agent scout feature is wired back in.
+// Subagents are unwired (dead code): spawn_subagent is no longer advertised or
+// dispatched, so the parallel-scout loop cannot run. Re-enable when re-wired.
 test.skip('tool loop runs at most 2 subagents in parallel and caps the 3rd in the same round', async () => {
   let concurrent = 0;
   let maxConcurrent = 0;
@@ -262,7 +261,7 @@ test.skip('tool loop runs at most 2 subagents in parallel and caps the 3rd in th
       return { text: 'done', error: null };
     };
     const result = await runToolRounds({
-      messages: [{ role: 'user', content: 'audit many files across modules' }],
+      messages: [{ role: 'user', content: 'use 2 parallel subagents to audit these modules' }],
       workspaceId: 'ws',
       aborted: () => false,
       stream
@@ -334,25 +333,23 @@ test('conversational and advisory turns are unaffected; scouts are execution-onl
 
   const exec = classifyTurnIntent({ prompt: 'build and fix the app' });
   assert.equal(exec.kind, 'execution');
-  // spawn_subagent is unwired (dead code): never enabled, even on execution turns.
   assert.equal(
     isToolEnabledInContext(
       'spawn_subagent',
       ctx({ turnIntent: 'execution', enabledBundles: new Set(exec.enabledBundles), unlockedBundles: new Set<string>(), isReadOnlyTurn: false }) as never
     ),
     false,
-    'spawn_subagent stays disabled on execution turns'
+    'ordinary execution turns do not expose spawn_subagent'
   );
-  // Multi-file / multi-module work no longer auto-enables the interaction bundle for scouts.
-  const multi = classifyTurnIntent({ prompt: 'refactor the app across modules', multiFileSignal: true });
-  assert.equal(multi.kind, 'execution');
+  const explicit = classifyTurnIntent({ prompt: 'use 2 parallel subagents to inspect the app' });
+  assert.equal(explicit.kind, 'execution');
   assert.equal(
     isToolEnabledInContext(
       'spawn_subagent',
-      ctx({ turnIntent: 'execution', enabledBundles: new Set(multi.enabledBundles), unlockedBundles: new Set<string>(), isReadOnlyTurn: false }) as never
+      ctx({ turnIntent: 'execution', enabledBundles: new Set(explicit.enabledBundles), unlockedBundles: new Set<string>(), isReadOnlyTurn: false }) as never
     ),
     false,
-    'multi-file execution turns never expose spawn_subagent'
+    'spawn_subagent stays unwired even for explicit scout cues'
   );
 });
 

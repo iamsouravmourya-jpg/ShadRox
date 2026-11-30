@@ -334,7 +334,7 @@ test('E2E 2: Large file (>500 lines) + CRLF (\\r\\n) edit reports line metadata,
   });
 });
 
-test('E2E 3: Edit fallback unlocks write_file after 2 failed edits, caps identical retries per turn, and scopes verify to modified files despite untouched errors & null exitCode', async () => {
+test('E2E 3: Edit fallback unlocks write_file after 2 failed edits, caps identical retries per turn, and scopes verify to modified files despite untouched errors', async () => {
   await withTempWorkspace(async (rootDir) => {
     await fs.mkdir(path.join(rootDir, 'src'), { recursive: true });
     await fs.writeFile(
@@ -355,8 +355,7 @@ test('E2E 3: Edit fallback unlocks write_file after 2 failed edits, caps identic
             exitCode: 2
           };
         }
-        // Simulate Windows shim direct exit returning null without backgrounding
-        return { stdout: 'win-shim-clean', stderr: '', exitCode: null };
+        return { stdout: 'win-shim-clean', stderr: '', exitCode: 0 };
       },
       onDiagnostics: async () => [
         {
@@ -386,7 +385,7 @@ test('E2E 3: Edit fallback unlocks write_file after 2 failed edits, caps identic
       toolBlock([{ name: 'edit_file', args: { path: 'src/target.ts', original: 'MISSING_TWO', updated: 'x' } }]),
       // Now write_file overwrite is UNLOCKED for src/target.ts
       toolBlock([{ name: 'write_file', args: { path: 'src/target.ts', content: 'export const rewritten = true;\n' } }]),
-      // Verify Windows non-background exitCode === null command works cleanly too
+      // A direct command reports its real successful exit.
       toolBlock([{ name: 'run_command', args: { command: 'echo ok' } }]),
       // Scoped verify must PASS because src/target.ts has zero errors and TS errors are only in untouched src/legacy-broken.ts
       toolBlock([{ name: 'verify', args: {} }]),
@@ -411,7 +410,7 @@ test('E2E 3: Edit fallback unlocks write_file after 2 failed edits, caps identic
       assert.match(transcript, /already failed 2 times this turn/i);
       // After 2 edit failures, write_file succeeded
       assert.match(transcript, /write_file allowed after repeated edit_file failures/);
-      // Windows exitCode === null without backgrounding completed cleanly as exit 0
+      // Direct command completion used its real exit code.
       assert.match(transcript, /exit 0/);
       // Scoped verify passed while reporting untouched legacy error as warning
       assert.match(transcript, /verify: OK/i);

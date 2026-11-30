@@ -58,14 +58,32 @@ test('a write with no verification needs verification; the demand names the file
   assert.match(demand, /src\/a\.ts/);
   assert.match(demand, /verify/);
   assert.match(demand, /problems/);
+  assert.match(demand, /after a check passes/);
 });
 
-test('a verify after the last write satisfies the gate even when it failed', () => {
+test('a failed check after the last write does not satisfy the gate', () => {
   const turn = beginTurn('ws', 'ask', { scaffold: false, addPage: false });
   noteWrite(turn, ['a.ts'], []);
   noteVerification(turn, { kind: 'verify', ok: false, paths: [], detail: 'ran' });
-  assert.equal(needsVerification(turn), false, 'a failed check still RAN');
+  assert.equal(needsVerification(turn), true, 'a failed check ran but did not verify the change');
   assert.equal(satisfyingVerification(turn)?.ok, false);
+});
+
+test('a successful check after the last write satisfies the gate', () => {
+  const turn = beginTurn('ws', 'ask', { scaffold: false, addPage: false });
+  noteWrite(turn, ['a.ts'], []);
+  noteVerification(turn, { kind: 'verify', ok: true, paths: [], detail: 'passed' });
+  assert.equal(needsVerification(turn), false);
+  assert.equal(satisfyingVerification(turn)?.ok, true);
+});
+
+test('a later failed check overrides an earlier successful check', () => {
+  const turn = beginTurn('ws', 'ask', { scaffold: false, addPage: false });
+  noteWrite(turn, ['a.ts'], []);
+  noteVerification(turn, { kind: 'verify', ok: true, paths: [], detail: 'passed' });
+  noteVerification(turn, { kind: 'verify', ok: false, paths: [], detail: 'regressed' });
+  assert.equal(needsVerification(turn), true);
+  assert.equal(satisfyingVerification(turn)?.detail, 'regressed');
 });
 
 test('a verification before the last write does not satisfy the gate', () => {

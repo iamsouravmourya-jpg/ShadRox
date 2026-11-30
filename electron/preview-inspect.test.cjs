@@ -132,7 +132,8 @@ function fakeElectron({
   frameUrl = 'http://localhost:5173/',
   frameResult = { found: true, tag: 'div', html: '<div>ok</div>' },
   resizeResult = { found: true, prevStyle: '' },
-  restoreResult = { found: true }
+  restoreResult = { found: true },
+  frameDelayMs = 0
 } = {}) {
   const handlers = new Map();
   const topScripts = [];
@@ -142,9 +143,10 @@ function fakeElectron({
     isDestroyed: () => false,
     executeJavaScript: async (script) => { frameScripts.push(String(script)); return frameResult; }
   };
+  const framesAvailableAt = Date.now() + frameDelayMs;
   const mainFrame = {
     url: 'shadrox-app://renderer/index.html',
-    framesInSubtree: [frame],
+    get framesInSubtree() { return Date.now() >= framesAvailableAt ? [frame] : []; },
     executeJavaScript: async (script) => {
       const s = String(script);
       topScripts.push(s);
@@ -213,6 +215,32 @@ test('inspect handler serves dom/click/type through the preview frame only', asy
   assert.equal(tooLongText.ok, false);
 });
 
+test('click reports dispatch and paint evidence without claiming verified app state', async () => {
+  const confirmed = fakeElectron({
+    frameResult: {
+      found: true, clicked: true, dispatched: true, defaultPrevented: false, paintWaited: true,
+      beforeUrl: 'http://localhost:5173/', afterUrl: 'http://localhost:5173/next', tag: 'a'
+    }
+  });
+  registerPreviewInspect({ ...confirmed.electron, getWorkspaceIdForUrl: () => 'ws-1' });
+  const result = await confirmed.handlers.get('preview-inspect:run')(confirmed.trustedEvent, 'ws-1', {
+    action: 'click', selector: '#next'
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.dispatched, true);
+  assert.equal(result.paintWaited, true);
+  assert.equal(result.afterUrl, 'http://localhost:5173/next');
+  assert.equal(Object.hasOwn(result, 'verified'), false);
+
+  const unconfirmed = fakeElectron({ frameResult: { found: true, dispatched: false } });
+  registerPreviewInspect({ ...unconfirmed.electron, getWorkspaceIdForUrl: () => 'ws-1' });
+  const failed = await unconfirmed.handlers.get('preview-inspect:run')(unconfirmed.trustedEvent, 'ws-1', {
+    action: 'click', selector: '#next'
+  });
+  assert.equal(failed.ok, false);
+  assert.match(failed.error, /not confirmed/);
+});
+
 test('mobile script reads geometry without navigating or mutating', () => {
   const script = buildMobileScript();
   assert.ok(script.includes('scrollWidth'));
@@ -232,9 +260,10 @@ test('resize/restore/reflow scripts are bounded and interpolate via JSON', () =>
   assert.ok(resize.includes('375'));
   assert.ok(resize.includes('812'));
   assert.ok(!resize.includes(hostile)); // only JSON-escaped
-  const restore = buildRestorePreviewScript(hostile, 'width: 900px');
+  const recoveryKey = '__shadroxTestRestore';
+  const restore = buildRestorePreviewScript(recoveryKey);
   assert.ok(restore.includes('__SHADROX_RESTORE__'));
-  assert.ok(restore.includes(JSON.stringify('width: 900px')));
+  assert.ok(restore.includes(JSON.stringify(recoveryKey)));
   const reflow = buildReflowScript();
   assert.ok(reflow.includes('requestAnimationFrame'));
   assert.equal(MOBILE_VIEWPORT_WIDTH, 375);
@@ -283,15 +312,25 @@ test('mobile probe passes (ok: true) when content fits the 375px viewport', asyn
   assert.deepEqual(mobile.mobileOverflow.offendingSelectors, []);
 });
 
-test('mobile probe fails honestly when the pane cannot be resized, and still restores', async () => {
+test('mobile probe waits for the preview iframe to mount after server ready', async () => {
+  const { electron, handlers, trustedEvent } = fakeElectron({
+    frameDelayMs: 75,
+    frameResult: { scrollWidth: 375, clientWidth: 375, offendingSelectors: [] }
+  });
+  registerPreviewInspect({ ...electron, getWorkspaceIdForUrl: () => 'ws-1' });
+  const result = await handlers.get('preview-inspect:run')(trustedEvent, 'ws-1', { action: 'mobile' });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.mobileOverflow, { scrollWidth: 375, clientWidth: 375, offendingSelectors: [] });
+});
+
+test('mobile probe fails honestly when the pane cannot be resized and still checks restoration', async () => {
   const { electron, handlers, trustedEvent, topScripts } = fakeElectron({ resizeResult: { found: false } });
   registerPreviewInspect({ ...electron, getWorkspaceIdForUrl: () => 'ws-1' });
   const run = handlers.get('preview-inspect:run');
   const result = await run(trustedEvent, 'ws-1', { action: 'mobile' });
   assert.equal(result.ok, false);
   assert.match(result.error, /375x812|resize/i);
-  // No resize succeeded, so no restore should be attempted.
-  assert.ok(!topScripts.some((s) => s.includes('__SHADROX_RESTORE__')));
+  assert.ok(topScripts.some((s) => s.includes('__SHADROX_RESTORE__')));
 });
 
 test('inspect handler refuses non-loopback preview frames', async () => {

@@ -217,11 +217,12 @@ export function satisfyingVerification(turn: AgentTurnState): VerificationRecord
   return null;
 }
 
-/** True when the turn wrote something and nothing has verified it since. */
+/** True when the turn wrote something and no successful check has verified it since. */
 export function needsVerification(turn: AgentTurnState): boolean {
   if (!hasMutations(turn)) return false;
   if (isDocsOnlyTurn(turn)) return false;
-  return satisfyingVerification(turn) === null;
+  const verification = satisfyingVerification(turn);
+  return verification === null || !verification.ok;
 }
 
 /** The changed paths a finish summary should name, created files included. */
@@ -236,5 +237,5 @@ export function verificationDemand(turn: AgentTurnState): string {
   return `finish refused: this turn changed ${named}${turn.unknownWrites > 0 ? ' (and ran commands that may have changed more)' : ''}, `
     + 'but nothing verified the change yet. Run the verify tool now — it detects the project kind and runs its typecheck/build/test — '
     + `or call problems with {"paths":${JSON.stringify(files.slice(0, 12))}}, or run_command the project's build/test/typecheck script. `
-    + 'Then call finish again with "verified" set to what the check actually showed.';
+    + 'Then call finish again after a check passes.';
 }

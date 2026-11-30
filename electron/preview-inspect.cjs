@@ -24,6 +24,7 @@ const MAX_URL_CHARS = 2000;
 const MAX_SCREENSHOT_WIDTH = 1024;
 const MAX_SCREENSHOT_DATAURL_CHARS = 1_500_000;
 const FRAME_SCRIPT_TIMEOUT_MS = 8000;
+const PREVIEW_FRAME_MOUNT_WAIT_MS = 1500;
 const PREVIEW_SCHEME = 'shadrox-preview';
 const MAX_MOBILE_OFFENDERS = 10;
 const MOBILE_VIEWPORT_WIDTH = 375;
@@ -76,18 +77,34 @@ function buildDomScript(selector) {
   })()`;
 }
 
-/** Click: scroll into view + native click. No navigation is ever issued. */
+/** Click: explicitly dispatch a cancelable event, then wait two frames/paints. */
 function buildClickScript(selector) {
   const sel = JSON.stringify(selector);
-  return `(() => {
+  return `(async () => {
     try {
       const el = document.querySelector(${sel});
       if (!el) return { found: false };
       if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center' });
-      el.click();
-      return { found: true, clicked: true, tag: el.tagName ? el.tagName.toLowerCase() : '' };
+      const beforeUrl = String(window.location.href || '');
+      const event = new MouseEvent('click', { bubbles: true, cancelable: true, view: window });
+      const dispatched = el.dispatchEvent(event);
+      const defaultPrevented = event.defaultPrevented === true;
+      const paintWaited = await new Promise((resolve, reject) => {
+        try {
+          if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)));
+          } else {
+            setTimeout(() => resolve(true), 50);
+          }
+        } catch (error) { reject(error); }
+      });
+      return {
+        found: true, clicked: true, dispatched, defaultPrevented, paintWaited,
+        beforeUrl, afterUrl: String(window.location.href || ''),
+        tag: el.tagName ? el.tagName.toLowerCase() : ''
+      };
     } catch (error) {
-      return { found: false, error: String(error && error.message || error) };
+      return { found: false, dispatched: false, error: String(error && error.message || error) };
     }
   })()`;
 }
@@ -195,43 +212,70 @@ function buildMobileScript() {
  * iframe's innerWidth). Returns the previous inline style so the caller can put
  * it back. `__SHADROX_RESIZE__` is a stable marker for tests.
  */
-function buildResizePreviewScript(frameUrl, width, height) {
+function buildResizePreviewScript(frameUrl, width, height, recoveryKey = '__shadroxMobileRestore') {
   const target = JSON.stringify(String(frameUrl || ''));
+  const key = JSON.stringify(String(recoveryKey));
   const w = Math.max(1, Math.round(Number(width) || MOBILE_VIEWPORT_WIDTH));
   const h = Math.max(1, Math.round(Number(height) || MOBILE_VIEWPORT_HEIGHT));
   return `/* __SHADROX_RESIZE__ */ (() => {
     try {
       const target = ${target};
+      const recoveryKey = ${key};
       const frames = Array.prototype.slice.call(document.querySelectorAll('iframe'));
+      const sameOrigin = (frame) => {
+        try { return new URL(frame.src).origin === new URL(target).origin; } catch { return false; }
+      };
       let el = frames.find((f) => f.getAttribute('src') === target) || frames.find((f) => f.src === target);
-      if (!el) return { found: false };
+      if (!el) {
+        const marked = frames.filter((f) => f.getAttribute('data-shadrox-local-preview') === 'true' && sameOrigin(f));
+        if (marked.length === 1) el = marked[0];
+      }
+      if (!el) {
+        const titled = frames.filter((f) => f.title === 'ShadRox Local Project Preview' && sameOrigin(f));
+        if (titled.length === 1) el = titled[0];
+      }
+      if (!el) {
+        const candidates = frames.filter(sameOrigin);
+        if (candidates.length === 1) el = candidates[0];
+      }
+      if (!el) return { found: false, error: 'No unambiguous preview iframe matches this runtime URL.' };
       const prevStyle = el.getAttribute('style');
-      el.style.width = ${w} + 'px';
-      el.style.height = ${h} + 'px';
-      if (el.style.maxWidth) el.style.maxWidth = 'none';
-      el.style.flex = '0 0 auto';
-      return { found: true, prevStyle: prevStyle === null ? null : prevStyle };
+      // Install the recovery snapshot BEFORE the first style write. If IPC times
+      // out after mutation, the host can still find this exact element by key.
+      el[recoveryKey] = { prevStyle: prevStyle === null ? null : prevStyle };
+      let mutated = false;
+      try {
+        mutated = true;
+        el.style.width = ${w} + 'px';
+        el.style.height = ${h} + 'px';
+        if (el.style.maxWidth) el.style.maxWidth = 'none';
+        el.style.flex = '0 0 auto';
+        return { found: true, mutated, snapshot: true };
+      } catch (error) {
+        return { found: true, mutated, snapshot: true, error: String(error && error.message || error) };
+      }
     } catch (error) {
-      return { found: false, error: String(error && error.message || error) };
+      return { found: false, mutated: false, snapshot: false, error: String(error && error.message || error) };
     }
   })()`;
 }
 
-/** Restore the iframe's original inline style after the probe. */
-function buildRestorePreviewScript(frameUrl, prevStyle) {
-  const target = JSON.stringify(String(frameUrl || ''));
-  const style = typeof prevStyle === 'string' ? JSON.stringify(prevStyle) : 'null';
+/** Restore by the unique pre-mutation snapshot, even if the SPA URL changed. */
+function buildRestorePreviewScript(recoveryKey = '__shadroxMobileRestore') {
+  const key = JSON.stringify(String(recoveryKey));
   return `/* __SHADROX_RESTORE__ */ (() => {
     try {
-      const target = ${target};
+      const recoveryKey = ${key};
       const frames = Array.prototype.slice.call(document.querySelectorAll('iframe'));
-      let el = frames.find((f) => f.getAttribute('src') === target) || frames.find((f) => f.src === target);
+      const el = frames.find((frame) => Object.prototype.hasOwnProperty.call(frame, recoveryKey));
       if (!el) return { found: false };
-      const prev = ${style};
+      const snapshot = el[recoveryKey];
+      const prev = snapshot && typeof snapshot.prevStyle === 'string' ? snapshot.prevStyle : null;
       if (prev === null) el.removeAttribute('style'); else el.setAttribute('style', prev);
-      return { found: true };
+      delete el[recoveryKey];
+      return { found: true, restored: true };
     } catch (error) {
-      return { found: false, error: String(error && error.message || error) };
+      return { found: true, restored: false, error: String(error && error.message || error) };
     }
   })()`;
 }
@@ -241,15 +285,15 @@ function buildRestorePreviewScript(frameUrl, prevStyle) {
  * in the iframe's own frame; falls back to a timer where rAF is unavailable.
  */
 function buildReflowScript() {
-  return `/* __SHADROX_REFLOW__ */ new Promise((resolve) => {
+  return `/* __SHADROX_REFLOW__ */ new Promise((resolve, reject) => {
     try {
       if (typeof requestAnimationFrame === 'function') {
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)));
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve({ ok: true })));
       } else {
-        setTimeout(() => resolve(true), 50);
+        setTimeout(() => resolve({ ok: true }), 50);
       }
     } catch (error) {
-      resolve(true);
+      reject(new Error(String(error && error.message || error)));
     }
   })`;
 }
@@ -509,6 +553,16 @@ function registerPreviewInspect({ ipcMain, app, BrowserWindow, nativeImage, getW
     return null;
   }
 
+  async function waitForPreviewFrame(win, workspaceId) {
+    const deadline = Date.now() + PREVIEW_FRAME_MOUNT_WAIT_MS;
+    while (Date.now() < deadline) {
+      const frame = findPreviewFrame(win, workspaceId);
+      if (frame) return frame;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    return findPreviewFrame(win, workspaceId);
+  }
+
   async function runFrameScript(frame, script, label) {
     return withTimeout(frame.executeJavaScript(script, true), FRAME_SCRIPT_TIMEOUT_MS, label);
   }
@@ -572,9 +626,13 @@ function registerPreviewInspect({ ipcMain, app, BrowserWindow, nativeImage, getW
         return { ok: true, errors: buffers.networkErrors(), previewRunId: buffers.previewRunId ?? 1 };
       }
 
-      const frame = findPreviewFrame(win, workspaceId);
+      const frame = action === 'mobile'
+        ? await waitForPreviewFrame(win, workspaceId)
+        : findPreviewFrame(win, workspaceId);
       if (!frame) {
-        return { ok: false, error: 'The preview pane for this workspace is not open. Start the preview first, then inspect it.' };
+        return { ok: false, error: action === 'mobile'
+          ? 'Mobile frame failed: the preview pane for this workspace is not open. Start the preview first, then inspect it.'
+          : 'The preview pane for this workspace is not open. Start the preview first, then inspect it.' };
       }
 
       if (action === 'screenshot') {
@@ -582,47 +640,92 @@ function registerPreviewInspect({ ipcMain, app, BrowserWindow, nativeImage, getW
       }
 
       if (action === 'mobile') {
-        // True 375x812 emulation: the probe reads window.innerWidth INSIDE the
-        // iframe, so we resize the iframe element in the top document (a top
-        // webContents device-emulation would not change a cross-site iframe's
-        // innerWidth), wait a paint for reflow, measure, and ALWAYS restore.
+        // True 375x812 emulation: resize the iframe element in the top document,
+        // wait two paints, measure inside it, and restore the exact pre-probe
+        // inline style. A unique recovery snapshot is installed before mutation
+        // so even a timed-out resize IPC can be restored by the host.
         const frameUrl = (() => { try { return frame.url || ''; } catch { return ''; } })();
         const top = win.webContents.mainFrame;
-        let prevStyle = null;
-        let resized = false;
+        const recoveryKey = `__shadroxMobileRestore_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
+        const stageFailure = (stage, detail) => `Mobile ${stage} failed: ${detail}`;
+        let failure = null;
+        let measured = null;
+        let resizeAttempted = false;
+        let resizeMayHaveChanged = false;
         try {
-          const resize = await withTimeout(top.executeJavaScript(buildResizePreviewScript(frameUrl, MOBILE_VIEWPORT_WIDTH, MOBILE_VIEWPORT_HEIGHT), true), FRAME_SCRIPT_TIMEOUT_MS, 'mobile resize');
-          if (!resize || resize.found !== true) {
-            return { ok: false, error: 'Could not resize the preview to a 375x812 mobile viewport (pane not mounted). Open the preview, then run the mobile check again.' };
+          resizeAttempted = true;
+          let resize;
+          try {
+            resize = await withTimeout(top.executeJavaScript(buildResizePreviewScript(frameUrl, MOBILE_VIEWPORT_WIDTH, MOBILE_VIEWPORT_HEIGHT, recoveryKey), true), FRAME_SCRIPT_TIMEOUT_MS, 'mobile resize');
+          } catch (error) {
+            resizeMayHaveChanged = true;
+            failure = stageFailure('resize', `${unwrapErrorMessage(error)} The preview may have been partially resized; restoration will be attempted.`);
           }
-          prevStyle = resize.prevStyle ?? null;
-          resized = true;
-          await runFrameScript(frame, buildReflowScript(), 'mobile reflow');
-          const result = await runFrameScript(frame, buildMobileScript(), 'mobile');
-          if (!result || typeof result !== 'object') return { ok: false, error: 'The preview did not return a mobile layout result.' };
-          if (result.error) return { ok: false, error: clipText(result.error, 500) };
-          const scrollWidth = Math.max(0, Math.round(Number(result.scrollWidth) || 0));
-          const clientWidth = Math.max(0, Math.round(Number(result.clientWidth) || 0));
-          const offendingSelectors = Array.isArray(result.offendingSelectors)
-            ? result.offendingSelectors.filter((s) => typeof s === 'string' && s.length > 0).slice(0, MAX_MOBILE_OFFENDERS)
-            : [];
-          // Mirror src/lib/agents/mobileOverflow.ts (1px sub-pixel tolerance): the
-          // probe fails explicitly on horizontal overflow instead of leaving the
-          // caller to compare raw numbers.
-          const overflow = scrollWidth > clientWidth + 1 || offendingSelectors.length > 0;
-          return {
-            ok: !overflow,
-            mobileOverflow: { scrollWidth, clientWidth, offendingSelectors }
-          };
-        } finally {
-          if (resized) {
+          if (!failure) {
+            if (!resize || typeof resize !== 'object') {
+              resizeMayHaveChanged = true;
+              failure = stageFailure('resize', 'the preview returned no resize result. Ensure the pane is mounted and try again.');
+            } else {
+              resizeMayHaveChanged = resize.snapshot === true || resize.mutated === true || resize.found === true;
+              if (resize.found !== true || resize.error) {
+                failure = stageFailure('resize', `${resize.error || 'the preview iframe was not found'} Ensure the local preview pane is mounted, then retry.`);
+              }
+            }
+          }
+          if (!failure) {
             try {
-              await withTimeout(top.executeJavaScript(buildRestorePreviewScript(frameUrl, prevStyle), true), FRAME_SCRIPT_TIMEOUT_MS, 'mobile restore');
-            } catch {
-              // Restoration is best-effort; never fail the probe on a restore error.
+              const reflow = await runFrameScript(frame, buildReflowScript(), 'mobile reflow');
+              if (!reflow || reflow.ok === false || reflow.error) {
+                failure = stageFailure('reflow', `${reflow?.error || 'the resized preview did not complete two animation frames'} Reload the preview and retry.`);
+              }
+            } catch (error) {
+              failure = stageFailure('reflow', `${unwrapErrorMessage(error)} The viewport was resized but layout paint could not be confirmed.`);
+            }
+          }
+          if (!failure) {
+            try {
+              const result = await runFrameScript(frame, buildMobileScript(), 'mobile measurement');
+              if (!result || typeof result !== 'object') {
+                failure = stageFailure('measurement', 'the preview did not return a mobile layout result. Reload the preview and retry.');
+              } else if (result.error) {
+                failure = stageFailure('measurement', clipText(result.error, 500));
+              } else {
+                const rawScrollWidth = Number(result.scrollWidth);
+                const rawClientWidth = Number(result.clientWidth);
+                if (!Number.isFinite(rawScrollWidth) || !Number.isFinite(rawClientWidth) || rawScrollWidth <= 0 || rawClientWidth <= 0) {
+                  failure = stageFailure('measurement', `invalid viewport geometry (scrollWidth=${String(result.scrollWidth)}, clientWidth=${String(result.clientWidth)}). Reload the preview and retry.`);
+                } else {
+                  const scrollWidth = Math.round(rawScrollWidth);
+                  const clientWidth = Math.round(rawClientWidth);
+                  const offendingSelectors = Array.isArray(result.offendingSelectors)
+                    ? result.offendingSelectors.filter((s) => typeof s === 'string' && s.length > 0).slice(0, MAX_MOBILE_OFFENDERS)
+                    : [];
+                  measured = { scrollWidth, clientWidth, offendingSelectors };
+                }
+              }
+            } catch (error) {
+              failure = stageFailure('measurement', `${unwrapErrorMessage(error)} The resized preview could not be measured.`);
+            }
+          }
+        } finally {
+          if (resizeAttempted) {
+            try {
+              const restore = await withTimeout(top.executeJavaScript(buildRestorePreviewScript(recoveryKey), true), FRAME_SCRIPT_TIMEOUT_MS, 'mobile restore');
+              const restoreFailed = !restore || restore.found !== true || restore.restored === false || Boolean(restore.error);
+              if (restoreFailed && resizeMayHaveChanged) {
+                const detail = restore?.error || 'the original iframe style snapshot could not be restored';
+                failure = failure ? `${failure} ${stageFailure('restore', `${detail} The pane may still be resized; reload it to recover.`)}` : stageFailure('restore', `${detail} The pane may still be resized; reload it to recover.`);
+              }
+            } catch (error) {
+              if (resizeMayHaveChanged) {
+                failure = failure ? `${failure} ${stageFailure('restore', `${unwrapErrorMessage(error)} The pane may still be resized; reload it to recover.`)}` : stageFailure('restore', `${unwrapErrorMessage(error)} The pane may still be resized; reload it to recover.`);
+              }
             }
           }
         }
+        if (failure) return { ok: false, error: clipText(failure, 900) };
+        const overflow = measured.scrollWidth > measured.clientWidth + 1 || measured.offendingSelectors.length > 0;
+        return { ok: !overflow, mobileOverflow: measured };
       }
 
       const selector = sanitizeInspectSelector(request.selector ?? 'body');
@@ -642,7 +745,18 @@ function registerPreviewInspect({ ipcMain, app, BrowserWindow, nativeImage, getW
         if (!result || typeof result !== 'object') return { ok: false, error: 'The preview did not return a click result.' };
         if (result.error) return { ok: false, error: clipText(result.error, 500) };
         if (!result.found) return { ok: false, error: `No element matches "${selector}" in the preview.` };
-        return { ok: true, clicked: true, tag: result.tag || '' };
+        if (result.dispatched !== true) return { ok: false, error: `Click dispatch on "${selector}" was not confirmed. No application-state change is claimed.` };
+        return {
+          ok: true,
+          found: true,
+          clicked: true,
+          dispatched: true,
+          defaultPrevented: result.defaultPrevented === true,
+          paintWaited: result.paintWaited === true,
+          ...(typeof result.beforeUrl === 'string' ? { beforeUrl: clipText(result.beforeUrl, MAX_URL_CHARS) } : {}),
+          ...(typeof result.afterUrl === 'string' ? { afterUrl: clipText(result.afterUrl, MAX_URL_CHARS) } : {}),
+          tag: result.tag || ''
+        };
       }
       if (action === 'type') {
         if (typeof request.text !== 'string' || request.text.length > MAX_TYPE_TEXT_LENGTH) {

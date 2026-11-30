@@ -98,7 +98,9 @@ export function renderFinishSummary(details: FinishDetails, resolution: FinishRe
   if (!resolution.verified) {
     lines.push(resolution.docsOnly
       ? 'NOT VERIFIED: documentation-only turn — no build/test verification applies.'
-      : 'NOT VERIFIED: no successful check ran after the last change. Treat the result as unconfirmed.');
+      : files.length === 0
+        ? 'No files changed; build/test verification was not applicable.'
+        : 'NOT VERIFIED: no successful check ran after the last change. Treat the result as unconfirmed.');
   }
   if (details.couldNotDo) lines.push(`Could not do: ${details.couldNotDo}`);
   if (details.howToTest) lines.push(`How to test: ${details.howToTest}`);

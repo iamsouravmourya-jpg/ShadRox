@@ -105,7 +105,8 @@ test('preview_control stop halts the preview and start reports the ready url', a
         stopped.push(id);
         return true;
       },
-      startPreview: async () => ({ status: 'ready', url: 'http://127.0.0.1:3000', script: 'dev', hmr: true })
+      getPreviewStatus: async () => ({ status: 'ready', url: 'http://127.0.0.1:3000', port: 3000, script: 'dev', hmr: true, owned: true, reused: false }),
+      startPreview: async () => ({ status: 'ready', url: 'http://127.0.0.1:3000', script: 'dev', hmr: true, owned: true, reused: false })
     },
     async () => {
       const stop = await runTool('ws', { name: 'preview_control', args: { action: 'stop' } });

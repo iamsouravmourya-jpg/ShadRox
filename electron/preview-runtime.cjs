@@ -721,6 +721,8 @@ function normalizeRuntimePlan(plan, root) {
   return { command, args: normalizedArgs, cwd, port, healthPath };
 }
 
+const PREVIEW_STOP_TIMEOUT_MS = 10_000;
+
 function createPreviewRuntime({
   spawnProcess = spawn,
   onOutput = () => {},
@@ -755,6 +757,8 @@ function createPreviewRuntime({
       port: null,
       script: null,
       hmr: false,
+      owned: true,
+      reused: false,
       lastError: null,
       recentOutput: '',
       previewRunId: currentRunId(workspaceId)
@@ -897,7 +901,7 @@ function createPreviewRuntime({
     const releaseLock = await acquireInstallLock(root);
     try {
       const child = spawnCommand(manager, installArgs ?? PACKAGE_MANAGERS[manager].installArgs, root);
-      processes.set(workspaceId, { child, url: null, rejectReady: null });
+      processes.set(workspaceId, { child, url: null, rejectReady: null, owned: true, reused: false, script: 'install' });
       try {
         await waitForExit(child, workspaceId, 'install');
       } finally {
@@ -919,6 +923,8 @@ function createPreviewRuntime({
       port: null,
       script: null,
       hmr: false,
+      owned: true,
+      reused: false,
       lastError: null,
       recentOutput: '',
       previewRunId: runId
@@ -987,67 +993,128 @@ function createPreviewRuntime({
       throw new Error('Static preview server failed to bind a local port.');
     }
     const url = `http://127.0.0.1:${address.port}/`;
-    processes.set(workspaceId, { server, url, script: 'static', hmr: false });
+    processes.set(workspaceId, { server, url, script: 'static', hmr: false, owned: true, reused: false });
     emit(workspaceId, 'ready', `Static project served at ${url}`, {
       url,
       port: address.port,
       script: 'static',
-      hmr: false
+      hmr: false,
+      owned: true,
+      reused: false
     });
-    return { status: 'ready', url, port: address.port, script: 'static', hmr: false };
+    return { status: 'ready', url, port: address.port, script: 'static', hmr: false, owned: true, reused: false };
+  }
+
+  function waitForChildClose(child, label) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        child.removeListener('close', onClose);
+        if (error) reject(error); else resolve();
+      };
+      const onClose = () => finish();
+      const timer = setTimeout(() => finish(new Error(`${label} did not close within ${PREVIEW_STOP_TIMEOUT_MS}ms.`)), PREVIEW_STOP_TIMEOUT_MS);
+      timer.unref?.();
+      child.once('close', onClose);
+      // Keep a late process error from crashing after a stop timeout.
+      child.on('error', () => {});
+    });
+  }
+
+  function waitForKillerClose(killer) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        killer.removeListener('error', onError);
+        killer.removeListener('close', onClose);
+        resolve(result);
+      };
+      const onError = (error) => finish({ error });
+      const onClose = (code) => finish({ code });
+      const timer = setTimeout(() => finish({ error: new Error('taskkill did not close within the stop deadline.') }), PREVIEW_STOP_TIMEOUT_MS);
+      timer.unref?.();
+      killer.once('error', onError);
+      killer.once('close', onClose);
+    });
+  }
+
+  async function terminateOwnedChild(record) {
+    const child = record.child;
+    // Attach before signaling: a fake or fast process may close synchronously
+    // from kill(), and that event must not be missed.
+    const closed = waitForChildClose(child, 'Owned preview process');
+    let signalError = null;
+    if (process.platform === 'win32' && Number.isInteger(child.pid)) {
+      const killer = spawnProcess('taskkill.exe', ['/pid', String(child.pid), '/t', '/f'], {
+        windowsHide: true,
+        stdio: 'ignore'
+      });
+      const result = await waitForKillerClose(killer);
+      if (result.error || result.code !== 0) {
+        signalError = result.error || new Error(`taskkill exited ${result.code ?? 'unknown'}.`);
+        try { child.kill(); } catch (error) { signalError = error; }
+      }
+    } else {
+      if (record.usesProcessGroup && Number.isInteger(child.pid)) {
+        try { process.kill(-child.pid, 'SIGKILL'); } catch (error) {
+          if (error?.code !== 'ESRCH') signalError = error;
+        }
+      }
+      try { child.kill(); } catch (error) { signalError = error; }
+    }
+    try {
+      await closed;
+    } catch (error) {
+      throw new Error(`Could not confirm owned preview shutdown: ${unwrapErrorMessage(error)}${signalError ? ` ${unwrapErrorMessage(signalError)}` : ''}`);
+    }
   }
 
   function stopFrontend(workspaceId) {
     const record = processes.get(workspaceId);
     if (!record) return Promise.resolve(false);
+    if (record.stopPromise) return record.stopPromise;
+    if (record.owned === false) {
+      // Reused/external servers are detached, never killed or reported as owned.
+      processes.delete(workspaceId);
+      emit(workspaceId, 'stopped', `Detached from the external preview server at ${record.url || 'the current URL'}; it was left running.`, {
+        url: null, port: null, hmr: false, owned: false, reused: true
+      });
+      return Promise.resolve(true);
+    }
+    record.stopping = true;
     if (record.rejectReady) {
       const rejectReady = record.rejectReady;
       record.rejectReady = null;
       rejectReady(new Error('Preview stopped before the local server became ready.'));
     }
-    processes.delete(workspaceId);
-    if (record.server) {
-      return new Promise((resolve, reject) => {
-        record.server.close((error) => {
-          if (error) reject(error);
-          else {
-            emit(workspaceId, 'stopped', 'Local preview stopped.', { url: null, port: null, hmr: false });
-            resolve(true);
-          }
-        });
-      });
-    }
-    if (process.platform === 'win32' && Number.isInteger(record.child.pid)) {
-      return new Promise((resolve) => {
-        const killer = spawnProcess('taskkill.exe', ['/pid', String(record.child.pid), '/t', '/f'], {
-          windowsHide: true,
-          stdio: 'ignore'
-        });
-        let finished = false;
-        const finish = () => {
-          if (finished) return;
-          finished = true;
-          forgetOrphanChild(orphansFile, record.child.pid);
-          emit(workspaceId, 'stopped', 'Local preview stopped.');
-          resolve(true);
-        };
-        killer.once('error', () => {
-          record.child.kill();
-          finish();
-        });
-        killer.once('close', (code) => {
-          if (code !== 0) record.child.kill();
-          finish();
-        });
-      });
-    } else {
-      if (record.usesProcessGroup && Number.isInteger(record.child.pid)) {
-        try { process.kill(-record.child.pid, 'SIGKILL'); } catch { /* already exited */ }
+    record.stopPromise = (async () => {
+      try {
+        if (record.server) {
+          await new Promise((resolve, reject) => {
+            record.server.close((error) => error ? reject(error) : resolve());
+          });
+        } else if (record.child) {
+          await terminateOwnedChild(record);
+        }
+        if (processes.get(workspaceId) === record) processes.delete(workspaceId);
+        if (record.child) forgetOrphanChild(orphansFile, record.child.pid);
+        emit(workspaceId, 'stopped', 'Local preview stopped; the owned server has closed.', { url: null, port: null, hmr: false, owned: false, reused: false });
+        return true;
+      } catch (error) {
+        record.stopping = false;
+        record.stopPromise = null;
+        const message = `Could not stop the owned local preview: ${unwrapErrorMessage(error)}`;
+        emit(workspaceId, 'error', message, { owned: true, reused: false });
+        throw new Error(message);
       }
-      record.child.kill();
-    }
-    emit(workspaceId, 'stopped', 'Local preview stopped.');
-    return Promise.resolve(true);
+    })();
+    return record.stopPromise;
   }
 
   /**
@@ -1181,11 +1248,13 @@ function createPreviewRuntime({
       rejectReady: null,
       script: script.name,
       hmr: hasHmrSupport(script.command),
+      owned: true,
+      reused: false,
       usesProcessGroup: process.platform !== 'win32' && spawnProcess === spawn
     };
     processes.set(workspaceId, record);
     recordOrphanChild(orphansFile, child.pid, root);
-    emit(workspaceId, 'status', `Running "${manager} run ${script.name}"...`, { url: null, port: null, script: script.name, hmr: record.hmr });
+    emit(workspaceId, 'status', `Running "${manager} run ${script.name}"...`, { url: null, port: null, script: script.name, hmr: record.hmr, owned: true, reused: false });
 
     return new Promise((resolve, reject) => {
       let settled = false;
@@ -1227,8 +1296,8 @@ function createPreviewRuntime({
                 record.rejectReady = null;
                 const finalPort = portOfUrl(finalUrl);
                 const hmr = hasHmrSupport(script.command);
-                emit(workspaceId, 'ready', `Local preview is responding at ${finalUrl}`, { url: finalUrl, port: finalPort, script: script.name, hmr });
-                resolve({ status: 'ready', url: finalUrl, port: finalPort, script: script.name, hmr });
+                emit(workspaceId, 'ready', `Local preview is responding at ${finalUrl}`, { url: finalUrl, port: finalPort, script: script.name, hmr, owned: true, reused: false });
+                resolve({ status: 'ready', url: finalUrl, port: finalPort, script: script.name, hmr, owned: true, reused: false });
               })();
             }, 350);
           }
@@ -1266,7 +1335,7 @@ function createPreviewRuntime({
         clearTimeout(timeout);
         clearTimeout(readinessTimer);
         clearInterval(probeTimer);
-        processes.delete(workspaceId);
+        if (!record.stopping) processes.delete(workspaceId);
         reject(error);
       };
       record.rejectReady = fail;
@@ -1293,7 +1362,7 @@ function createPreviewRuntime({
       child.stderr?.on('data', (chunk) => onData('stderr', chunk));
       child.once('error', fail);
       child.once('close', async (code) => {
-        if (processes.get(workspaceId) !== record) return;
+        if (processes.get(workspaceId) !== record || record.stopping) return;
         clearTimeout(readinessTimer);
         const existingNextUrl = await findExistingNextDevServer(buffer, root);
         if (existingNextUrl && await probeHttp(existingNextUrl)) {
@@ -1303,14 +1372,20 @@ function createPreviewRuntime({
           clearInterval(probeTimer);
           record.url = existingNextUrl;
           record.rejectReady = null;
-          processes.delete(workspaceId);
-          emit(workspaceId, 'ready', `Reusing the existing project server at ${existingNextUrl}`, {
+          record.owned = false;
+          record.reused = true;
+          record.child = null;
+          record.server = null;
+          forgetOrphanChild(orphansFile, child.pid);
+          emit(workspaceId, 'ready', `Reusing the existing external project server at ${existingNextUrl}; ShadRox does not own it and will only detach on stop.`, {
             url: existingNextUrl,
             port: portOfUrl(existingNextUrl),
             script: script.name,
-            hmr: true
+            hmr: true,
+            owned: false,
+            reused: true
           });
-          if (!wasSettled) resolve({ status: 'ready', url: existingNextUrl, port: portOfUrl(existingNextUrl), script: script.name, hmr: true });
+          if (!wasSettled) resolve({ status: 'ready', url: existingNextUrl, port: portOfUrl(existingNextUrl), script: script.name, hmr: true, owned: false, reused: true });
           return;
         }
         // The server's own lines say why it died (EADDRINUSE, a syntax error,
@@ -1390,6 +1465,8 @@ function createPreviewRuntime({
       url: null,
       rejectReady: null,
       kind: 'backend',
+      owned: true,
+      reused: false,
       usesProcessGroup: process.platform !== 'win32' && spawnProcess === spawn
     };
     backendProcesses.set(workspaceId, record);
@@ -1464,7 +1541,7 @@ function createPreviewRuntime({
         settled = true;
         clearTimeout(timeout);
         clearInterval(probeTimer);
-        backendProcesses.delete(workspaceId);
+        if (!record.stopping) backendProcesses.delete(workspaceId);
         reject(error);
       };
       record.rejectReady = fail;
@@ -1484,7 +1561,7 @@ function createPreviewRuntime({
       child.stderr?.on('data', (chunk) => onData('stderr', chunk));
       child.once('error', fail);
       child.once('close', (code) => {
-        if (backendProcesses.get(workspaceId) !== record) return;
+        if (backendProcesses.get(workspaceId) !== record || record.stopping) return;
         const message = `Backend process exited with code ${code ?? 'unknown'}.`;
         emitBackend(workspaceId, 'error', message);
         if (!settled) fail(new Error(message));
@@ -1496,48 +1573,36 @@ function createPreviewRuntime({
   function stopBackend(workspaceId) {
     const record = backendProcesses.get(workspaceId);
     if (!record) return Promise.resolve(false);
+    if (record.stopPromise) return record.stopPromise;
+    record.stopping = true;
     if (record.rejectReady) {
       const rejectReady = record.rejectReady;
       record.rejectReady = null;
       rejectReady(new Error('Backend preview stopped before the local server became ready.'));
     }
-    backendProcesses.delete(workspaceId);
-    if (process.platform === 'win32' && Number.isInteger(record.child.pid)) {
-      return new Promise((resolve) => {
-        const killer = spawnProcess('taskkill.exe', ['/pid', String(record.child.pid), '/t', '/f'], {
-          windowsHide: true,
-          stdio: 'ignore'
-        });
-        let finished = false;
-        const finish = () => {
-          if (finished) return;
-          finished = true;
-          emitBackend(workspaceId, 'stopped', 'Backend preview stopped.');
-          resolve(true);
-        };
-        killer.once('error', () => {
-          record.child.kill();
-          finish();
-        });
-        killer.once('close', (code) => {
-          if (code !== 0) record.child.kill();
-          finish();
-        });
-      });
-    }
-    if (record.usesProcessGroup && Number.isInteger(record.child.pid)) {
-      try { process.kill(-record.child.pid, 'SIGKILL'); } catch { /* already exited */ }
-    }
-    record.child.kill();
-    emitBackend(workspaceId, 'stopped', 'Backend preview stopped.');
-    return Promise.resolve(true);
+    record.stopPromise = (async () => {
+      try {
+        await terminateOwnedChild(record);
+        if (backendProcesses.get(workspaceId) === record) backendProcesses.delete(workspaceId);
+        emitBackend(workspaceId, 'stopped', 'Backend preview stopped; the owned process has closed.');
+        return true;
+      } catch (error) {
+        record.stopping = false;
+        record.stopPromise = null;
+        const message = `Could not stop the owned backend preview: ${unwrapErrorMessage(error)}`;
+        emitBackend(workspaceId, 'error', message);
+        throw new Error(message);
+      }
+    })();
+    return record.stopPromise;
   }
 
   /** Stop the whole preview for a workspace: frontend/static and backend. */
   async function stop(workspaceId) {
-    const frontendStopped = await stopFrontend(workspaceId);
-    const backendStopped = await stopBackend(workspaceId);
-    return frontendStopped || backendStopped;
+    const [frontend, backend] = await Promise.allSettled([stopFrontend(workspaceId), stopBackend(workspaceId)]);
+    const failures = [frontend, backend].filter((entry) => entry.status === 'rejected').map((entry) => entry.reason);
+    if (failures.length > 0) throw new Error(failures.map((error) => unwrapErrorMessage(error)).join(' '));
+    return frontend.value === true || backend.value === true;
   }
 
   function stopAll() {
@@ -1569,7 +1634,7 @@ function createPreviewRuntime({
   let machineSequence = 0;
   function ownedPreviews(workspaceId) {
     return [['frontend', processes.get(workspaceId)], ['backend', backendProcesses.get(workspaceId)]]
-      .filter(([, record]) => record)
+      .filter(([, record]) => record?.owned === true)
       .map(([kind, record]) => {
         if (!machineIds.has(record)) machineIds.set(record, `${kind}-${++machineSequence}`);
         return { id: machineIds.get(record), kind, port: record.url ? Number(new URL(record.url).port) : null };
@@ -1605,23 +1670,27 @@ function createPreviewRuntime({
     const frontend = processes.get(workspaceId);
     const backend = backendProcesses.get(workspaceId);
     const state = statusStates.get(workspaceId);
-    const frontendUrl = frontend?.url ?? state?.url ?? null;
+    const frontendUrl = frontend?.url ?? null;
     const backendUrl = backend?.url ?? null;
     const status = frontend
       ? (frontend.url ? 'ready' : 'starting')
-      : (state?.status ?? 'idle');
+      : backend
+        ? (backend.url ? 'ready' : 'starting')
+        : (state?.status === 'ready' || state?.status === 'starting' ? 'stopped' : (state?.status ?? 'idle'));
     let route = null;
     if (frontendUrl) {
       try { route = new URL(frontendUrl).pathname || '/'; } catch { route = null; }
     }
     return {
-      running: Boolean(frontend?.url || backend?.url || status === 'ready'),
+      running: Boolean(frontend?.url || backend?.url),
       status,
       url: frontendUrl,
       route,
-      port: frontendUrl ? portOfUrl(frontendUrl) : (state?.port ?? null),
+      port: frontendUrl ? portOfUrl(frontendUrl) : null,
       script: frontend?.script ?? state?.script ?? null,
       hmr: Boolean(frontend?.hmr ?? state?.hmr),
+      owned: frontend?.owned === true,
+      reused: frontend?.reused === true,
       backendUrl,
       backendPort: backendUrl ? portOfUrl(backendUrl) : null,
       lastError: state?.lastError ?? null,

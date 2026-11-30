@@ -23,6 +23,7 @@ import {
   X
 } from 'lucide-react';
 import type { ChatMessage, SubagentActivityRecord } from '../../lib/types';
+import { redactString } from '../../lib/betaLogger';
 import { dedupePaths } from '../../lib/paths';
 import { MAX_CONCURRENT_SUBAGENTS } from '../../lib/agent/subagent';
 import { findRecoveredToolIndices, formatToolDuration, formatTurnElapsed, summarizeToolActivity } from './chatUx';
@@ -265,36 +266,24 @@ export function OrchestrationCard({
   );
 }
 
-export function ThinkingTrace({ reasoning, streaming, durationMs }: { reasoning: string; streaming?: boolean; durationMs?: number }) {
-  const [open, setOpen] = useState(false);
+export function ThinkingStatus({ reasoning, streaming, durationMs }: { reasoning: string; streaming?: boolean; durationMs?: number }) {
   const wordCount = useMemo(() => reasoning.trim().split(/\s+/).filter(Boolean).length, [reasoning]);
   const seconds = durationMs ? (durationMs / 1000).toFixed(1) : null;
 
   return (
-    <div className="mb-3 rounded-xl border border-line bg-surface-2/80 px-3.5 py-2.5 text-[11px] shadow-xs">
-      <button
-        type="button"
-        onClick={() => setOpen((prev) => !prev)}
-        className="flex w-full cursor-pointer items-center justify-between gap-2 text-left"
-      >
-        <div className="flex min-w-0 items-center gap-2">
-          <Brain className="h-3.5 w-3.5 shrink-0 text-accent" />
-          <span className="text-[11.5px] font-semibold text-ink">
-            {streaming ? 'Thinking & Progress…' : `Thought & worked${seconds ? ` for ${seconds}s` : ''} (${wordCount} words)`}
-          </span>
-          {streaming && <Loader2 className="h-3 w-3 animate-spin text-accent" />}
-        </div>
-        <div className="flex items-center gap-1.5 font-mono text-[10px] text-ink-4">
-          <span>{open ? 'Hide' : 'Show details'}</span>
-          <ChevronRight className={`h-3.5 w-3.5 transition-transform ${open ? 'rotate-90' : ''}`} />
-        </div>
-      </button>
-
-      {open && (
-        <div className="mt-2.5 max-h-64 overflow-y-auto whitespace-pre-wrap break-words border-t border-line pt-2.5 font-mono text-[10.5px] leading-relaxed text-ink-2">
-          {reasoning}
-        </div>
-      )}
+    <div
+      className="mb-3 rounded-xl border border-line bg-surface-2/80 px-3.5 py-2.5 text-[11px] shadow-xs"
+      title="Provider reasoning is not displayed."
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        <Brain className="h-3.5 w-3.5 shrink-0 text-accent" />
+        <span className="text-[11.5px] font-semibold text-ink">
+          {streaming
+            ? 'Thinking…'
+            : `Thought${seconds ? ` for ${seconds}s` : ''} · ${wordCount} word${wordCount === 1 ? '' : 's'}`}
+        </span>
+        {streaming && <Loader2 className="h-3 w-3 animate-spin text-accent" />}
+      </div>
     </div>
   );
 }
@@ -421,6 +410,69 @@ export function CollapsiblePatchFailurePill({
   );
 }
 
+const LARGE_CONTENT_ARGUMENT_CHARS = 800;
+const MAX_ARGUMENT_JSON_CHARS = 2000;
+const MAX_TOOL_OUTPUT_CHARS = 2000;
+const CONTENT_ARGUMENT_KEYS = new Set([
+  'content', 'body', 'source', 'original', 'updated', 'replacement',
+  'old', 'new', 'old_text', 'new_text', 'old_string', 'new_string',
+  'patch', 'diff', 'expected_anchor'
+]);
+
+type ToolInput = NonNullable<ChatMessage['toolActivity']>[number]['input'];
+
+function omittedContent(value: string): string {
+  const bytes = new TextEncoder().encode(value).length;
+  const size = bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
+  return `[body omitted · ${value.length.toLocaleString('en-US')} chars · ${size}]`;
+}
+
+function summarizeArgumentValue(value: unknown, key: string | undefined, depth: number): unknown {
+  if (typeof value === 'string') {
+    return key && CONTENT_ARGUMENT_KEYS.has(key.toLowerCase()) && value.length > LARGE_CONTENT_ARGUMENT_CHARS
+      ? omittedContent(value)
+      : value;
+  }
+  if (value === null || typeof value !== 'object') return value;
+  if (depth >= 4) return '[nested arguments truncated]';
+  if (Array.isArray(value)) {
+    const items = value.slice(0, 30).map((item) => summarizeArgumentValue(item, key, depth + 1));
+    if (value.length > 30) items.push(`[${value.length - 30} more items omitted]`);
+    return items;
+  }
+  const entries = Object.entries(value).slice(0, 30);
+  const summarized: Record<string, unknown> = {};
+  for (const [entryKey, entryValue] of entries) {
+    summarized[entryKey] = summarizeArgumentValue(entryValue, entryKey, depth + 1);
+  }
+  if (Object.keys(value).length > 30) summarized.more = '[arguments omitted]';
+  return summarized;
+}
+
+/** Compact, credential-safe tool arguments; large file bodies never reach the DOM. */
+export function summarizeToolArguments(input: ToolInput | undefined): string {
+  if (input === undefined) return '';
+  if (typeof input === 'string') {
+    return input.length > LARGE_CONTENT_ARGUMENT_CHARS ? omittedContent(input) : redactString(input);
+  }
+  const serialized = JSON.stringify(summarizeArgumentValue(input, undefined, 0), null, 2);
+  if (serialized.length <= MAX_ARGUMENT_JSON_CHARS) return redactString(serialized);
+  return `${redactString(serialized.slice(0, MAX_ARGUMENT_JSON_CHARS - 100))}\n… [arguments truncated]`;
+}
+
+/** Keep command/test evidence bounded while retaining both the start and final verdict. */
+export function summarizeToolOutput(output: string): string {
+  if (output.length <= MAX_TOOL_OUTPUT_CHARS) return redactString(output);
+  const headLength = 1300;
+  const tailLength = 500;
+  const omitted = output.length - headLength - tailLength;
+  return redactString([
+    output.slice(0, headLength),
+    `… [${omitted.toLocaleString('en-US')} chars omitted] …`,
+    output.slice(-tailLength)
+  ].join('\n'));
+}
+
 function ToolStepRow({
   tool,
   isLiveActive,
@@ -452,8 +504,10 @@ function ToolStepRow({
     ? { label: 'HELD', tone: 'text-ink-3', Icon: RotateCcw }
     : stageStyles[stage] || { label: 'STEP', tone: 'text-ink-3', Icon: Terminal };
   const StageIcon = config.Icon;
+  const safeLabel = redactString(tool.label);
+  const safeError = tool.error ? redactString(tool.error) : undefined;
   const isPatchMismatchError = Boolean(
-    tool.error && /(?:not applied|closest region on disk|text not found|old text not found)/i.test(tool.error)
+    safeError && /(?:not applied|closest region on disk|text not found|old text not found)/i.test(safeError)
   );
   const durationLabel = formatToolDuration(tool.durationMs);
 
@@ -469,8 +523,8 @@ function ToolStepRow({
           <span className={`shrink-0 font-mono text-[9.5px] font-semibold uppercase tracking-wider ${config.tone}`}>
             {config.label}
           </span>
-          <span className="truncate font-mono text-[11px] text-ink-2" title={tool.label}>
-            {tool.label}
+          <span className="truncate font-mono text-[11px] text-ink-2" title={safeLabel}>
+            {safeLabel}
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1.5 font-mono text-[10px] text-ink-4">
@@ -495,17 +549,17 @@ function ToolStepRow({
 
       {open && (
         <div className="space-y-2 border-t border-line/60 bg-base px-2.5 py-2 text-[10.5px]">
-          {tool.error && (
+          {safeError && (
             isPatchMismatchError && !isCalmAdjustment ? (
               <div className="space-y-1.5">
                 <CollapsiblePatchFailurePill
-                  failure={tool.error}
+                  failure={safeError}
                   expanded={errorDetailsOpen}
                   onToggle={() => setErrorDetailsOpen((prev) => !prev)}
                 />
                 {errorDetailsOpen && (
                   <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded border border-danger/25 bg-danger/5 p-2 font-mono text-[10px] leading-relaxed text-danger">
-                    {tool.error}
+                    {safeError}
                   </pre>
                 )}
               </div>
@@ -517,7 +571,7 @@ function ToolStepRow({
                     : 'border-danger/30 bg-danger/10 text-danger'
                 }`}
               >
-                {tool.error}
+                {safeError}
               </div>
             )
           )}
@@ -525,17 +579,19 @@ function ToolStepRow({
             <div>
               <p className="mb-1 text-[9.5px] font-semibold uppercase tracking-wider text-ink-4">Arguments</p>
               <pre className="max-h-36 overflow-y-auto whitespace-pre-wrap break-all rounded border border-line bg-surface p-2 font-mono leading-relaxed text-ink-2">
-                {JSON.stringify(tool.input, null, 2)}
+                {summarizeToolArguments(tool.input)}
               </pre>
             </div>
           )}
           {tool.output && (
-            <div>
-              <p className="mb-1 text-[9.5px] font-semibold uppercase tracking-wider text-ink-4">Output</p>
-              <pre className="max-h-44 overflow-y-auto whitespace-pre-wrap break-all rounded border border-line bg-surface p-2 font-mono leading-relaxed text-ink-2">
-                {tool.output}
+            <details className="rounded border border-line bg-surface">
+              <summary className="cursor-pointer px-2 py-1.5 font-mono text-[9.5px] text-ink-4 hover:text-ink-2">
+                Output · {tool.output.length.toLocaleString('en-US')} chars
+              </summary>
+              <pre className="max-h-44 overflow-y-auto whitespace-pre-wrap break-all border-t border-line p-2 font-mono leading-relaxed text-ink-2">
+                {summarizeToolOutput(tool.output)}
               </pre>
-            </div>
+            </details>
           )}
         </div>
       )}

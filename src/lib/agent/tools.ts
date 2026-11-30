@@ -1,4 +1,4 @@
-import { getDesktopBridge, PREVIEW_AGENT_CONTROL_EVENT, type DesktopJobControlRequest, type DesktopJobSummary, type ShadRoxDesktopAPI } from '../desktop';
+import { getDesktopBridge, PREVIEW_AGENT_CONTROL_EVENT, type DesktopJobControlRequest, type DesktopJobSummary, type DesktopPreviewStatus, type ShadRoxDesktopAPI } from '../desktop';
 import { confirmAction } from '../confirm';
 import { assessRewriteRisk } from '../patchEngine';
 import { isProtectedAgentWritePath } from '../agents/applyPolicy';
@@ -74,6 +74,13 @@ function normalizeWorkspacePathArg(rawPath: string): string | null {
     return null;
   }
   return normalized;
+}
+
+/** Directory listing accepts root spellings that file paths intentionally reject. */
+function normalizeDirectoryPathArg(rawPath: string): string | null {
+  const slashed = rawPath.trim().replace(/\\/g, '/');
+  if (!slashed || slashed === '.' || /^(?:\.\/)+$/.test(slashed)) return '';
+  return normalizeWorkspacePathArg(slashed);
 }
 
 async function readEffectiveFile(
@@ -717,10 +724,10 @@ const NATIVE_TOOL_EFFECTS: Record<string, ToolEffect> = {
   finish: 'control',
   unlock_tools: 'read',
   memory_read: 'read',
-  memory_note: 'write',
+  memory_note: 'control',
   find_references: 'read',
   go_to_definition: 'read',
-  rename_symbol: 'read',
+  rename_symbol: 'write',
   get_dependents: 'read',
   semantic_search: 'read',
   web_search: 'read',
@@ -1427,16 +1434,29 @@ export async function waitForJobExit(
   jobId: string | null,
   waitMs = 6 * 60_000
 ): Promise<{ exitCode: number; timedOut: boolean; text: string } | null> {
-  if (!jobId || typeof desktop.jobControl !== 'function') return null;
+  if (!jobId) throw new Error('The command was backgrounded without a job id, so its exit cannot be awaited. Check the terminal output and re-run it.');
+  if (typeof desktop.jobControl !== 'function') throw new Error('The background-job status channel is unavailable, so the command exit cannot be verified.');
   const deadline = Date.now() + waitMs;
   // Poll first, then sleep — a job that already exited is answered by one IPC.
   // The cadence adapts so short waits (tests) do not wait 4s between polls.
   const interval = Math.min(4_000, Math.max(250, Math.floor(waitMs / 10)));
   while (Date.now() < deadline) {
-    const status = await desktop.jobControl(workspaceId, { action: 'status', jobId });
-    if (!status || status.ok !== true) return null;
+    const statusCall = await withTimeout(
+      desktop.jobControl(workspaceId, { action: 'status', jobId }),
+      Math.max(1, deadline - Date.now())
+    );
+    if (!statusCall.ok) {
+      if (Date.now() >= deadline) return null;
+      throw new Error(`Could not read background job ${jobId} status, so its exit cannot be verified.`);
+    }
+    const status = statusCall.value;
+    if (!status || status.ok !== true) {
+      throw new Error(`Background job ${jobId} status was unavailable, so its exit cannot be verified.`);
+    }
     if (status.exitCode !== null && status.exitCode !== undefined) {
-      const output = await desktop.jobControl(workspaceId, { action: 'read_output', jobId, chars: 24_000 });
+      // The real exit is already known. Output is useful evidence, but a failed
+      // output IPC must not turn that known exit into a guessed verdict.
+      const output = await desktop.jobControl(workspaceId, { action: 'read_output', jobId, chars: 24_000 }).catch(() => null);
       return {
         exitCode: status.exitCode,
         timedOut: status.timedOut ?? false,
@@ -1512,7 +1532,8 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
     switch (call.name) {
       case 'list_directory': {
         const depth = Math.min(Math.max(asNumber(call.args.depth) ?? 1, 1), 3);
-        const rootPath = asString(call.args.path) ?? '';
+        const rootPath = normalizeDirectoryPathArg(asString(call.args.path) ?? '');
+        if (rootPath === null) return refusal('list_directory needs a workspace-relative directory inside the opened folder; use ".", "./" or omit path for the root.');
         // .gitignore is read once per call and fail-open: a folder without one
         // (or a bridge that cannot read it) lists exactly what it listed before.
         let rules: GitignoreRule[] = [];
@@ -2507,10 +2528,8 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
             errors.push({ file: '(command)', line: 0, msg: `${command} not run: ${result.deniedReason}` });
             break;
           }
-          // A verify that outlived the foreground wait is NOT a failure. Wait for
-          // the job's real exit and judge that; only an unbounded still-running
-          // job stays unresolved. On Windows shell shims where exitCode can come back
-          // null without backgrounding, treat non-timed-out direct completion safely.
+          // A verify that outlived the foreground wait is not a failure. Wait for
+          // the job's real exit; a null wait result means the bounded wait expired.
           if (result.backgrounded || (result.exitCode === null && Boolean(result.jobId))) {
             const finished = await waitForJobExit(desktop, workspaceId, result.jobId ?? null);
             if (!finished) {
@@ -2524,13 +2543,19 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
               durationMs: Date.now() - started, stdout: result.stdout, stderr: ''
             });
           } else if (result.exitCode === null) {
-            result = { ...result, exitCode: result.timedOut ? 1 : 0 };
+            allOk = false;
+            errors.push({ file: '(command)', line: 0, msg: `${command} completed without a real exit code and was not backgrounded; its result cannot be verified. Re-run it or inspect job_control.` });
+            break;
           }
           commandsRun.push(command);
-          const parsed = parseVerifyOutput(
-            [result.stdout, result.stderr].filter(Boolean).join('\n'),
-            { modifiedFiles: modifiedFiles ?? undefined }
-          );
+          // A real exit code is authoritative. Successful test/build output may
+          // contain error-shaped fixture text; parse diagnostics only on failure.
+          const parsed = result.exitCode === 0
+            ? { errors: [], failedTests: [] }
+            : parseVerifyOutput(
+              [result.stdout, result.stderr].filter(Boolean).join('\n'),
+              { modifiedFiles: modifiedFiles ?? undefined }
+            );
           const errorsBefore = errors.length;
           const failedTestsBefore = failedTests.length;
           for (const err of parsed.errors) {
@@ -2678,15 +2703,17 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
         if (result.backgrounded || (result.exitCode === null && Boolean(result.jobId))) {
           const finished = await waitForJobExit(desktop, workspaceId, result.jobId ?? null);
           if (!finished) {
-            return { ok: true, content: clip(`Tests are still running in the background (job ${result.jobId ?? 'unknown'}). Read them with job_control, then re-run test_changed once they exit.`) };
+            return { ok: false, content: clip(`Tests are still running in the background (job ${result.jobId ?? 'unknown'}). Read them with job_control, then re-run test_changed once they exit.`), error: 'Tests have not exited; no test verdict is available.' };
           }
           result = { ...result, exitCode: finished.exitCode, timedOut: finished.timedOut, stdout: finished.text, stderr: '', backgrounded: false };
         } else if (result.exitCode === null) {
-          result = { ...result, exitCode: result.timedOut ? 1 : 0 };
+          return { ok: false, content: '', error: 'test_changed completed without a real exit code and was not backgrounded; no test verdict is available. Re-run it or inspect job_control.' };
         }
-        const exitCode = result.exitCode ?? 0;
+        const exitCode = result.exitCode;
         const output = [result.stdout, result.stderr].filter(Boolean).join('\n');
-        const parsed = parseVerifyOutput(output, { modifiedFiles: new Set(changed) });
+        const parsed = exitCode === 0
+          ? { errors: [], failedTests: [] }
+          : parseVerifyOutput(output, { modifiedFiles: new Set(changed) });
         const ok = exitCode === 0 && parsed.failedTests.length === 0 && parsed.errors.length === 0;
         const body = [
           `$ ${command}`,
@@ -2718,14 +2745,16 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
         if (typeof desktop.gitFileDiff !== 'function') {
           return refusal('git_diff needs the gitFileDiff channel, which this bridge does not provide. Use git_state instead.');
         }
-        const staged = asBoolean(call.args.staged);
+        const staged = asBoolean(call.args.staged) ?? false;
         const diffed = await withTimeout(desktop.gitFileDiff(workspaceId, normalized, staged), GIT_TIMEOUT_MS);
         if (!diffed.ok) {
           return { ok: false, content: '', error: `git_diff did not return within ${GIT_TIMEOUT_MS / 1000}s for ${normalized} — the repository may be very large or locked.` };
         }
         const diff = diffed.value;
         if (!diff || diff.trim() === '') {
-          return { ok: true, content: `No ${staged ? 'staged ' : ''}diff for ${normalized} (the file is unchanged, untracked, or has nothing ${staged ? 'staged' : 'modified'}).` };
+          return { ok: true, content: staged
+            ? `No staged diff for ${normalized}; there are no staged changes (the file may still be untracked or modified in the working tree).`
+            : `No working-tree diff for ${normalized}; the tracked file is unchanged.` };
         }
         return { ok: true, content: clip(`diff${staged ? ' --staged' : ''} ${normalized}:\n${diff}`) };
       }
@@ -2895,6 +2924,9 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
           }
           if (runtimeStatus) {
             lines.push(`status: ${runtimeStatus.status ?? 'unknown'}`);
+            lines.push(`ownership: ${runtimeStatus.owned === false
+              ? `external/reused server (owned:false${runtimeStatus.reused ? ', reused:true' : ''}; stop detaches and leaves it running)`
+              : runtimeStatus.owned === true ? 'owned by ShadRox (stop kills and awaits close)' : 'unknown'}`);
             if (runtimeStatus.url) lines.push(`url: ${runtimeStatus.url}`);
             if (typeof runtimeStatus.port === 'number') lines.push(`port: ${runtimeStatus.port}`);
             if (runtimeStatus.script) lines.push(`script: ${runtimeStatus.script}`);
@@ -2962,17 +2994,45 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
           }
           return { ok: true, content: 'Preview page reloaded; the dev server was left running. Use preview_inspect to confirm the change (e.g. localStorage/session persistence).' };
         }
+        let ownershipStatus: DesktopPreviewStatus | null = null;
+        if (action === 'stop' || action === 'restart') {
+          ownershipStatus = typeof desktop.getPreviewStatus === 'function'
+            ? await desktop.getPreviewStatus(workspaceId).catch(() => null)
+            : null;
+        }
         if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
           window.dispatchEvent(new CustomEvent(PREVIEW_AGENT_CONTROL_EVENT, { detail: { action } }));
         }
         if (action === 'stop' || action === 'restart') {
-          if (typeof desktop.stopPreview === 'function') {
-            await desktop.stopPreview(workspaceId);
+          if (typeof desktop.stopPreview !== 'function') {
+            return { ok: false, content: '', error: 'The preview stop channel is unavailable, so shutdown or detachment could not be confirmed.' };
+          }
+          let stopped: boolean;
+          try {
+            stopped = await desktop.stopPreview(workspaceId);
+          } catch (error) {
+            return { ok: false, content: '', error: `Preview ${action === 'restart' ? 'restart stopped before shutdown' : 'stop failed'}: ${error instanceof Error ? error.message : String(error)}` };
+          }
+          if (stopped !== true) {
+            const after = typeof desktop.getPreviewStatus === 'function'
+              ? await desktop.getPreviewStatus(workspaceId).catch(() => null)
+              : null;
+            const beforeActive = Boolean(ownershipStatus?.running || ownershipStatus?.url || ownershipStatus?.status === 'ready' || ownershipStatus?.status === 'starting');
+            const afterActive = Boolean(after?.running || after?.url || after?.status === 'ready' || after?.status === 'starting');
+            if ((beforeActive && !after) || afterActive) {
+              return { ok: false, content: '', error: `Preview ${action === 'restart' ? 'restart' : 'stop'} could not be confirmed: the runtime returned false and the preview still appears active or its status is unavailable.` };
+            }
           }
         }
         if (action === 'restart') nextPreviewRunId(workspaceId);
         if (action === 'stop') {
-          return { ok: true, content: 'Preview stopped; the pane is idle. Use preview_control start to run it again.' };
+          if (ownershipStatus?.owned === false) {
+            return { ok: true, content: 'Detached from the external/reused preview server; it was left running. The pane is idle, and ShadRox did not kill that server.' };
+          }
+          if (ownershipStatus?.owned === true) {
+            return { ok: true, content: 'Preview stopped and the owned server close was confirmed. The pane is idle.' };
+          }
+          return { ok: true, content: 'Preview stop request completed; server ownership was not reported, so no kill is claimed. The pane is idle.' };
         }
         if (action === 'start') nextPreviewRunId(workspaceId);
         if (typeof desktop.startPreview !== 'function') {
@@ -2987,9 +3047,12 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
           const url = typeof result.url === 'string' ? result.url : '';
           const scriptLabel = typeof result.script === 'string' && result.script ? result.script : 'unknown';
           const portNote = typeof result.port === 'number' ? `, port ${result.port}` : '';
+          const ownershipNote = result.owned === false
+            ? ' This is a reused external server (owned:false); ShadRox will detach on stop and leave it running.'
+            : result.owned === true ? ' ShadRox owns this server and will await its close on stop.' : '';
           return {
             ok: true,
-            content: `Preview ready at ${url} (script: ${scriptLabel}${portNote}${result.hmr ? ', HMR on' : ''}). The preview pane now points at this URL.`
+            content: `Preview ready at ${url} (script: ${scriptLabel}${portNote}${result.hmr ? ', HMR on' : ''}).${ownershipNote} The preview pane now points at this URL.`
           };
         }
         if (result.status === 'approval-required') {

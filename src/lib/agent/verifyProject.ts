@@ -40,8 +40,9 @@ const LOCKFILE_MANAGERS: Array<[string, string]> = [
   ['yarn.lock', 'yarn']
 ];
 
-/** Scripts preferred in this order; only the ones the project actually defines run. */
-const SCRIPT_PREFERENCE = ['typecheck', 'type-check', 'tsc', 'build', 'test', 'lint'];
+/** Scripts preferred in this order; aliases of the same check run at most once. */
+const TYPECHECK_ALIASES = ['typecheck', 'type-check', 'tsc'];
+const OPTIONAL_SCRIPT_PREFERENCE = ['lint'];
 
 export interface ProjectManifests {
   /** Raw package.json text, or null when absent/unreadable. */
@@ -90,13 +91,13 @@ export function planVerification(
     const manager = LOCKFILE_MANAGERS.find(([lockfile]) => entries.has(lockfile))?.[1] ?? 'npm';
     const nonInteractive = options?.nonInteractive === true;
     const chosen: string[] = [];
-    for (const name of SCRIPT_PREFERENCE) {
+    // One typecheck alias is enough. Core build/test must not be crowded out by
+    // several scripts that all invoke the same compiler.
+    for (const name of [...TYPECHECK_ALIASES, 'build', 'test', ...OPTIONAL_SCRIPT_PREFERENCE]) {
+      if (chosen.length >= 3) break;
       if (typeof scripts[name] === 'string' && (scripts[name] as string).trim()) chosen.push(name);
     }
-    // typecheck and build are redundant on most projects; keep at most two
-    // commands plus test, so a verify call stays inside one tool round.
     const commands = chosen
-      .slice(0, 3)
       .map((script) => formatNodeScriptCommand(manager, script, String(scripts[script] ?? ''), nonInteractive));
     return { kind: 'node', packageManager: manager, commands };
   }
