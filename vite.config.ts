@@ -22,7 +22,16 @@ function localElectronCjsPlugin(): Plugin {
     transform(code, id) {
       const cleanId = id.split('?')[0];
       if (!cleanId.endsWith('.cjs') || !cleanId.startsWith(electronDir)) return null;
-      const loaded = nodeRequire(cleanId) as Record<string, unknown>;
+      let loaded: Record<string, unknown> = {};
+      try {
+        loaded = nodeRequire(cleanId) as Record<string, unknown>;
+      } catch {
+        // A .cjs that requires Node builtins can fail to load in the ESM
+        // transform context; fall back to an empty export set rather than
+        // letting the raw CommonJS `module.exports` reach the browser (which
+        // throws "module is not defined"). Named exports are best-effort.
+        loaded = {};
+      }
       const exportKeys = loaded && typeof loaded === 'object'
         ? Object.keys(loaded).filter((k) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(k) && k !== 'default')
         : [];

@@ -33,7 +33,7 @@ Legend:
                                  |  (same machine: Express in Electron main)
                                  v
 ┌──────────────────────────── MAIN PROCESS (Node/Express) ─────────────────┐
-│ server.ts  -->  api/ai/chat.ts                                           │
+│ server.ts  -->  api/ai/_chat.ts                                           │
 │     |  parseProviderId()  resolveKeyAccess() (BYOK)  budget check        │
 │     |  nativeToolDefinitions()                                           │
 │     v                                                                    │
@@ -136,7 +136,7 @@ Legend:
     Frontend -> Desktop : Electron IPC      (terminal/preview/git/mcp/fs)
 
 ================================================================================
- 4. PHASE 4 — SERVER CHAT ENDPOINT  (api/ai/chat.ts)
+ 4. PHASE 4 — SERVER CHAT ENDPOINT  (api/ai/_chat.ts)
 ================================================================================
 
   Express route  POST /api/ai/chat
@@ -384,7 +384,7 @@ Legend:
 10. PHASE 10 — STREAMING BACK & RENDER
 ================================================================================
 
-  api/ai/chat.ts  emit(event) --> sseSend(res,event)
+  api/ai/_chat.ts  emit(event) --> sseSend(res,event)
     |
     v  SSE:  data: {"type":"delta","text":"..."}
              data: {"type":"reasoning","text":"..."}
@@ -441,7 +441,7 @@ Legend:
 ================================================================================
 
   Frontend -> Backend   HTTP POST + SSE     src/lib/ai.ts, src/lib/sse.ts,
-                                            api/ai/chat.ts
+                                            api/ai/_chat.ts
   Backend  -> LLM       HTTP SSE            api/ai/_openai.ts, _gemini.ts,
                                             _compatible.ts
   Frontend -> Desktop   Electron IPC        electron/preload.cjs, main.cjs,

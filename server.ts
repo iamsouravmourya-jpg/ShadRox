@@ -4,15 +4,15 @@ import { fileURLToPath } from 'url';
 import path from 'path';
 import type { ViteDevServer } from 'vite';
 
-import byokValidate from './api/byok/validate';
-import aiChat from './api/ai/chat';
-import aiFim from './api/ai/fim';
-import aiCommitMessage from './api/ai/commit-message';
-import promptRefine from './api/prompt/refine';
-import githubValidate from './api/github/validate';
-import githubCreateRepo from './api/github/create-repo';
-import githubPush from './api/github/push';
-import { publicReleasesHandler, RELEASES_VERSION } from './api/releases.ts';
+import byokValidate from './api/byok/_validate';
+import aiChat from './api/ai/_chat';
+import aiFim from './api/ai/_fim';
+import aiCommitMessage from './api/ai/_commit-message';
+import promptRefine from './api/prompt/_refine';
+import githubValidate from './api/github/_validate';
+import githubCreateRepo from './api/github/_create-repo';
+import githubPush from './api/github/_push';
+import { publicReleasesHandler, RELEASES_VERSION } from './api/_releases.ts';
 import {
   createDesktopKeyHandler,
   firebaseSessionHandler,
@@ -28,15 +28,15 @@ import {
   signoutHandler,
   signupHandler,
   verifyEmailHandler
-} from './api/auth/handlers.ts';
+} from './api/auth/_handlers.ts';
 import {
   createRazorpayOrderHandler,
   entitlementHandler,
   razorpayWebhookHandler,
   stripeCheckoutHandler,
   verifyRazorpayPaymentHandler
-} from './api/billing/handlers.ts';
-import { modelRouteHandler, usageHandler } from './api/usage/handlers.ts';
+} from './api/billing/_handlers.ts';
+import { modelRouteHandler, usageHandler } from './api/usage/_handlers.ts';
 import {
   adminAuditExportCsvHandler,
   adminAuditListHandler,
@@ -66,7 +66,7 @@ import {
   adminSoftDeleteUserHandler,
   adminUserDetailHandler,
   adminUsersListHandler
-} from './api/admin/handlers.ts';
+} from './api/admin/_handlers.ts';
 import { isSqlConfigured } from './src/db/index.ts';
 import type { ApiRequest, ApiResponse } from './api/_http';
 import { sendJson } from './api/_http';
