@@ -1,4 +1,4 @@
-import { Loader2, SearchCode } from 'lucide-react';
+import { Loader2, SearchCode, X } from 'lucide-react';
 import type { ReferenceLocation } from '../lib/desktop';
 import { baseName, groupReferencesByFile, totalReferences } from '../lib/editor/references';
 
@@ -48,7 +48,7 @@ export function ReferencesPanel({
             aria-label="Close references"
             className="rounded p-0.5 text-ink-5 transition-colors hover:text-ink cursor-pointer"
           >
-            <span className="block text-[11px] leading-none">✕</span>
+            <X className="h-3.5 w-3.5" />
           </button>
         </span>
       </div>

@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronRight,
   Code2,
+  Compass,
   Copy,
   FileCode2,
   FileDiff,
@@ -16,6 +17,7 @@ import {
   KeyRound,
   Loader2,
   ListTree,
+  MessageCircleQuestion,
   MessageSquarePlus,
   Paperclip,
   Pause,
@@ -474,11 +476,14 @@ export function ChatPanel({
   const composerBoxRef = useRef<HTMLDivElement>(null);
   const modelTriggerRef = useRef<HTMLButtonElement>(null);
   const modelMenuRef = useRef<HTMLDivElement>(null);
+  const modeTriggerRef = useRef<HTMLButtonElement>(null);
+  const modeMenuRef = useRef<HTMLDivElement>(null);
   const modelSearchInputRef = useRef<HTMLInputElement>(null);
   const externalFileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const [isModelMenuOpen, setIsModelMenuOpen] = useState(false);
+  const [isModeMenuOpen, setIsModeMenuOpen] = useState(false);
   const [isUsagePanelOpen, setIsUsagePanelOpen] = useState(false);
   const [modelSearchQuery, setModelSearchQuery] = useState('');
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
@@ -547,17 +552,19 @@ export function ChatPanel({
 
   /** One dismissal path for every chat popover: outside click and Escape. */
   useEffect(() => {
-    if (!isModelMenuOpen && !isContextOpen) return;
+    if (!isModelMenuOpen && !isContextOpen && !isModeMenuOpen) return;
     const inside = (ref: { current: HTMLElement | null }, target: EventTarget | null) =>
       Boolean(ref.current && target instanceof Node && ref.current.contains(target));
     const closeOthers = (event: PointerEvent) => {
       if (!inside(modelMenuRef, event.target) && !inside(modelTriggerRef, event.target)) setIsModelMenuOpen(false);
       if (!inside(contextMenuRef, event.target)) setIsContextOpen(false);
+      if (!inside(modeMenuRef, event.target) && !inside(modeTriggerRef, event.target)) setIsModeMenuOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       setIsModelMenuOpen(false);
       setIsContextOpen(false);
+      setIsModeMenuOpen(false);
     };
     document.addEventListener('pointerdown', closeOthers);
     document.addEventListener('keydown', onKeyDown);
@@ -565,7 +572,7 @@ export function ChatPanel({
       document.removeEventListener('pointerdown', closeOthers);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [isModelMenuOpen, isContextOpen]);
+  }, [isModelMenuOpen, isContextOpen, isModeMenuOpen]);
 
   useEffect(() => {
     // Streaming rewrites `messages` on every delta; without this the pane
@@ -2048,39 +2055,77 @@ export function ChatPanel({
           <div className="flex items-center justify-between gap-2 border-t border-line/70 px-2.5 py-2">
             <div className="flex min-w-0 items-center gap-0.5 sm:gap-1">
 
-              {/* Mode toggle: Code (build, default) · Plan (architecture) · Ask (read-only) */}
-              <div
-                role="tablist"
-                aria-label="Chat mode"
-                className="mr-1 flex shrink-0 items-center gap-0.5 rounded-lg border border-line bg-surface-2/60 p-0.5"
-              >
-                {([
-                  { id: 'agent', label: 'Code' },
-                  { id: 'plan', label: 'Plan' },
-                  { id: 'ask', label: 'Ask' }
-                ] as Array<{ id: PermissionMode; label: string }>).map((mode) => (
-                  <button
-                    key={mode.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={permissionMode === mode.id}
-                    onClick={() => onPermissionModeChange(mode.id)}
-                    title={
-                      mode.id === 'agent'
-                        ? 'Code mode: build, refactor, and edit files (default)'
-                        : mode.id === 'plan'
-                          ? 'Plan mode: architecture and planning with you, no code changes'
-                          : 'Ask mode: answer questions about the code, no changes'
-                    }
-                    className={`h-6 rounded-md px-2 text-[11px] font-semibold transition-colors cursor-pointer ${
-                      permissionMode === mode.id
-                        ? 'bg-accent-soft text-accent'
-                        : 'text-ink-4 hover:bg-overlay hover:text-ink'
-                    }`}
+              {/* Unified Mode Toggle: Code / Plan / Ask */}
+              <div ref={modeMenuRef} className="relative mr-1">
+                <button
+                  type="button"
+                  ref={modeTriggerRef}
+                  onClick={() => setIsModeMenuOpen((open) => !open)}
+                  aria-haspopup="listbox"
+                  aria-expanded={isModeMenuOpen}
+                  aria-label="Chat mode"
+                  title={
+                    permissionMode === 'agent'
+                      ? 'Code mode: build, refactor, and edit files'
+                      : permissionMode === 'plan'
+                        ? 'Plan mode: architecture and planning with you, no code changes'
+                        : 'Ask mode: answer questions about the code, no changes'
+                  }
+                  className="flex h-6 shrink-0 items-center gap-1 rounded-md border border-line bg-surface-2/80 px-2 text-[11px] font-semibold text-accent transition-colors hover:border-accent-line cursor-pointer"
+                >
+                  {permissionMode === 'agent' ? (
+                    <Code2 className="h-3 w-3 shrink-0" />
+                  ) : permissionMode === 'plan' ? (
+                    <Compass className="h-3 w-3 shrink-0" />
+                  ) : (
+                    <MessageCircleQuestion className="h-3 w-3 shrink-0" />
+                  )}
+                  <span>
+                    {permissionMode === 'agent' ? 'Code' : permissionMode === 'plan' ? 'Plan' : 'Ask'}
+                  </span>
+                  <ChevronDown className={`h-3 w-3 shrink-0 text-ink-4 transition-transform ${isModeMenuOpen ? 'rotate-180' : ''}`} />
+                </button>
+
+                {isModeMenuOpen && (
+                  <div
+                    role="listbox"
+                    aria-label="Select chat mode"
+                    className="absolute bottom-full left-0 mb-1.5 z-40 w-52 overflow-hidden rounded-xl border border-line bg-surface shadow-[var(--shadow-sheet)]"
                   >
-                    {mode.label}
-                  </button>
-                ))}
+                    {[
+                      { id: 'agent', label: 'Code', icon: Code2, desc: 'Build, refactor, and edit files' },
+                      { id: 'plan', label: 'Plan', icon: Compass, desc: 'Architecture & step-by-step planning' },
+                      { id: 'ask', label: 'Ask', icon: MessageCircleQuestion, desc: 'Read-only answers & explanations' }
+                    ].map((m) => {
+                      const Icon = m.icon;
+                      const selected = permissionMode === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          role="option"
+                          aria-selected={selected}
+                          onClick={() => {
+                            onPermissionModeChange(m.id as PermissionMode);
+                            setIsModeMenuOpen(false);
+                          }}
+                          className={`flex w-full items-start gap-2.5 px-3 py-2 text-left transition-colors cursor-pointer ${
+                            selected ? 'bg-accent-soft text-ink' : 'text-ink-3 hover:bg-overlay hover:text-ink'
+                          }`}
+                        >
+                          <Icon className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${selected ? 'text-accent' : 'text-ink-4'}`} />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between text-xs font-medium">
+                              <span className={selected ? 'text-accent font-semibold' : ''}>{m.label}</span>
+                              {selected && <Check className="h-3 w-3 text-accent" />}
+                            </div>
+                            <div className="text-[10px] text-ink-4 truncate">{m.desc}</div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               {/* Token usage: Free BYOK badge or Starter remaining % */}
