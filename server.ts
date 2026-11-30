@@ -37,6 +37,36 @@ import {
   verifyRazorpayPaymentHandler
 } from './api/billing/handlers.ts';
 import { modelRouteHandler, usageHandler } from './api/usage/handlers.ts';
+import {
+  adminAuditExportCsvHandler,
+  adminAuditListHandler,
+  adminBlockUserHandler,
+  adminBootstrapStatusHandler,
+  adminChangeRoleHandler,
+  adminClaimHandler,
+  adminConfirmTotpHandler,
+  adminCreateReviewTokenHandler,
+  adminGrantTokensHandler,
+  adminImpersonateUserHandler,
+  adminLedgerExportCsvHandler,
+  adminLedgerListHandler,
+  adminModelsListHandler,
+  adminModelUpdateHandler,
+  adminOverviewHandler,
+  adminPaymentsListHandler,
+  adminPlansListHandler,
+  adminPlanUpsertHandler,
+  adminRefundPaymentHandler,
+  adminResetUsageHandler,
+  adminSendTwoFactorChallengeHandler,
+  adminSessionHandler,
+  adminSettingsGetHandler,
+  adminSettingsUpdateHandler,
+  adminSetupTotpHandler,
+  adminSoftDeleteUserHandler,
+  adminUserDetailHandler,
+  adminUsersListHandler
+} from './api/admin/handlers.ts';
 import { isSqlConfigured } from './src/db/index.ts';
 import type { ApiRequest, ApiResponse } from './api/_http';
 import { sendJson } from './api/_http';
@@ -126,8 +156,8 @@ export async function startServer(options: {
     if (allowedCorsOrigin && requestOrigin && requestOrigin === allowedCorsOrigin) {
       res.setHeader('Access-Control-Allow-Origin', allowedCorsOrigin);
       res.setHeader('Access-Control-Allow-Credentials', 'true');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Review-Token');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
       res.setHeader('Vary', 'Origin');
       if (req.method === 'OPTIONS') {
         res.status(204).end();
@@ -155,7 +185,7 @@ export async function startServer(options: {
   );
 
   const mount = (
-    method: 'post' | 'get' | 'delete',
+    method: 'post' | 'get' | 'delete' | 'patch' | 'put',
     route: string,
     handler: (req: ApiRequest, res: ApiResponse) => Promise<void>
   ) => {
@@ -225,6 +255,54 @@ export async function startServer(options: {
   mount('post', '/usage', usageHandler);
   mount('post', '/api/usage', usageHandler);
   mount('post', '/api/models/route', modelRouteHandler);
+
+  // Admin Console & Read-Only Review routes
+  mount('get', '/api/admin/bootstrap-status', adminBootstrapStatusHandler);
+  mount('post', '/api/admin/claim', adminClaimHandler);
+  mount('get', '/api/admin/session', adminSessionHandler);
+  mount('post', '/api/admin/review-token', adminCreateReviewTokenHandler);
+  mount('post', '/api/admin/2fa/totp/setup', adminSetupTotpHandler);
+  mount('post', '/api/admin/2fa/totp/confirm', adminConfirmTotpHandler);
+  mount('post', '/api/admin/2fa/challenge', adminSendTwoFactorChallengeHandler);
+  mount('get', '/api/admin/overview', adminOverviewHandler);
+  mount('get', '/api/admin/users', adminUsersListHandler);
+
+  const mountParam = (
+    method: 'get' | 'post' | 'patch' | 'delete' | 'put',
+    route: string,
+    handler: (req: ApiRequest, res: ApiResponse, param: string) => Promise<void>,
+    paramName = 'id'
+  ) => {
+    app[method](route, (req, res) => {
+      const value = (req.params as Record<string, string>)[paramName] ?? '';
+      handler(req as unknown as ApiRequest, res as unknown as ApiResponse, value).catch((error) => {
+        console.error(`[api] ${route} failed`, error);
+        if (!res.headersSent) res.status(500).json({ error: 'Internal server error' });
+      });
+    });
+  };
+
+  mountParam('get', '/api/admin/users/:id', adminUserDetailHandler);
+  mountParam('post', '/api/admin/users/:id/grant', adminGrantTokensHandler);
+  mountParam('post', '/api/admin/users/:id/reset-usage', adminResetUsageHandler);
+  mountParam('patch', '/api/admin/users/:id/block', adminBlockUserHandler);
+  mountParam('patch', '/api/admin/users/:id/role', adminChangeRoleHandler);
+  mountParam('post', '/api/admin/users/:id/impersonate', adminImpersonateUserHandler);
+  mountParam('delete', '/api/admin/users/:id', adminSoftDeleteUserHandler);
+
+  mount('get', '/api/admin/ledger', adminLedgerListHandler);
+  mount('get', '/api/admin/ledger/export.csv', adminLedgerExportCsvHandler);
+  mount('get', '/api/admin/payments', adminPaymentsListHandler);
+  mountParam('post', '/api/admin/payments/:orderId/refund', adminRefundPaymentHandler, 'orderId');
+  mount('get', '/api/admin/models', adminModelsListHandler);
+  mountParam('patch', '/api/admin/models/:id', adminModelUpdateHandler);
+  mount('get', '/api/admin/plans', adminPlansListHandler);
+  mount('post', '/api/admin/plans', async (req, res) => adminPlanUpsertHandler(req, res));
+  mountParam('patch', '/api/admin/plans/:id', adminPlanUpsertHandler);
+  mount('get', '/api/admin/audit', adminAuditListHandler);
+  mount('get', '/api/admin/audit/export.csv', adminAuditExportCsvHandler);
+  mount('get', '/api/admin/settings', adminSettingsGetHandler);
+  mount('patch', '/api/admin/settings', adminSettingsUpdateHandler);
 
   // Existing ShadRox Desktop IDE routes
   mount('post', '/api/byok/validate', byokValidate);

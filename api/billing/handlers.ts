@@ -19,6 +19,7 @@ import {
   STARTER_OUTPUT_ROUTING,
   STARTER_PLAN
 } from '../../src/lib/starterRouting.ts';
+import { getFeatureFlagsSettings } from '../../src/db/adminRepository.ts';
 import { requireAuthenticatedUser } from '../../src/middleware/auth.ts';
 
 const VerifyRazorpaySchema = z.object({
@@ -76,6 +77,12 @@ export async function createRazorpayOrderHandler(req: ApiRequest, res: ApiRespon
     const rate = checkRateLimit(`billing:${user.id}:${getClientIp(req)}`, 15, 60_000);
     if (!rate.allowed) {
       sendError(res, 429, 'Too many payment attempts. Please wait a minute.', 'RATE_LIMITED');
+      return;
+    }
+
+    const settings = await getFeatureFlagsSettings();
+    if (!settings.starterCheckoutEnabled || settings.maintenanceMode) {
+      sendError(res, 503, 'Starter checkout is temporarily paused by administrator.', 'CHECKOUT_PAUSED');
       return;
     }
 
@@ -228,7 +235,9 @@ export async function verifyRazorpayPaymentHandler(req: ApiRequest, res: ApiResp
       externalOrderId: razorpay_order_id,
       externalPaymentId: razorpay_payment_id,
       provider: 'razorpay',
-      fallbackUserId: user.id
+      fallbackUserId: user.id,
+      webhookEvent: 'checkout.verify',
+      signatureVerified: true
     });
 
     logEvent('info', 'starter_activated', {
@@ -295,7 +304,9 @@ export async function razorpayWebhookHandler(req: ApiRequest, res: ApiResponse):
           externalOrderId: entity.order_id,
           externalPaymentId: entity.id,
           provider: 'razorpay',
-          fallbackUserId: entity.notes?.userId
+          fallbackUserId: entity.notes?.userId,
+          webhookEvent: payload.event || 'razorpay.webhook',
+          signatureVerified: true
         });
         logEvent('info', 'razorpay_webhook_processed', {
           orderId: entity.order_id,

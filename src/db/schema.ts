@@ -2,6 +2,7 @@ import { relations } from 'drizzle-orm';
 import {
   bigint,
   boolean,
+  doublePrecision,
   index,
   integer,
   pgTable,
@@ -19,11 +20,21 @@ export const users = pgTable(
     name: text('name').notNull().default(''),
     avatarUrl: text('avatar_url').notNull().default(''),
     passwordHash: text('password_hash'),
+    role: text('role').notNull().default('user'), // 'user' | 'admin' | 'review'
+    status: text('status').notNull().default('active'), // 'active' | 'blocked' | 'deleted'
+    totpSecret: text('totp_secret'),
+    totpEnabled: boolean('totp_enabled').notNull().default(false),
     emailVerifiedAt: timestamp('email_verified_at', { withTimezone: true }),
+    lastActiveAt: timestamp('last_active_at', { withTimezone: true }),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull()
   },
-  (table) => [index('users_email_idx').on(table.email)]
+  (table) => [
+    index('users_email_idx').on(table.email),
+    index('users_role_idx').on(table.role),
+    index('users_status_idx').on(table.status)
+  ]
 );
 
 export const accounts = pgTable(
@@ -79,7 +90,7 @@ export const verificationTokens = pgTable(
 );
 
 export const plans = pgTable('plans', {
-  id: text('id').primaryKey(), // 'free' | 'starter'
+  id: text('id').primaryKey(), // 'free' | 'starter' | custom
   name: text('name').notNull(),
   description: text('description').notNull().default(''),
   priceInr: integer('price_inr').notNull().default(0),
@@ -93,7 +104,8 @@ export const plans = pgTable('plans', {
   agentsAllowed: boolean('agents_allowed').notNull().default(false),
   teamAllowed: boolean('team_allowed').notNull().default(false),
   active: boolean('active').notNull().default(true),
-  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull()
 });
 
 export const entitlements = pgTable(
@@ -147,7 +159,13 @@ export const paymentOrders = pgTable(
       .references(() => plans.id),
     amountInr: integer('amount_inr').notNull(),
     currency: text('currency').notNull().default('INR'),
-    status: text('status').notNull().default('created'), // 'created' | 'paid' | 'failed'
+    status: text('status').notNull().default('created'), // 'created' | 'paid' | 'failed' | 'refunded'
+    signatureVerified: boolean('signature_verified').notNull().default(false),
+    webhookLogJson: text('webhook_log_json').notNull().default('[]'),
+    replayCount: integer('replay_count').notNull().default(0),
+    lastWebhookAt: timestamp('last_webhook_at', { withTimezone: true }),
+    refundedAt: timestamp('refunded_at', { withTimezone: true }),
+    refundReason: text('refund_reason'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull()
   },
@@ -181,6 +199,81 @@ export const tokenUsages = pgTable(
   ]
 );
 
+export const tokenLedger = pgTable(
+  'token_ledger',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    entitlementId: text('entitlement_id')
+      .notNull()
+      .references(() => entitlements.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull().default('usage'), // 'usage' | 'grant' | 'reset' | 'adjustment' | 'refund'
+    modelId: text('model_id').notNull().default('admin_manual'),
+    role: text('role').notNull().default('output'), // 'input' | 'output' | 'admin'
+    inputDelta: bigint('input_delta', { mode: 'number' }).notNull().default(0),
+    outputDelta: bigint('output_delta', { mode: 'number' }).notNull().default(0),
+    cacheReadTokens: bigint('cache_read_tokens', { mode: 'number' }).notNull().default(0),
+    cacheWriteTokens: bigint('cache_write_tokens', { mode: 'number' }).notNull().default(0),
+    reasoningTokens: bigint('reasoning_tokens', { mode: 'number' }).notNull().default(0),
+    costInr: doublePrecision('cost_inr').notNull().default(0),
+    reason: text('reason').notNull().default(''),
+    actorId: text('actor_id'),
+    requestId: text('request_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
+  },
+  (table) => [
+    index('token_ledger_user_id_idx').on(table.userId),
+    index('token_ledger_created_at_idx').on(table.createdAt)
+  ]
+);
+
+export const auditLogs = pgTable(
+  'audit_logs',
+  {
+    id: text('id').primaryKey(),
+    actorId: text('actor_id').notNull(),
+    actorEmail: text('actor_email').notNull(),
+    actorRole: text('actor_role').notNull(), // 'admin' | 'review' | 'system' | 'user'
+    targetType: text('target_type').notNull(), // 'user' | 'payment' | 'model' | 'plan' | 'settings' | 'session'
+    targetId: text('target_id').notNull(),
+    targetLabel: text('target_label').notNull().default(''),
+    action: text('action').notNull(),
+    beforeJson: text('before_json'),
+    afterJson: text('after_json'),
+    ipAddress: text('ip_address').notNull().default(''),
+    userAgent: text('user_agent').notNull().default(''),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
+  },
+  (table) => [
+    index('audit_logs_actor_id_idx').on(table.actorId),
+    index('audit_logs_action_idx').on(table.action),
+    index('audit_logs_created_at_idx').on(table.createdAt)
+  ]
+);
+
+export const modelConfigs = pgTable('model_configs', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  role: text('role').notNull(), // 'input' | 'output'
+  contextWindow: integer('context_window').notNull().default(1_000_000),
+  ratePerM: doublePrecision('rate_per_m').notNull().default(0),
+  cachedRatePerM: doublePrecision('cached_rate_per_m'),
+  tag: text('tag').notNull().default(''),
+  enabled: boolean('enabled').notNull().default(true),
+  heavySharePct: integer('heavy_share_pct').notNull().default(0),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull()
+});
+
+export const featureFlags = pgTable('feature_flags', {
+  key: text('key').primaryKey(),
+  valueJson: text('value_json').notNull(),
+  description: text('description').notNull().default(''),
+  updatedBy: text('updated_by').notNull().default('system'),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull()
+});
+
 export const apiKeys = pgTable(
   'api_keys',
   {
@@ -204,6 +297,7 @@ export const usersRelations = relations(users, ({ many }) => ({
   sessions: many(sessions),
   entitlements: many(entitlements),
   tokenUsages: many(tokenUsages),
+  tokenLedger: many(tokenLedger),
   apiKeys: many(apiKeys)
 }));
 
@@ -218,12 +312,18 @@ export const sessionsRelations = relations(sessions, ({ one }) => ({
 export const entitlementsRelations = relations(entitlements, ({ one, many }) => ({
   user: one(users, { fields: [entitlements.userId], references: [users.id] }),
   plan: one(plans, { fields: [entitlements.planId], references: [plans.id] }),
-  usages: many(tokenUsages)
+  usages: many(tokenUsages),
+  ledger: many(tokenLedger)
 }));
 
 export const tokenUsagesRelations = relations(tokenUsages, ({ one }) => ({
   user: one(users, { fields: [tokenUsages.userId], references: [users.id] }),
   entitlement: one(entitlements, { fields: [tokenUsages.entitlementId], references: [entitlements.id] })
+}));
+
+export const tokenLedgerRelations = relations(tokenLedger, ({ one }) => ({
+  user: one(users, { fields: [tokenLedger.userId], references: [users.id] }),
+  entitlement: one(entitlements, { fields: [tokenLedger.entitlementId], references: [entitlements.id] })
 }));
 
 export const apiKeysRelations = relations(apiKeys, ({ one }) => ({

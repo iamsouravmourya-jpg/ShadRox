@@ -7,6 +7,7 @@ import { AuthView } from './pages/AuthView';
 import { DashboardBillingView } from './pages/DashboardBillingView';
 import { DownloadView } from './pages/DownloadView';
 import { LandingView } from './pages/LandingView';
+import { AdminConsoleView } from './admin/AdminConsoleView';
 
 interface WebPlatformAppProps {
   onOpenWebIde: () => void;
@@ -70,6 +71,22 @@ export function WebPlatformApp({ onOpenWebIde }: WebPlatformAppProps) {
     await account.refresh();
     navigate('/');
   };
+
+  const isAdminPanel = path === '/adminpanel' || path.startsWith('/adminpanel/');
+  const isAdminReview = path === '/adminreview' || path.startsWith('/adminreview/');
+
+  if (isAdminPanel || isAdminReview) {
+    return (
+      <AdminConsoleView
+        routeReadOnly={isAdminReview}
+        currentUser={account.user}
+        onNavigate={navigate}
+        onAuthRefresh={async () => {
+          await account.refresh();
+        }}
+      />
+    );
+  }
 
   const isAuthRoute =
     path === '/auth' ||

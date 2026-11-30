@@ -4,7 +4,10 @@ import { readJsonBody, sendError, sendIfRejected, sendJson } from '../_http.js';
 import { BODY_LIMITS } from '../_validate.js';
 import { checkRateLimit, getClientIp, logEvent } from '../_security.ts';
 import { recordTokenUsageAtomic } from '../../src/db/repository.ts';
+import { getFeatureFlagsSettings, listModels } from '../../src/db/adminRepository.ts';
 import {
+  STARTER_DEFAULT_OUTPUT,
+  STARTER_HEAVY_OUTPUT,
   STARTER_MODELS,
   selectStarterModels,
   type StarterInputTask
@@ -33,7 +36,9 @@ export async function usageHandler(req: ApiRequest, res: ApiResponse): Promise<v
     const user = await requireAuthenticatedUser(req, res, { checkCsrf: true });
     if (!user) return;
 
-    const rate = checkRateLimit(`usage:${user.id}:${getClientIp(req)}`, 120, 60_000);
+    const settings = await getFeatureFlagsSettings();
+    const limitPerMin = Math.max(10, settings.globalRateLimitPerMin || 120);
+    const rate = checkRateLimit(`usage:${user.id}:${getClientIp(req)}`, limitPerMin, 60_000);
     if (!rate.allowed) {
       sendError(res, 429, 'Usage reporting rate limit exceeded. Try again shortly.', 'RATE_LIMITED');
       return;
@@ -66,7 +71,16 @@ export async function usageHandler(req: ApiRequest, res: ApiResponse): Promise<v
     });
 
     if (!result.ok && 'code' in result) {
-      const status = result.code === 'STARTER_LIMIT_REACHED' || result.code === 'FREE_BYOK_ONLY' ? 402 : 404;
+      const status =
+        result.code === 'USER_BLOCKED'
+          ? 403
+          : result.code === 'MAINTENANCE_MODE'
+            ? 503
+            : result.code === 'MODEL_DISABLED'
+              ? 400
+              : result.code === 'STARTER_LIMIT_REACHED' || result.code === 'FREE_BYOK_ONLY'
+                ? 402
+                : 404;
       sendJson(res, status, {
         ok: false,
         error: result.error,
@@ -101,12 +115,34 @@ export async function modelRouteHandler(req: ApiRequest, res: ApiResponse): Prom
     }
 
     const decision = selectStarterModels(parsed.data.prompt, parsed.data.task as StarterInputTask);
+    const liveModels = await listModels().catch(() => []);
+    const heavyCfg = liveModels.find((m) => m.id === STARTER_HEAVY_OUTPUT.id);
+    const defaultCfg = liveModels.find((m) => m.id === STARTER_DEFAULT_OUTPUT.id);
+    const heavyPct = heavyCfg ? heavyCfg.heavySharePct : 10;
+    const defaultPct = defaultCfg ? defaultCfg.heavySharePct : 100 - heavyPct;
+
+    let finalOutputModel = decision.outputModel;
+    let finalCategory = decision.category;
+    if (heavyCfg && !heavyCfg.enabled && defaultCfg?.enabled) {
+      finalOutputModel = STARTER_DEFAULT_OUTPUT;
+      finalCategory = 'default';
+    } else if (heavyPct === 100 && heavyCfg?.enabled) {
+      finalOutputModel = STARTER_HEAVY_OUTPUT;
+      finalCategory = 'heavy';
+    } else if (heavyPct === 0 && defaultCfg?.enabled) {
+      finalOutputModel = STARTER_DEFAULT_OUTPUT;
+      finalCategory = 'default';
+    }
+
     sendJson(res, 200, {
       ok: true,
       inputModel: decision.inputModel,
-      outputModel: decision.outputModel,
-      category: decision.category,
-      routingRatio: decision.routingRatio
+      outputModel: finalOutputModel,
+      category: finalCategory,
+      routingRatio: {
+        defaultPct,
+        heavyPct
+      }
     });
   } catch (error) {
     if (sendIfRejected(res, error)) return;

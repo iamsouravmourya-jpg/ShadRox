@@ -4,7 +4,11 @@ export interface WebUser {
   email: string;
   name: string;
   avatarUrl: string;
+  role?: 'user' | 'admin' | 'review';
+  status?: 'active' | 'blocked' | 'deleted';
+  totpEnabled?: boolean;
   emailVerified: boolean;
+  lastActiveAt?: string | null;
   createdAt: string;
 }
 

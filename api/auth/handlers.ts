@@ -31,6 +31,7 @@ import {
   upsertOAuthUser
 } from '../../src/db/repository.ts';
 import { adminAuth } from '../../src/lib/firebase-admin.ts';
+import { getFeatureFlagsSettings, writeAuditLog } from '../../src/db/adminRepository.ts';
 import { requireAuthenticatedUser, resolveAuthenticatedUser } from '../../src/middleware/auth.ts';
 
 const SignupSchema = z.object({
@@ -95,6 +96,12 @@ export async function signupHandler(req: ApiRequest, res: ApiResponse): Promise<
     const parsed = SignupSchema.safeParse(raw);
     if (!parsed.success) {
       sendError(res, 400, parsed.error.issues[0]?.message || 'Invalid signup input.', 'INVALID_INPUT');
+      return;
+    }
+
+    const settings = await getFeatureFlagsSettings();
+    if (!settings.signupsEnabled || settings.maintenanceMode) {
+      sendError(res, 503, 'New account signups are temporarily paused.', 'SIGNUPS_PAUSED');
       return;
     }
 
@@ -177,6 +184,10 @@ export async function signinHandler(req: ApiRequest, res: ApiResponse): Promise<
       sendError(res, 401, 'Invalid email or password.', 'INVALID_CREDENTIALS');
       return;
     }
+    if (account.status !== 'active') {
+      sendError(res, 403, 'This account has been suspended or deactivated.', 'ACCOUNT_SUSPENDED');
+      return;
+    }
 
     const session = await createSession({
       userId: account.id,
@@ -188,6 +199,24 @@ export async function signinHandler(req: ApiRequest, res: ApiResponse): Promise<
 
     const entitlement = await getUserEntitlementSummary(account.id);
     const { passwordHash: _ignored, ...publicUser } = account;
+    if (publicUser.role === 'admin' || publicUser.role === 'review') {
+      await writeAuditLog(
+        {
+          actorId: publicUser.id,
+          actorEmail: publicUser.email,
+          actorRole: publicUser.role,
+          ipAddress: ip,
+          userAgent: String(req.headers['user-agent'] ?? '')
+        },
+        {
+          targetType: 'session',
+          targetId: publicUser.id,
+          targetLabel: publicUser.email,
+          action: 'admin.login',
+          after: { kind: parsed.data.clientKind, role: publicUser.role }
+        }
+      );
+    }
     logEvent('info', 'auth_signin_success', { userId: publicUser.id, kind: parsed.data.clientKind });
 
     sendJson(res, 200, {
@@ -402,14 +431,22 @@ export async function firebaseSessionHandler(req: ApiRequest, res: ApiResponse):
       return;
     }
 
+    const claims = decoded as unknown as Record<string, unknown>;
+    const roleHint = claims.admin === true ? 'admin' : claims.review === true ? 'review' : undefined;
+
     const user = await upsertOAuthUser({
       provider: 'google',
       providerAccountId: decoded.uid,
       uid: decoded.uid,
       email: decoded.email,
       name: typeof decoded.name === 'string' ? decoded.name : undefined,
-      avatarUrl: typeof decoded.picture === 'string' ? decoded.picture : undefined
+      avatarUrl: typeof decoded.picture === 'string' ? decoded.picture : undefined,
+      roleHint
     });
+    if (user.status !== 'active') {
+      sendError(res, 403, 'This account has been suspended or deactivated.', 'ACCOUNT_SUSPENDED');
+      return;
+    }
 
     const session = await createSession({
       userId: user.id,

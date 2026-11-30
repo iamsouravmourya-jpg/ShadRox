@@ -3,18 +3,25 @@ import { db, isSqlConfigured } from './index.ts';
 import {
   accounts,
   apiKeys,
+  auditLogs,
   entitlements,
+  featureFlags,
+  modelConfigs,
   paymentOrders,
   plans,
   sessions,
+  tokenLedger,
   tokenUsages,
   users,
   verificationTokens
 } from './schema.ts';
-import { STARTER_PLAN } from '../lib/starterPlan.ts';
+import { STARTER_MODELS, STARTER_PLAN } from '../lib/starterPlan.ts';
+import { calculateUsageCostInr } from '../lib/adminMetrics.ts';
 import { generateToken, hashToken, newId, sessionExpiryDate } from '../../api/_security.ts';
 
-export type PlanId = 'free' | 'starter';
+export type PlanId = 'free' | 'starter' | (string & {});
+export type UserRole = 'user' | 'admin' | 'review';
+export type UserStatus = 'active' | 'blocked' | 'deleted';
 
 export interface PublicUser {
   id: string;
@@ -22,8 +29,20 @@ export interface PublicUser {
   email: string;
   name: string;
   avatarUrl: string;
+  role: UserRole;
+  status: UserStatus;
+  totpEnabled: boolean;
   emailVerified: boolean;
+  lastActiveAt: string | null;
   createdAt: string;
+}
+
+export function resolveDefaultRoleForEmail(email: string): UserRole {
+  const ownerEmail = (process.env.ADMIN_EMAIL?.trim() || 'iamsouravmaurya@gmail.com').toLowerCase();
+  if (email.trim().toLowerCase() === ownerEmail) {
+    return 'admin';
+  }
+  return 'user';
 }
 
 export interface EntitlementSummary {
@@ -77,7 +96,7 @@ export type UsageRecordResult =
     }
   | {
       ok: false;
-      code: 'FREE_BYOK_ONLY' | 'STARTER_LIMIT_REACHED' | 'NO_ENTITLEMENT';
+      code: 'FREE_BYOK_ONLY' | 'STARTER_LIMIT_REACHED' | 'NO_ENTITLEMENT' | 'USER_BLOCKED' | 'MAINTENANCE_MODE' | 'MODEL_DISABLED';
       error: string;
       entitlement: EntitlementSummary | null;
     };
@@ -97,14 +116,20 @@ export interface PublicApiKey {
 // When SQL_HOST is configured (Cloud SQL / Docker Postgres), Drizzle + pg.Pool
 // handles all state atomically inside PostgreSQL transactions.
 // ---------------------------------------------------------------------------
-interface MemUser {
+export interface MemUser {
   id: string;
   uid: string | null;
   email: string;
   name: string;
   avatarUrl: string;
   passwordHash: string | null;
+  role: UserRole;
+  status: UserStatus;
+  totpSecret: string | null;
+  totpEnabled: boolean;
   emailVerifiedAt: Date | null;
+  lastActiveAt: Date | null;
+  deletedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -165,7 +190,7 @@ interface MemEntitlement {
   updatedAt: Date;
 }
 
-interface MemOrder {
+export interface MemOrder {
   id: string;
   userId: string;
   provider: string;
@@ -174,12 +199,18 @@ interface MemOrder {
   planId: PlanId;
   amountInr: number;
   currency: string;
-  status: 'created' | 'paid' | 'failed';
+  status: 'created' | 'paid' | 'failed' | 'refunded';
+  signatureVerified: boolean;
+  webhookLogJson: string;
+  replayCount: number;
+  lastWebhookAt: Date | null;
+  refundedAt: Date | null;
+  refundReason: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
 
-interface MemUsage {
+export interface MemUsage {
   id: string;
   userId: string;
   entitlementId: string;
@@ -195,7 +226,7 @@ interface MemUsage {
   createdAt: Date;
 }
 
-interface MemApiKey {
+export interface MemApiKey {
   id: string;
   userId: string;
   name: string;
@@ -207,6 +238,81 @@ interface MemApiKey {
   createdAt: Date;
 }
 
+export interface MemTokenLedger {
+  id: string;
+  userId: string;
+  entitlementId: string;
+  kind: 'usage' | 'grant' | 'reset' | 'adjustment' | 'refund';
+  modelId: string;
+  role: string;
+  inputDelta: number;
+  outputDelta: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  reasoningTokens: number;
+  costInr: number;
+  reason: string;
+  actorId: string | null;
+  requestId: string | null;
+  createdAt: Date;
+}
+
+export interface MemAuditLog {
+  id: string;
+  actorId: string;
+  actorEmail: string;
+  actorRole: string;
+  targetType: string;
+  targetId: string;
+  targetLabel: string;
+  action: string;
+  beforeJson: string | null;
+  afterJson: string | null;
+  ipAddress: string;
+  userAgent: string;
+  createdAt: Date;
+}
+
+export interface MemModelConfig {
+  id: string;
+  name: string;
+  role: 'input' | 'output';
+  contextWindow: number;
+  ratePerM: number;
+  cachedRatePerM: number | null;
+  tag: string;
+  enabled: boolean;
+  heavySharePct: number;
+  updatedAt: Date;
+}
+
+export interface MemPlanConfig {
+  id: string;
+  name: string;
+  description: string;
+  priceInr: number;
+  oneTime: boolean;
+  autoRenew: boolean;
+  baseInputTokens: number;
+  giftInputTokens: number;
+  baseOutputTokens: number;
+  giftOutputTokens: number;
+  byokAllowed: boolean;
+  agentsAllowed: boolean;
+  teamAllowed: boolean;
+  active: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface MemFeatureFlag {
+  key: string;
+  valueJson: string;
+  description: string;
+  updatedBy: string;
+  updatedAt: Date;
+}
+
 const mem = {
   users: new Map<string, MemUser>(),
   accounts: new Map<string, MemAccount>(),
@@ -215,8 +321,17 @@ const mem = {
   entitlements: new Map<string, MemEntitlement>(),
   orders: new Map<string, MemOrder>(),
   usages: [] as MemUsage[],
-  apiKeys: new Map<string, MemApiKey>()
+  apiKeys: new Map<string, MemApiKey>(),
+  tokenLedger: [] as MemTokenLedger[],
+  auditLogs: [] as MemAuditLog[],
+  modelConfigs: new Map<string, MemModelConfig>(),
+  plans: new Map<string, MemPlanConfig>(),
+  featureFlags: new Map<string, MemFeatureFlag>()
 };
+
+export function getInMemoryRepositoryStore() {
+  return mem;
+}
 
 export function resetInMemoryRepositoryForTest(): void {
   mem.users.clear();
@@ -227,24 +342,41 @@ export function resetInMemoryRepositoryForTest(): void {
   mem.orders.clear();
   mem.usages.length = 0;
   mem.apiKeys.clear();
+  mem.tokenLedger.length = 0;
+  mem.auditLogs.length = 0;
+  mem.modelConfigs.clear();
+  mem.plans.clear();
+  mem.featureFlags.clear();
 }
 
-function toPublicUser(row: {
+export function toPublicUser(row: {
   id: string;
   uid: string | null;
   email: string;
   name: string;
   avatarUrl: string;
+  role?: string | null;
+  status?: string | null;
+  totpEnabled?: boolean | null;
   emailVerifiedAt: Date | null;
+  lastActiveAt?: Date | null;
   createdAt: Date;
 }): PublicUser {
+  const role: UserRole =
+    row.role === 'admin' || row.role === 'review' ? row.role : 'user';
+  const status: UserStatus =
+    row.status === 'blocked' || row.status === 'deleted' ? row.status : 'active';
   return {
     id: row.id,
     uid: row.uid ?? null,
     email: row.email,
     name: row.name,
     avatarUrl: row.avatarUrl,
+    role,
+    status,
+    totpEnabled: Boolean(row.totpEnabled),
     emailVerified: Boolean(row.emailVerifiedAt),
+    lastActiveAt: row.lastActiveAt ? row.lastActiveAt.toISOString() : null,
     createdAt: row.createdAt.toISOString()
   };
 }
@@ -392,14 +524,16 @@ export async function createEmailUser(input: {
   email: string;
   name: string;
   passwordHash: string;
+  role?: UserRole;
 }): Promise<PublicUser> {
   const normalized = input.email.trim().toLowerCase();
+  const resolvedRole = input.role ?? resolveDefaultRoleForEmail(normalized);
   const userId = newId('usr');
   const entId = newId('ent');
 
   if (!isSqlConfigured()) {
     for (const existing of mem.users.values()) {
-      if (existing.email === normalized) {
+      if (existing.email === normalized && existing.status !== 'deleted') {
         throw new Error('An account with this email already exists.');
       }
     }
@@ -411,7 +545,13 @@ export async function createEmailUser(input: {
       name: input.name.trim() || normalized.split('@')[0],
       avatarUrl: '',
       passwordHash: input.passwordHash,
+      role: resolvedRole,
+      status: 'active',
+      totpSecret: null,
+      totpEnabled: false,
       emailVerifiedAt: null,
+      lastActiveAt: now,
+      deletedAt: null,
       createdAt: now,
       updatedAt: now
     };
@@ -459,7 +599,10 @@ export async function createEmailUser(input: {
           id: userId,
           email: normalized,
           name: input.name.trim() || normalized.split('@')[0],
-          passwordHash: input.passwordHash
+          passwordHash: input.passwordHash,
+          role: resolvedRole,
+          status: 'active',
+          lastActiveAt: new Date()
         })
         .returning();
 
@@ -502,8 +645,10 @@ export async function upsertOAuthUser(input: {
   name?: string;
   avatarUrl?: string;
   uid?: string | null;
+  roleHint?: UserRole;
 }): Promise<PublicUser> {
   const normalized = input.email.trim().toLowerCase();
+  const defaultRole = input.roleHint ?? resolveDefaultRoleForEmail(normalized);
 
   if (!isSqlConfigured()) {
     const now = new Date();
@@ -531,7 +676,13 @@ export async function upsertOAuthUser(input: {
         name: input.name?.trim() || normalized.split('@')[0],
         avatarUrl: input.avatarUrl ?? '',
         passwordHash: null,
+        role: defaultRole,
+        status: 'active',
+        totpSecret: null,
+        totpEnabled: false,
         emailVerifiedAt: now,
+        lastActiveAt: now,
+        deletedAt: null,
         createdAt: now,
         updatedAt: now
       };
@@ -566,6 +717,11 @@ export async function upsertOAuthUser(input: {
       if (input.avatarUrl && !target.avatarUrl) target.avatarUrl = input.avatarUrl;
       if (input.uid && !target.uid) target.uid = input.uid;
       if (!target.emailVerifiedAt) target.emailVerifiedAt = now;
+      if (input.roleHint && target.role === 'user') target.role = input.roleHint;
+      if (resolveDefaultRoleForEmail(normalized) === 'admin' && target.role === 'user') {
+        target.role = 'admin';
+      }
+      target.lastActiveAt = now;
       target.updatedAt = now;
     }
 
@@ -609,25 +765,37 @@ export async function upsertOAuthUser(input: {
             email: normalized,
             name: input.name?.trim() || normalized.split('@')[0],
             avatarUrl: input.avatarUrl ?? '',
-            emailVerifiedAt: new Date()
+            role: defaultRole,
+            status: 'active',
+            emailVerifiedAt: new Date(),
+            lastActiveAt: new Date()
           })
           .onConflictDoUpdate({
             target: users.email,
             set: {
               updatedAt: new Date(),
+              lastActiveAt: new Date(),
               ...(input.uid ? { uid: input.uid } : {})
             }
           })
           .returning();
         user = inserted;
       } else {
+        const promotedRole =
+          input.roleHint && user.role === 'user'
+            ? input.roleHint
+            : resolveDefaultRoleForEmail(normalized) === 'admin' && user.role === 'user'
+              ? 'admin'
+              : user.role;
         const [updated] = await tx
           .update(users)
           .set({
             uid: user.uid ?? input.uid ?? null,
             name: user.name || input.name?.trim() || user.name,
             avatarUrl: user.avatarUrl || input.avatarUrl || user.avatarUrl,
+            role: promotedRole,
             emailVerifiedAt: user.emailVerifiedAt ?? new Date(),
+            lastActiveAt: new Date(),
             updatedAt: new Date()
           })
           .where(eq(users.id, user.id))
@@ -732,7 +900,9 @@ export async function getSessionUser(rawToken: string): Promise<PublicUser | nul
       if (s.tokenHash === tokenHash && s.expiresAt.getTime() > now) {
         s.lastActiveAt = new Date();
         const u = mem.users.get(s.userId);
-        return u ? toPublicUser(u) : null;
+        if (!u || u.status !== 'active') return null;
+        u.lastActiveAt = new Date();
+        return toPublicUser(u);
       }
     }
     return null;
@@ -745,7 +915,7 @@ export async function getSessionUser(rawToken: string): Promise<PublicUser | nul
       .innerJoin(users, eq(sessions.userId, users.id))
       .where(and(eq(sessions.tokenHash, tokenHash), gt(sessions.expiresAt, new Date())))
       .limit(1);
-    if (!rows[0]) return null;
+    if (!rows[0] || rows[0].user.status !== 'active') return null;
     return toPublicUser(rows[0].user);
   } catch (error) {
     console.error('Database query failed (getSessionUser):', error);
@@ -1047,9 +1217,11 @@ export async function getUserByDesktopApiKey(rawKey: string): Promise<PublicUser
   if (!isSqlConfigured()) {
     for (const k of mem.apiKeys.values()) {
       if (k.keyHash === keyHash && !k.revokedAt) {
-        k.lastUsedAt = new Date();
         const u = mem.users.get(k.userId);
-        return u ? toPublicUser(u) : null;
+        if (!u || u.status !== 'active') return null;
+        k.lastUsedAt = new Date();
+        u.lastActiveAt = new Date();
+        return toPublicUser(u);
       }
     }
     return null;
@@ -1062,7 +1234,7 @@ export async function getUserByDesktopApiKey(rawKey: string): Promise<PublicUser
       .innerJoin(users, eq(apiKeys.userId, users.id))
       .where(and(eq(apiKeys.keyHash, keyHash), isNull(apiKeys.revokedAt)))
       .limit(1);
-    if (!rows[0]) return null;
+    if (!rows[0] || rows[0].user.status !== 'active') return null;
     await db.update(apiKeys).set({ lastUsedAt: new Date() }).where(eq(apiKeys.id, rows[0].keyId));
     return toPublicUser(rows[0].user);
   } catch (error) {
@@ -1196,6 +1368,12 @@ export async function createPaymentOrder(input: {
       amountInr: input.amountInr,
       currency: input.currency ?? 'INR',
       status: 'created',
+      signatureVerified: false,
+      webhookLogJson: '[]',
+      replayCount: 0,
+      lastWebhookAt: null,
+      refundedAt: null,
+      refundReason: null,
       createdAt: now,
       updatedAt: now
     });
@@ -1212,11 +1390,25 @@ export async function createPaymentOrder(input: {
       planId: 'starter',
       amountInr: input.amountInr,
       currency: input.currency ?? 'INR',
-      status: 'created'
+      status: 'created',
+      signatureVerified: false,
+      webhookLogJson: '[]',
+      replayCount: 0
     });
   } catch (error) {
     console.error('Database write failed (createPaymentOrder):', error);
     throw new Error('Failed to record payment order.', { cause: error });
+  }
+}
+
+function appendWebhookEvent(existingJson: string, event: Record<string, unknown>): string {
+  try {
+    const parsed = JSON.parse(existingJson || '[]');
+    const list = Array.isArray(parsed) ? parsed : [];
+    list.push(event);
+    return JSON.stringify(list.slice(-25));
+  } catch {
+    return JSON.stringify([event]);
   }
 }
 
@@ -1225,7 +1417,17 @@ export async function activateStarterFromPayment(input: {
   externalPaymentId: string;
   provider: 'razorpay' | 'stripe';
   fallbackUserId?: string;
+  webhookEvent?: string;
+  signatureVerified?: boolean;
 }): Promise<{ alreadyProcessed: boolean; entitlement: EntitlementSummary }> {
+  const now = new Date();
+  const eventEntry = {
+    at: now.toISOString(),
+    event: input.webhookEvent ?? 'payment.verified',
+    paymentId: input.externalPaymentId,
+    signatureVerified: input.signatureVerified ?? true
+  };
+
   if (!isSqlConfigured()) {
     let order: MemOrder | undefined;
     for (const o of mem.orders.values()) {
@@ -1243,6 +1445,12 @@ export async function activateStarterFromPayment(input: {
         (e.razorpayPaymentId === input.externalPaymentId ||
           (order && order.status === 'paid' && e.razorpayOrderId === input.externalOrderId))
       ) {
+        if (order) {
+          order.replayCount += 1;
+          order.lastWebhookAt = now;
+          order.webhookLogJson = appendWebhookEvent(order.webhookLogJson, { ...eventEntry, replayed: true });
+          order.updatedAt = now;
+        }
         return { alreadyProcessed: true, entitlement: await getUserEntitlementSummary(userId) };
       }
     }
@@ -1250,7 +1458,10 @@ export async function activateStarterFromPayment(input: {
     if (order) {
       order.status = 'paid';
       order.externalPaymentId = input.externalPaymentId;
-      order.updatedAt = new Date();
+      order.signatureVerified = input.signatureVerified ?? true;
+      order.lastWebhookAt = now;
+      order.webhookLogJson = appendWebhookEvent(order.webhookLogJson, { ...eventEntry, replayed: false });
+      order.updatedAt = now;
     }
 
     for (const e of mem.entitlements.values()) {
@@ -1259,7 +1470,12 @@ export async function activateStarterFromPayment(input: {
       }
     }
 
-    const now = new Date();
+    const starterPlan = mem.plans.get('starter');
+    const inBase = starterPlan?.baseInputTokens ?? STARTER_PLAN.baseInputTokens;
+    const inGift = starterPlan?.giftInputTokens ?? STARTER_PLAN.giftInputTokens;
+    const outBase = starterPlan?.baseOutputTokens ?? STARTER_PLAN.baseOutputTokens;
+    const outGift = starterPlan?.giftOutputTokens ?? STARTER_PLAN.giftOutputTokens;
+
     const entId = newId('ent');
     mem.entitlements.set(entId, {
       id: entId,
@@ -1269,12 +1485,12 @@ export async function activateStarterFromPayment(input: {
       oneTime: true,
       autoRenew: false,
       byokAllowed: true,
-      inputBaseAllowance: STARTER_PLAN.baseInputTokens,
-      inputGiftAllowance: STARTER_PLAN.giftInputTokens,
-      inputRemaining: STARTER_PLAN.inputTokens,
-      outputBaseAllowance: STARTER_PLAN.baseOutputTokens,
-      outputGiftAllowance: STARTER_PLAN.giftOutputTokens,
-      outputRemaining: STARTER_PLAN.outputTokens,
+      inputBaseAllowance: inBase,
+      inputGiftAllowance: inGift,
+      inputRemaining: inBase + inGift,
+      outputBaseAllowance: outBase,
+      outputGiftAllowance: outGift,
+      outputRemaining: outBase + outGift,
       cacheReadTotal: 0,
       cacheWriteTotal: 0,
       reasoningTotal: 0,
@@ -1284,6 +1500,22 @@ export async function activateStarterFromPayment(input: {
       purchasedAt: now,
       createdAt: now,
       updatedAt: now
+    });
+
+    mem.auditLogs.push({
+      id: newId('aud'),
+      actorId: userId,
+      actorEmail: mem.users.get(userId)?.email ?? 'system',
+      actorRole: 'system',
+      targetType: 'payment',
+      targetId: input.externalOrderId,
+      targetLabel: input.externalPaymentId,
+      action: 'payment.starter_activated',
+      beforeJson: null,
+      afterJson: JSON.stringify({ planId: 'starter', orderId: input.externalOrderId, paymentId: input.externalPaymentId }),
+      ipAddress: '',
+      userAgent: input.webhookEvent ?? 'payment.verified',
+      createdAt: now
     });
 
     return { alreadyProcessed: false, entitlement: await getUserEntitlementSummary(userId) };
@@ -1303,6 +1535,15 @@ export async function activateStarterFromPayment(input: {
       if (!userId) throw new Error('Payment order could not be matched to an account.');
 
       if (order && order.status === 'paid') {
+        await tx
+          .update(paymentOrders)
+          .set({
+            replayCount: sql`${paymentOrders.replayCount} + 1`,
+            lastWebhookAt: now,
+            webhookLogJson: appendWebhookEvent(order.webhookLogJson, { ...eventEntry, replayed: true }),
+            updatedAt: now
+          })
+          .where(eq(paymentOrders.id, order.id));
         return { alreadyProcessed: true, userId };
       }
 
@@ -1323,15 +1564,24 @@ export async function activateStarterFromPayment(input: {
           .set({
             status: 'paid',
             externalPaymentId: input.externalPaymentId,
-            updatedAt: new Date()
+            signatureVerified: input.signatureVerified ?? true,
+            lastWebhookAt: now,
+            webhookLogJson: appendWebhookEvent(order.webhookLogJson, { ...eventEntry, replayed: false }),
+            updatedAt: now
           })
           .where(eq(paymentOrders.id, order.id));
       }
 
       await tx
         .update(entitlements)
-        .set({ status: 'revoked', updatedAt: new Date() })
+        .set({ status: 'revoked', updatedAt: now })
         .where(and(eq(entitlements.userId, userId), eq(entitlements.planId, 'free'), eq(entitlements.status, 'active')));
+
+      const [planRow] = await tx.select().from(plans).where(eq(plans.id, 'starter')).limit(1);
+      const inBase = planRow ? Number(planRow.baseInputTokens) : STARTER_PLAN.baseInputTokens;
+      const inGift = planRow ? Number(planRow.giftInputTokens) : STARTER_PLAN.giftInputTokens;
+      const outBase = planRow ? Number(planRow.baseOutputTokens) : STARTER_PLAN.baseOutputTokens;
+      const outGift = planRow ? Number(planRow.giftOutputTokens) : STARTER_PLAN.giftOutputTokens;
 
       await tx.insert(entitlements).values({
         id: newId('ent'),
@@ -1341,16 +1591,32 @@ export async function activateStarterFromPayment(input: {
         oneTime: true,
         autoRenew: false,
         byokAllowed: true,
-        inputBaseAllowance: STARTER_PLAN.baseInputTokens,
-        inputGiftAllowance: STARTER_PLAN.giftInputTokens,
-        inputRemaining: STARTER_PLAN.inputTokens,
-        outputBaseAllowance: STARTER_PLAN.baseOutputTokens,
-        outputGiftAllowance: STARTER_PLAN.giftOutputTokens,
-        outputRemaining: STARTER_PLAN.outputTokens,
+        inputBaseAllowance: inBase,
+        inputGiftAllowance: inGift,
+        inputRemaining: inBase + inGift,
+        outputBaseAllowance: outBase,
+        outputGiftAllowance: outGift,
+        outputRemaining: outBase + outGift,
         razorpayOrderId: input.provider === 'razorpay' ? input.externalOrderId : null,
         razorpayPaymentId: input.provider === 'razorpay' ? input.externalPaymentId : null,
         stripeSessionId: input.provider === 'stripe' ? input.externalOrderId : null,
-        purchasedAt: new Date()
+        purchasedAt: now
+      });
+
+      const [userRow] = await tx.select({ email: users.email }).from(users).where(eq(users.id, userId)).limit(1);
+      await tx.insert(auditLogs).values({
+        id: newId('aud'),
+        actorId: userId,
+        actorEmail: userRow?.email ?? 'system',
+        actorRole: 'system',
+        targetType: 'payment',
+        targetId: input.externalOrderId,
+        targetLabel: input.externalPaymentId,
+        action: 'payment.starter_activated',
+        beforeJson: null,
+        afterJson: JSON.stringify({ planId: 'starter', orderId: input.externalOrderId, paymentId: input.externalPaymentId }),
+        ipAddress: '',
+        userAgent: input.webhookEvent ?? 'payment.verified'
       });
 
       return { alreadyProcessed: false, userId };
@@ -1366,6 +1632,36 @@ export async function activateStarterFromPayment(input: {
 
 export async function recordTokenUsageAtomic(input: UsageRecordInput): Promise<UsageRecordResult> {
   if (!isSqlConfigured()) {
+    const userRow = mem.users.get(input.userId);
+    if (!userRow || userRow.status !== 'active') {
+      return {
+        ok: false,
+        code: 'USER_BLOCKED',
+        error: 'Account is suspended or inactive.',
+        entitlement: null
+      };
+    }
+
+    const maintFlag = mem.featureFlags.get('maintenanceMode');
+    if (maintFlag && maintFlag.valueJson === 'true' && userRow.role !== 'admin') {
+      return {
+        ok: false,
+        code: 'MAINTENANCE_MODE',
+        error: 'ShadRox platform metering is temporarily paused for maintenance.',
+        entitlement: null
+      };
+    }
+
+    const modelCfg = mem.modelConfigs.get(input.modelId);
+    if (modelCfg && !modelCfg.enabled) {
+      return {
+        ok: false,
+        code: 'MODEL_DISABLED',
+        error: `Model ${input.modelId} is currently disabled by administrator.`,
+        entitlement: null
+      };
+    }
+
     const summary = await getUserEntitlementSummary(input.userId);
     if (summary.planId === 'free') {
       return {
@@ -1407,10 +1703,12 @@ export async function recordTokenUsageAtomic(input: UsageRecordInput): Promise<U
     ent.cacheWriteTotal += input.cacheWrite;
     ent.reasoningTotal += input.reasoning;
     ent.updatedAt = new Date();
+    userRow.lastActiveAt = new Date();
 
     const exhausted = ent.inputRemaining <= 0 || ent.outputRemaining <= 0;
     if (exhausted) ent.status = 'exhausted';
 
+    const now = new Date();
     mem.usages.push({
       id: newId('usg'),
       userId: input.userId,
@@ -1424,7 +1722,34 @@ export async function recordTokenUsageAtomic(input: UsageRecordInput): Promise<U
       cacheWriteTokens: input.cacheWrite,
       promptCategory: input.promptCategory,
       requestId: input.requestId ?? null,
-      createdAt: new Date()
+      createdAt: now
+    });
+
+    const costInr = calculateUsageCostInr({
+      modelId: input.modelId,
+      inputTokens: input.input,
+      outputTokens: input.output,
+      cacheReadTokens: input.cacheRead,
+      models: [...mem.modelConfigs.values()]
+    });
+
+    mem.tokenLedger.push({
+      id: newId('led'),
+      userId: input.userId,
+      entitlementId: ent.id,
+      kind: 'usage',
+      modelId: input.modelId,
+      role: input.role,
+      inputDelta: -input.input,
+      outputDelta: -input.output,
+      cacheReadTokens: input.cacheRead,
+      cacheWriteTokens: input.cacheWrite,
+      reasoningTokens: input.reasoning,
+      costInr,
+      reason: `IDE ${input.promptCategory} request`,
+      actorId: input.userId,
+      requestId: input.requestId ?? null,
+      createdAt: now
     });
 
     return {
@@ -1438,11 +1763,44 @@ export async function recordTokenUsageAtomic(input: UsageRecordInput): Promise<U
   try {
     const outcome = await db.transaction(async (tx): Promise<{
       ok: boolean;
-      code?: 'FREE_BYOK_ONLY' | 'STARTER_LIMIT_REACHED' | 'NO_ENTITLEMENT';
+      code?: 'FREE_BYOK_ONLY' | 'STARTER_LIMIT_REACHED' | 'NO_ENTITLEMENT' | 'USER_BLOCKED' | 'MAINTENANCE_MODE' | 'MODEL_DISABLED';
       error?: string;
       deduplicated?: boolean;
       exhausted?: boolean;
     }> => {
+      const [userRow] = await tx
+        .select({ id: users.id, status: users.status, role: users.role })
+        .from(users)
+        .where(eq(users.id, input.userId))
+        .limit(1);
+
+      if (!userRow || userRow.status !== 'active') {
+        return { ok: false, code: 'USER_BLOCKED', error: 'Account is suspended or inactive.' };
+      }
+
+      const [maintRow] = await tx
+        .select()
+        .from(featureFlags)
+        .where(eq(featureFlags.key, 'maintenanceMode'))
+        .limit(1);
+      if (maintRow && maintRow.valueJson === 'true' && userRow.role !== 'admin') {
+        return {
+          ok: false,
+          code: 'MAINTENANCE_MODE',
+          error: 'ShadRox platform metering is temporarily paused for maintenance.'
+        };
+      }
+
+      const modelRows = await tx.select().from(modelConfigs);
+      const targetModel = modelRows.find((m) => m.id === input.modelId);
+      if (targetModel && !targetModel.enabled) {
+        return {
+          ok: false,
+          code: 'MODEL_DISABLED',
+          error: `Model ${input.modelId} is currently disabled by administrator.`
+        };
+      }
+
       if (input.requestId) {
         const dup = await tx
           .select({ id: tokenUsages.id })
@@ -1512,6 +1870,11 @@ export async function recordTokenUsageAtomic(input: UsageRecordInput): Promise<U
         })
         .where(eq(entitlements.id, starterEnt.id));
 
+      await tx
+        .update(users)
+        .set({ lastActiveAt: new Date(), updatedAt: new Date() })
+        .where(eq(users.id, input.userId));
+
       await tx.insert(tokenUsages).values({
         id: newId('usg'),
         userId: input.userId,
@@ -1524,6 +1887,42 @@ export async function recordTokenUsageAtomic(input: UsageRecordInput): Promise<U
         cacheReadTokens: input.cacheRead,
         cacheWriteTokens: input.cacheWrite,
         promptCategory: input.promptCategory,
+        requestId: input.requestId ?? null
+      });
+
+      const costInr = calculateUsageCostInr({
+        modelId: input.modelId,
+        inputTokens: input.input,
+        outputTokens: input.output,
+        cacheReadTokens: input.cacheRead,
+        models: modelRows.map((m) => ({
+          id: m.id,
+          name: m.name,
+          role: m.role === 'input' ? 'input' : 'output',
+          ratePerM: m.ratePerM,
+          cachedRatePerM: m.cachedRatePerM,
+          contextWindow: m.contextWindow,
+          tag: m.tag,
+          enabled: m.enabled,
+          heavySharePct: m.heavySharePct
+        }))
+      });
+
+      await tx.insert(tokenLedger).values({
+        id: newId('led'),
+        userId: input.userId,
+        entitlementId: starterEnt.id,
+        kind: 'usage',
+        modelId: input.modelId,
+        role: input.role,
+        inputDelta: -input.input,
+        outputDelta: -input.output,
+        cacheReadTokens: input.cacheRead,
+        cacheWriteTokens: input.cacheWrite,
+        reasoningTokens: input.reasoning,
+        costInr,
+        reason: `IDE ${input.promptCategory} request`,
+        actorId: input.userId,
         requestId: input.requestId ?? null
       });
 
