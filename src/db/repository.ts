@@ -112,8 +112,8 @@ export interface PublicApiKey {
 }
 
 // ---------------------------------------------------------------------------
-// In-memory store used strictly when SQL_HOST is unset (CI/local unit tests).
-// When SQL_HOST is configured (Cloud SQL / Docker Postgres), Drizzle + pg.Pool
+// In-memory store used strictly when PostgreSQL is not configured (CI/local unit tests).
+// When PostgreSQL is configured, Drizzle + pg.Pool
 // handles all state atomically inside PostgreSQL transactions.
 // ---------------------------------------------------------------------------
 export interface MemUser {

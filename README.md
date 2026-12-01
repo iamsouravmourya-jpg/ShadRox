@@ -343,7 +343,7 @@ The web application and backend run from `server.ts` alongside the desktop IDE:
   - Input models: `anthropic/claude-haiku-5.5`, `qwen/qwen3.7-flash`, `openai/gpt-6-luna`
   - Output models: `qwen/qwen3.8-flash` (~90% default), `deepseek/deepseek-v4.1-flash` (~10% heavy)
   - `POST /usage` atomically decrements user pools with Postgres row locks, tracks `cacheRead` separately without double-charging input remaining, and enforces `402` `"Starter limit reached"` when depleted.
-- **Cloud SQL PostgreSQL**: Configured via `SQL_HOST`, `SQL_USER`, `SQL_PASSWORD`, and `SQL_DB_NAME` with Drizzle ORM (`src/db/schema.ts`, `src/db/repository.ts`).
+- **Supabase Auth & PostgreSQL**: The web auth client needs `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`. User/session persistence is separate and needs a PostgreSQL connection via `DATABASE_URL` (or `POSTGRES_URL`), or `SQL_HOST`, `SQL_USER`, `SQL_PASSWORD`, and `SQL_DB_NAME`; without it, serverless instances fall back to non-durable in-memory storage. Drizzle ORM handles persistence (`src/db/schema.ts`, `src/db/repository.ts`).
 
 ---
 
