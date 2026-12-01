@@ -149,10 +149,10 @@ const GROUPS: Group[] = [
       },
       {
         icon: GitBranch,
-        title: 'Source control & checkpoints',
-        text: 'Stage diffs, switch branches, write AI commit messages, and rewind workspace files and local Git position to an earlier checkpoint.',
-        specs: ['stage diffs', 'branches', 'rewind checkpoints'],
-        note: 'Installed packages, running terminals and remote effects are not undone by checkpoints.'
+        title: 'Source control & Proof Ledger',
+        text: 'Stage diffs, switch branches, write AI commit messages, and audit every edit with tamper-evident Ed25519 + SHA-256 receipts under .shadrox/proof-ledgers/.',
+        specs: ['stage diffs', 'branches', 'signed proof ledger'],
+        note: 'Installed packages, running terminals, and remote effects require manual cleanup.'
       }
     ]
   },
@@ -178,15 +178,15 @@ const GROUPS: Group[] = [
       },
       {
         icon: History,
-        title: '1-click checkpoints',
-        text: 'AI Studio-style checkpoints snapshot the workspace before a risky turn. Press ↺ Restore to rewind files and your local Git position in a single click.',
-        specs: ['one-click restore', 'files + Git position']
+        title: 'Verification Gates 0–6',
+        text: 'Every code-editing turn must clear compiler, test, bundle, and preview checks before claiming completion — blocking false finished claims automatically.',
+        specs: ['Gates 0–6', 'honest finish clamp']
       },
       {
         icon: History,
-        title: 'Atomic staged edits',
-        text: 'Multi-file autonomous runs apply edits atomically with rollback support if post-edit verification or filesystem writes fail mid-turn.',
-        specs: ['atomic stage', 'rollback safety']
+        title: 'Auto-Save OFF staging & atomic edits',
+        text: 'Hold AI diffs in the Pending Changes Bar above the composer to Accept All or Reject per file, backed by NTFS-safe atomic writes.',
+        specs: ['Accept All / Reject', 'atomic writes']
       }
     ]
   }

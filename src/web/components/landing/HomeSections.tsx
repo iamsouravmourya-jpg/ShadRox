@@ -9,23 +9,27 @@ import {
   Download,
   Eye,
   FileCode2,
+  FileDiff,
   FolderTree,
   GitBranch,
   GitCompareArrows,
-  History,
   Image as ImageIcon,
   KeyRound,
   Loader2,
+  Lock,
   LogIn,
   MessagesSquare,
+  Minus,
   MousePointerClick,
+  Network,
   Play,
   Replace,
   SearchCode,
   ShieldCheck,
   Sparkles,
   Terminal,
-  TerminalSquare
+  TerminalSquare,
+  X
 } from 'lucide-react';
 import { STARTER_INPUT_MODELS, STARTER_OUTPUT_MODELS } from '../../../lib/starterPlan';
 import { webApi } from '../../apiClient';
@@ -89,66 +93,71 @@ export function Hero({
     }
   };
 
-  const trust = ['Local files on disk', 'BYOK · Gemini, Groq, Ollama', '1-click checkpoints', 'Google sign-in'];
+  const trust = [
+    'OS safeStorage BYOK',
+    '37 native agent tools',
+    'Verification Gates 0–6',
+    'Signed Proof Ledger'
+  ];
 
   return (
-    <section className="relative overflow-hidden border-b border-line bg-base pb-16 pt-16 sm:pt-20 lg:pb-24 lg:pt-24">
+    <section className="relative overflow-hidden border-b border-line bg-base pb-14 pt-10 sm:pt-14 lg:pb-20 lg:pt-16">
       <img
         src="/images/hero-atmosphere.jpg"
         alt=""
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-20 dark:opacity-30"
+        className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-15 dark:opacity-25"
       />
-      <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-gradient-to-b from-base/60 via-base/75 to-base" />
+      <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-gradient-to-b from-base/65 via-base/80 to-base" />
 
       <div className="relative mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <div className="mx-auto max-w-[860px] text-center">
+        <div className="mx-auto max-w-[880px] text-center">
           <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-accent">
-            Desktop beta <span className="text-line-2">/</span> Windows 10 &amp; 11 <span className="text-line-2">/</span> v{APP_VERSION}
+            Privacy-first Desktop IDE <span className="text-line-2">/</span> Windows 10 &amp; 11 <span className="text-line-2">/</span> v{APP_VERSION}
           </p>
 
-          <h1 className="font-display mt-5 text-[clamp(2.35rem,6vw,4.5rem)] font-bold leading-[1.04] tracking-[-0.04em] text-ink">
-            <span className="block">Your project, code, AI and preview</span>
-            <span className="text-gradient block">in one workspace.</span>
+          <h1 className="font-display mt-4 text-balance text-[clamp(2.15rem,5.1vw,4.15rem)] font-bold leading-[1.06] tracking-[-0.025em] text-ink sm:tracking-[-0.038em]">
+            <span className="block">The verifiable BYOK AI IDE</span>
+            <span className="text-gradient block">that proves every edit.</span>
           </h1>
 
-          <p className="mx-auto mt-6 max-w-[620px] text-pretty text-[16px] leading-relaxed text-ink-3 sm:text-lg">
-            Open a project folder and work with its files, code editor, a unified autonomous AI
-            agent, live preview with console error forwarding, Git source control, and a parallel
-            terminal in one desktop app. Your code stays on your computer.
+          <p className="mx-auto mt-6 max-w-[650px] text-pretty text-[16px] leading-relaxed text-ink-3 sm:text-lg">
+            Ship code with OS-encrypted BYOK keys, 37 native agent tools, OryTree dependency
+            intelligence, Verification Gates 0–6, and a tamper-evident Proof Ledger — free forever
+            with your own provider keys, with zero source files uploaded.
           </p>
 
           <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
             <a
               href="/download"
               onClick={(e) => go(e, '/download')}
-              className="inline-flex w-full shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-accent-strong px-6 py-3.5 text-sm font-semibold text-white shadow-lg transition-opacity hover:opacity-90 sm:w-auto cursor-pointer"
+              className="inline-flex w-full shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-accent-strong px-6 py-3.5 text-sm font-semibold text-white shadow-lg transition-opacity hover:opacity-90 sm:w-auto"
             >
-              <Download className="h-4 w-4" />
+              <Download className="h-4 w-4" aria-hidden="true" />
               Download for Windows
             </a>
             <a
               href="/features"
               onClick={(e) => go(e, '/features')}
-              className="inline-flex w-full shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-line-2 bg-surface px-6 py-3.5 text-sm font-semibold text-ink transition-colors hover:border-accent-line sm:w-auto cursor-pointer"
+              className="inline-flex w-full shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-line-2 bg-surface px-6 py-3.5 text-sm font-semibold text-ink transition-colors hover:border-accent-line sm:w-auto"
             >
-              Explore Features
-              <ArrowRight className="h-4 w-4 text-accent" />
+              Explore Capabilities
+              <ArrowRight className="h-4 w-4 text-accent" aria-hidden="true" />
             </a>
           </div>
 
-          <div className="mx-auto mt-10 max-w-md rounded-2xl border border-accent-line bg-surface p-6 text-left shadow-[var(--shadow-panel)]">
-            <div className="border-b border-line pb-4">
-              <h3 className="font-display text-base font-bold text-ink">Get Started Instantly</h3>
-              <p className="text-xs text-ink-3">Continue with Google to sign in or create your account.</p>
+          <div className="mx-auto mt-7 max-w-md rounded-2xl border border-accent-line bg-surface p-4 text-left shadow-[var(--shadow-panel)] sm:p-5">
+            <div className="border-b border-line pb-3">
+              <h2 className="font-display text-base font-bold text-ink">Get Started Instantly</h2>
+              <p className="text-xs text-ink-3">Continue with Google to link your desktop IDE or check Starter tokens.</p>
             </div>
             <button
               type="button"
               onClick={() => void handleGoogleSignIn()}
               disabled={inlineBusy}
-              className="mt-4 flex w-full items-center justify-center gap-3 rounded-xl bg-[var(--text)] px-4 py-3 text-sm font-semibold text-[var(--bg)] shadow-[0_1px_2px_rgba(0,0,0,0.25),inset_0_1px_0_rgba(255,255,255,0.08)] transition-[opacity,transform] duration-150 ease-out hover:opacity-90 active:scale-[0.99] disabled:opacity-50 cursor-pointer"
+              className="mt-3.5 flex w-full cursor-pointer items-center justify-center gap-3 rounded-xl bg-[var(--text)] px-4 py-2.5 text-sm font-semibold text-[var(--bg)] shadow-[0_1px_2px_rgba(0,0,0,0.25),inset_0_1px_0_rgba(255,255,255,0.08)] transition-[opacity,transform] duration-150 ease-out hover:opacity-90 active:scale-[0.99] disabled:opacity-50"
             >
-              {inlineBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <GoogleIcon />}
+              {inlineBusy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <GoogleIcon />}
               {inlineBusy ? 'Waiting for your browser…' : 'Continue with Google'}
             </button>
             {inlineError && (
@@ -158,20 +167,20 @@ export function Hero({
             )}
           </div>
 
-          <div className="mt-6 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs text-ink-3">
-            <span className="inline-flex items-center gap-1.5"><Check className="h-3.5 w-3.5 text-ok" />Zero login needed to download</span>
-            <span className="inline-flex items-center gap-1.5"><Check className="h-3.5 w-3.5 text-ok" />BYOK always allowed</span>
-            <span className="inline-flex items-center gap-1.5"><Check className="h-3.5 w-3.5 text-ok" />10M input + 3M output Starter pool</span>
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs text-ink-3">
+            <span className="inline-flex items-center gap-1.5"><Check className="h-3.5 w-3.5 text-ok" aria-hidden="true" />Free forever with BYOK (₹0 markup)</span>
+            <span className="inline-flex items-center gap-1.5"><Check className="h-3.5 w-3.5 text-ok" aria-hidden="true" />Optional ₹649 one-time Starter pool</span>
+            <span className="inline-flex items-center gap-1.5"><Check className="h-3.5 w-3.5 text-ok" aria-hidden="true" />No recurring subscription</span>
           </div>
         </div>
 
-        <div className="relative mx-auto mt-14 max-w-5xl lg:mt-20">
+        <div className="relative mx-auto mt-10 max-w-5xl lg:mt-12">
           <div
             aria-hidden="true"
             className="pointer-events-none absolute inset-x-10 top-8 -z-10 h-full rounded-[32px] blur-3xl"
             style={{ background: 'radial-gradient(ellipse at center, var(--glow), transparent 70%)' }}
           />
-          <div className="rounded-[22px] border border-line-2 bg-base-2 p-1.5 shadow-[var(--shadow-sheet)] ring-1 ring-white/5 sm:p-2">
+          <div className="rounded-[22px] border border-line-2 bg-base-2 p-1.5 shadow-[var(--shadow-sheet)] sm:p-2">
             <WorkspaceMockup />
           </div>
           <div className="mt-6 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-[12px] text-ink-3">
@@ -185,7 +194,7 @@ export function Hero({
         </div>
 
         <p className="mt-8 text-center text-[12px] text-ink-4">
-          Beta software · Review AI diffs before accepting and keep Git backups for important work.
+          Beta desktop release · Auto-Save OFF lets you Accept All or Reject staged diffs before writing to disk.
         </p>
       </div>
     </section>
@@ -195,13 +204,13 @@ export function Hero({
 /* ----------------------------------------------------------------- Stats */
 
 const STATS = [
-  { value: 0, lead: true, label: 'project files synced to cloud storage — your workspace stays on your disk' },
-  { value: 3, label: 'AI provider families: Gemini, Groq, OpenAI-compatible (Ollama & LM Studio)' },
-  { value: 3, label: 'auto-routed turn types: conversational, advisory, and execution — no mode switcher' },
-  { value: 2, label: 'parallel terminals side by side, plus live preview with console error forwarding and 1-click checkpoints' }
+  { value: 0, prefix: '', lead: true, label: 'source files synced to cloud servers — keys and code stay local on your machine' },
+  { value: 37, prefix: '', label: 'native agent tools spanning OryTree dependency reads, atomic patches, Git, and guarded shell' },
+  { value: 7, prefix: '', label: 'Verification Gates (0–6) enforced before an agent turn can report completion' },
+  { value: 0, prefix: '₹', label: 'platform markup on BYOK requests across Gemini, Groq, Anthropic, OpenAI, and Ollama' }
 ];
 
-function CountUp({ target }: { target: number }) {
+function CountUp({ target, prefix = '' }: { target: number; prefix?: string }) {
   const ref = useRef<HTMLSpanElement>(null);
   const [value, setValue] = useState(0);
 
@@ -219,13 +228,13 @@ function CountUp({ target }: { target: number }) {
         observer.disconnect();
         const t0 = performance.now();
         const step = (now: number) => {
-          const p = Math.min(1, (now - t0) / 900);
+          const p = Math.min(1, (now - t0) / 800);
           setValue(Math.round(target * (1 - Math.pow(1 - p, 3))));
           if (p < 1) raf = requestAnimationFrame(step);
         };
         raf = requestAnimationFrame(step);
       },
-      { threshold: 0.4 }
+      { threshold: 0.1, rootMargin: '0px 0px 80px 0px' }
     );
     observer.observe(node);
     return () => {
@@ -234,16 +243,16 @@ function CountUp({ target }: { target: number }) {
     };
   }, [target]);
 
-  return <span ref={ref}>{value}</span>;
+  return <span ref={ref}>{prefix}{value}</span>;
 }
 
 export function Stats() {
   return (
-    <section aria-label="ShadRox by the numbers" className="border-b border-line bg-base py-16 lg:py-20">
+    <section aria-label="ShadRox architecture by the numbers" className="border-b border-line bg-base py-16 lg:py-20">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <Reveal variant="scale">
           <div className="grid gap-px overflow-hidden rounded-2xl border border-line bg-line sm:grid-cols-2 lg:grid-cols-4">
-            {STATS.map(({ value, label, lead }) => (
+            {STATS.map(({ value, prefix, label, lead }) => (
               <div
                 key={label}
                 className={`flex flex-col gap-2 p-6 sm:p-7 ${
@@ -253,9 +262,9 @@ export function Stats() {
                 }`}
               >
                 <b className={`text-[clamp(2rem,3.4vw,2.75rem)] font-bold leading-none tracking-[-0.04em] tabular-nums ${lead ? 'text-white' : 'text-gradient'}`}>
-                  <CountUp target={value} />
+                  <CountUp target={value} prefix={prefix} />
                 </b>
-                <span className={`text-[12px] leading-5 ${lead ? 'text-white' : 'text-ink-3'}`}>{label}</span>
+                <span className={`text-[12.5px] leading-5 ${lead ? 'text-white/95' : 'text-ink-3'}`}>{label}</span>
               </div>
             ))}
           </div>
@@ -268,18 +277,19 @@ export function Stats() {
 /* --------------------------------------------------------------- Marquee */
 
 const MARQUEE = [
-  { icon: FolderTree, label: 'Local project files' },
-  { icon: FileCode2, label: 'CodeMirror 6 editor' },
-  { icon: MessagesSquare, label: 'BYOK AI chat & queue' },
-  { icon: Bot, label: 'Unified autonomous agent' },
+  { icon: KeyRound, label: 'OS safeStorage BYOK' },
+  { icon: Bot, label: '37 native agent tools' },
+  { icon: Network, label: 'OryTree Target Lock' },
+  { icon: ShieldCheck, label: 'Verification Gates 0–6' },
+  { icon: Lock, label: 'Signed Ed25519 Proof Ledger' },
+  { icon: FileDiff, label: 'Auto-Save OFF diff staging' },
+  { icon: TerminalSquare, label: '2 parallel shells' },
   { icon: Eye, label: 'Live preview + console' },
-  { icon: TerminalSquare, label: 'Parallel terminals' },
   { icon: GitBranch, label: 'Git Push · Pull · Sync' },
-  { icon: Command, label: 'Command palette' },
-  { icon: KeyRound, label: 'Gemini · Groq · Ollama' },
-  { icon: ImageIcon, label: 'Ctrl+V image paste' },
-  { icon: Replace, label: 'Workspace search & replace' },
-  { icon: History, label: '1-click checkpoints' }
+  { icon: FileCode2, label: 'CodeMirror 6 editor' },
+  { icon: Command, label: 'Ctrl+K inline edits' },
+  { icon: ImageIcon, label: 'Ctrl+V screenshot debug' },
+  { icon: Replace, label: 'Workspace search & replace' }
 ];
 
 export function Marquee() {
@@ -306,21 +316,21 @@ export function Marquee() {
 const WHATS_NEW = [
   {
     icon: Sparkles,
-    kicker: '01. Unified agent',
-    title: 'One autonomous agent, auto-routed',
-    text: 'No mode switcher to manage. ShadRox classifies every turn and routes it automatically — a greeting sends a tiny prompt with zero tools, while a build request unlocks reads, edits, preview, Git, and guarded commands. Inline <svg> generation is built in.'
+    kicker: '01. Autonomous Routing',
+    title: 'One unified agent across 37 native tools',
+    text: 'No manual mode switcher. Conversational turns skip heavy schemas (<800 tokens), while build requests unlock OryTree dependency lookups, atomic line patches, Git ops, preview inspection, and guarded shell commands.'
   },
   {
     icon: ShieldCheck,
-    kicker: '02. Security',
-    title: 'Enterprise hardening & NTFS safety',
-    text: 'Custom AI endpoints verify DNS A/AAAA records against SSRF rebinding, popup windows run strictly sandboxed, .env secrets are excluded from packaging, and Windows NTFS rewinds plus process trees clean up reliably.'
+    kicker: '02. Honest Verification',
+    title: 'Verification Gates 0–6 & signed Proof Ledger',
+    text: 'An agent turn that mutates files cannot claim completion until compiler, test, and runtime checks pass. Every command and gate emits a SHA-256 hash-chained, Ed25519-signed receipt in .shadrox/proof-ledgers/.'
   },
   {
     icon: GitCompareArrows,
-    kicker: '03. Source control',
-    title: 'Git Push / Pull / Sync + 1-click restore',
-    text: 'Review inline diffs, then Push, Pull, or Sync without leaving the app. AI Studio-style checkpoints add a one-click ↺ Restore that rewinds files and your local Git position when a turn goes sideways.'
+    kicker: '03. Staging & Git Sync',
+    title: 'Auto-Save OFF staging + Git Push / Pull / Sync',
+    text: 'Hold AI diffs in a Cursor-style Pending Changes Bar above the composer to Accept All or Reject individual files before disk write, then inspect diffs and Push, Pull, or Sync directly from Source Control.'
   }
 ];
 
@@ -333,14 +343,14 @@ export function WhatsNew({ onNavigate }: { onNavigate: LandingNavigate }) {
           <p className="mb-3 text-center font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-accent">Release v{APP_VERSION}</p>
         </Reveal>
         <Reveal delay={80}>
-          <h2 className="mx-auto mb-4 max-w-[820px] text-center font-display text-3xl font-bold leading-[1.08] tracking-[-0.03em] text-ink sm:text-4xl">
-            New in v{APP_VERSION} — <em className="font-normal italic text-accent">sharper under pressure.</em>
+          <h2 className="mx-auto mb-4 max-w-[820px] text-balance text-center font-display text-3xl font-bold leading-[1.08] tracking-[-0.03em] text-ink sm:text-4xl">
+            Built for engineers who <em className="font-normal italic text-accent">verify before shipping.</em>
           </h2>
         </Reveal>
         <Reveal delay={160}>
-          <p className="mx-auto mb-12 max-w-[640px] text-center text-[16px] leading-7 text-ink-3">
-            One auto-routed autonomous agent, ultra-lean BYOK token usage, hardened desktop
-            security, and one-click checkpoints with Git Push / Pull / Sync built in.
+          <p className="mx-auto mb-12 max-w-[660px] text-center text-[16px] leading-7 text-ink-3">
+            Lean BYOK prompts, OryTree code intelligence, tamper-evident Proof Ledgers, and
+            Cursor-grade Accept / Reject diff staging built into one native Windows IDE.
           </p>
         </Reveal>
 
@@ -363,11 +373,11 @@ export function WhatsNew({ onNavigate }: { onNavigate: LandingNavigate }) {
 
         <Reveal delay={200}>
           <div className="mx-auto mt-8 flex max-w-[780px] flex-wrap items-center justify-center gap-x-3 gap-y-2 rounded-2xl border border-line bg-surface px-5 py-4 text-center text-[13px] leading-6 text-ink-3">
-            <span>Risk-tiered shell guard with plain-language risk notices. Still free, still BYOK.</span>
+            <span>Risk-tiered shell guard parsed with shell-quote before execution. Always free with BYOK.</span>
             <a
               href="/releases"
               onClick={(e) => go(e, '/releases')}
-              className="whitespace-nowrap font-semibold text-accent underline-offset-2 hover:underline cursor-pointer"
+              className="cursor-pointer whitespace-nowrap font-semibold text-accent underline-offset-2 hover:underline"
             >
               Read full v{APP_VERSION} release notes →
             </a>
@@ -378,60 +388,55 @@ export function WhatsNew({ onNavigate }: { onNavigate: LandingNavigate }) {
   );
 }
 
-/* -------------------------------------------------------------- Features */
+/* ---------------------------------------------------- Core Engineering Bento */
 
-const FEATURES = [
+const BENTO_PILLARS = [
   {
-    icon: MessagesSquare,
-    title: 'AI chat & autonomous queue',
-    text: 'Use Gemini, Groq, or any OpenAI-compatible endpoint (including Ollama and LM Studio) with your own BYOK key. Queue follow-up messages while a turn runs, review proposed diffs before applying, and escalate multi-file goals to verified milestones.',
-    wide: true
+    index: '01',
+    icon: KeyRound,
+    title: 'OS-level BYOK encryption & zero-proxy routing',
+    text: 'API keys stay encrypted on Windows via OS safeStorage (DPAPI). Requests go directly from your machine to Gemini, Groq, Anthropic, OpenAI-compatible endpoints, or localhost Ollama / LM Studio — with ₹0 ShadRox markup and a conversational fast-path under 800 tokens.',
+    meta: 'Windows DPAPI · Gemini · Groq · Ollama · ₹0 markup',
+    span: 'md:col-span-6 lg:col-span-7'
   },
   {
-    icon: ImageIcon,
-    title: 'Paste screenshots · Ctrl+V',
-    text: 'Drop or paste an image straight into chat with Ctrl+V. ShadRox attaches the screenshot so the agent can read UI bugs and mockups visually.'
+    index: '02',
+    icon: ShieldCheck,
+    title: 'Verification Gates 0–6 (honest finish clamp)',
+    text: 'An autonomous turn that touches files is blocked from falsely claiming verified completion until real workspace hygiene, TypeScript diagnostics, bundle build, unit tests, and preview overflow checks pass.',
+    meta: 'Gates 0–6 · zero unverified finish claims',
+    span: 'md:col-span-6 lg:col-span-5'
   },
   {
-    icon: FileCode2,
-    title: 'Editor & Markdown',
-    text: 'CodeMirror 6 with split editor groups, pinned and reorderable tabs, quick open, file outline, inline AI completions, and a one-click Markdown source/preview toggle.'
+    index: '03',
+    icon: FileDiff,
+    title: 'Atomic multi-file edits & Auto-Save staging',
+    text: 'NTFS and OneDrive-safe atomic writes keep multi-file updates consistent. Toggle Auto-Save OFF to hold pending edits in a Cursor-style Accept All / Reject bar above the composer before anything hits disk.',
+    meta: 'patch_lines · apply_patch · Accept All / Reject',
+    span: 'md:col-span-6 lg:col-span-5'
   },
   {
-    icon: SearchCode,
-    title: 'Code navigation',
-    text: 'TypeScript diagnostics, go-to-definition, find references, rename symbols, quick fixes, semantic highlighting, and workspace symbol search.'
-  },
-  {
-    icon: Command,
-    title: 'Palette & Ctrl+K',
-    text: 'Fuzzy-find files, workspace symbols, and commands from one palette. Select any code and press Ctrl+K for an inline AI edit with ghost-text completions.'
-  },
-  {
-    icon: Eye,
-    title: 'Local preview + console',
-    text: 'Preview static sites, Vite, Next.js, Nuxt, Astro, Angular, SvelteKit, and Node projects with runtime error capture, console error forwarding, and click-to-source jump.'
-  },
-  {
+    index: '04',
     icon: Terminal,
-    title: 'Parallel terminals',
-    text: 'Run two terminal sessions side by side with resizable split panes rooted in your workspace. Assistant-initiated commands use a separate risk-tiered approval gate.'
+    title: 'Parallel terminals, live preview & Git SCM',
+    text: 'Run 2 interactive shells side by side, preview Vite, Next.js, or Python backends with runtime console error forwarding and 375x812 overflow probes, and Push, Pull, or Sync commits straight from Source Control.',
+    meta: '2 parallel shells · Preview Console · Git Sync',
+    span: 'md:col-span-6 lg:col-span-7'
+  }
+];
+
+const BENTO_SUPPORTING = [
+  {
+    icon: Lock,
+    title: 'Signed Proof Ledger',
+    text: 'Hash-chained SHA-256 + Ed25519 local receipts under .shadrox/proof-ledgers/ with automatic secret redaction and fail-closed verification.',
+    meta: 'Ed25519 · SHA-256'
   },
   {
-    icon: GitBranch,
-    title: 'Source control',
-    text: 'Inspect staged and unstaged changes with inline diffs, then Git Push, Pull, or Sync and commit with AI-generated messages.',
-    wide: true
-  },
-  {
-    icon: Replace,
-    title: 'Search & replace',
-    text: 'Search files on disk and in open buffers with case-sensitive, whole-word, or regex controls, and replace selected or all occurrences.'
-  },
-  {
-    icon: History,
-    title: 'Signed edit receipts',
-    text: 'Every agent mutation is recorded in a hash-chained local proof ledger with atomic rollback support if an experiment goes sideways.'
+    icon: Network,
+    title: 'OryTree Intel & Target Lock',
+    text: 'Domain-grouped codebase indexing maps downstream callers before patching any symbol, eliminating blind edits across unrelated files.',
+    meta: '37 native tools · Target Lock'
   }
 ];
 
@@ -441,47 +446,70 @@ export function Features({ onNavigate }: { onNavigate: LandingNavigate }) {
     <section id="features" className="border-b border-line bg-base py-20 lg:py-28">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <Reveal>
-          <p className="mb-3 text-center font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-accent">Everything in one place</p>
+          <p className="mb-3 text-center font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-accent">Core engineering pillars</p>
         </Reveal>
         <Reveal delay={80}>
-          <h2 className="mx-auto mb-4 max-w-[820px] text-center font-display text-3xl font-bold leading-[1.08] tracking-[-0.03em] text-ink sm:text-4xl">
-            Stop switching windows. <em className="font-normal italic text-accent">Start shipping.</em>
+          <h2 className="mx-auto mb-4 max-w-[820px] text-balance text-center font-display text-3xl font-bold leading-[1.08] tracking-[-0.03em] text-ink sm:text-4xl">
+            Stop trusting blind autocomplete. <em className="font-normal italic text-accent">Inspect every step.</em>
           </h2>
         </Reveal>
         <Reveal delay={160}>
-          <p className="mx-auto mb-14 max-w-[620px] text-center text-[16px] leading-7 text-ink-3">
-            Editor, a unified autonomous AI agent, live preview, Git tools, and parallel terminals
-            live side by side in one local-first workspace.
+          <p className="mx-auto mb-14 max-w-[650px] text-center text-[16px] leading-7 text-ink-3">
+            CodeMirror 6 editor, OryTree code intelligence, Auto-Save diff staging, Verification
+            Gates 0–6, parallel terminals, and live preview in one local workspace.
           </p>
         </Reveal>
 
-        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {FEATURES.map(({ icon: Icon, title, text, wide }, i) => (
-            <Reveal key={title} as="article" delay={(i % 3) * 80} className={`h-full ${wide ? 'md:col-span-2' : ''}`}>
-              <div className="flex h-full flex-col rounded-2xl border border-line bg-surface p-6 sm:p-7">
-                <span className="grid size-11 place-items-center rounded-xl border border-line bg-base-2">
-                  <Icon className="size-5 text-accent" strokeWidth={1.75} aria-hidden="true" />
-                </span>
-                <h3 className="mt-5 text-[16px] font-bold leading-snug tracking-[-0.02em] text-ink">{title}</h3>
-                <p className="mt-2 max-w-[56ch] text-[13.5px] leading-6 text-ink-3">{text}</p>
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-6 lg:grid-cols-12">
+          {BENTO_PILLARS.map(({ index, icon: Icon, title, text, meta, span }, i) => (
+            <Reveal key={title} as="article" delay={(i % 2) * 80} className={`h-full ${span}`}>
+              <div className="flex h-full flex-col justify-between rounded-2xl border border-line bg-surface p-6 transition-colors duration-200 hover:border-accent-line sm:p-7">
+                <div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="grid size-11 place-items-center rounded-xl border border-line bg-base-2">
+                      <Icon className="size-5 text-accent" strokeWidth={1.75} aria-hidden="true" />
+                    </span>
+                    <span className="font-mono text-[11px] font-bold tracking-[0.14em] text-ink-3 tabular-nums">{index}</span>
+                  </div>
+                  <h3 className="mt-5 text-[17px] font-bold leading-snug tracking-[-0.02em] text-ink">{title}</h3>
+                  <p className="mt-2.5 max-w-[60ch] text-[13.5px] leading-6 text-ink-3">{text}</p>
+                </div>
+                <p className="mt-6 border-t border-line pt-3.5 font-mono text-[11px] text-ink-3">{meta}</p>
               </div>
             </Reveal>
           ))}
 
-          <Reveal delay={80} className="h-full md:col-span-2 lg:col-span-1">
+          {BENTO_SUPPORTING.map(({ icon: Icon, title, text, meta }, i) => (
+            <Reveal key={title} as="article" delay={i * 80} className="h-full md:col-span-3 lg:col-span-4">
+              <div className="flex h-full flex-col justify-between rounded-2xl border border-line bg-surface p-6 transition-colors duration-200 hover:border-accent-line sm:p-7">
+                <div>
+                  <span className="grid size-11 place-items-center rounded-xl border border-line bg-base-2">
+                    <Icon className="size-5 text-accent" strokeWidth={1.75} aria-hidden="true" />
+                  </span>
+                  <h3 className="mt-5 text-[16px] font-bold leading-snug tracking-[-0.02em] text-ink">{title}</h3>
+                  <p className="mt-2 text-[13.5px] leading-6 text-ink-3">{text}</p>
+                </div>
+                <p className="mt-5 border-t border-line pt-3.5 font-mono text-[11px] text-ink-3">{meta}</p>
+              </div>
+            </Reveal>
+          ))}
+
+          <Reveal delay={160} className="h-full md:col-span-6 lg:col-span-4">
             <a
               href="/features"
               onClick={(e) => go(e, '/features')}
-              className="group flex h-full flex-col justify-between rounded-2xl border border-line bg-base-2 p-6 transition-colors hover:border-accent-line sm:p-7 cursor-pointer"
+              className="group flex h-full cursor-pointer flex-col justify-between rounded-2xl border border-line bg-base-2 p-6 transition-colors duration-200 hover:border-accent-line sm:p-7"
             >
               <span className="grid size-11 place-items-center rounded-xl border border-line bg-surface">
-                <ArrowRight className="size-5 text-accent transition-transform duration-300 group-hover:translate-x-0.5" strokeWidth={1.75} aria-hidden="true" />
+                <ArrowRight className="size-5 text-accent transition-transform duration-200 group-hover:translate-x-0.5" strokeWidth={1.75} aria-hidden="true" />
               </span>
-              <div className="mt-8">
-                <h3 className="text-[16px] font-bold leading-snug tracking-[-0.02em] text-ink">See every capability</h3>
-                <p className="mt-2 text-[13.5px] leading-6 text-ink-3">The full, itemised breakdown grouped by how you build.</p>
-                <span className="mt-4 inline-flex items-center gap-1.5 text-[13px] font-semibold text-accent">
-                  Browse features
+              <div className="mt-6">
+                <h3 className="text-[16px] font-bold leading-snug tracking-[-0.02em] text-ink">See all 37 tools &amp; capability sheet</h3>
+                <p className="mt-2 text-[13.5px] leading-6 text-ink-3">
+                  Includes Ctrl+K inline edits, Ctrl+V screenshots, CodeMirror 6 split groups, MCP tools, and search &amp; replace.
+                </p>
+                <span className="mt-5 inline-flex items-center gap-1.5 text-[13px] font-semibold text-accent">
+                  Browse full capabilities
                   <ArrowRight className="size-3.5" aria-hidden="true" />
                 </span>
               </div>
@@ -570,20 +598,62 @@ export function HowItWorks() {
   );
 }
 
-/* --------------------------------------------------------------- Why Not */
+/* ------------------------------------------------- Comparison & Why Not */
 
-const COMPARISONS = [
+interface ComparisonRow {
+  dimension: string;
+  cloudProxy: string;
+  shadrox: string;
+  cloudStatus: 'no' | 'partial';
+}
+
+const COMPARISON_ROWS: ComparisonRow[] = [
+  {
+    dimension: 'Pricing & billing',
+    cloudProxy: '$20+/month recurring seat subscription',
+    shadrox: '₹0 Free Forever BYOK · optional ₹649 one-time Starter',
+    cloudStatus: 'no'
+  },
+  {
+    dimension: 'API keys & token markup',
+    cloudProxy: 'Proxied through vendor cloud with rate limits',
+    shadrox: 'OS safeStorage (DPAPI) · direct to provider · ₹0 markup',
+    cloudStatus: 'no'
+  },
+  {
+    dimension: 'Source code privacy',
+    cloudProxy: 'Repo files synced & indexed remotely',
+    shadrox: '0 files synced to ShadRox cloud · 100% local disk',
+    cloudStatus: 'no'
+  },
+  {
+    dimension: 'Verification honesty',
+    cloudProxy: 'Can report done without passing build or tests',
+    shadrox: 'Verification Gates 0–6 enforced before claiming finish',
+    cloudStatus: 'partial'
+  },
+  {
+    dimension: 'Audit trail & staged diffs',
+    cloudProxy: 'Opaque session logs with auto-applied rewrites',
+    shadrox: 'Ed25519 + SHA-256 Proof Ledger & Auto-Save OFF staging bar',
+    cloudStatus: 'partial'
+  },
+  {
+    dimension: 'Local models (Ollama / LM Studio)',
+    cloudProxy: 'Restricted or blocked behind cloud proxy tiers',
+    shadrox: 'Native localhost OpenAI-compatible routing built in',
+    cloudStatus: 'partial'
+  }
+];
+
+const WORKFLOW_COMPARISONS = [
   {
     title: 'Aider · Cline',
-    text: 'Aider drives from a terminal and Cline is a plugin inside another editor — strong agents, but the workspace lives somewhere else. ShadRox keeps the same bounded, review-and-accept loop and adds the explorer, preview, Git tools and terminal in one app.'
+    text: 'Strong terminal and extension agents, while your editor, browser preview, and Git UI live apart. ShadRox brings OryTree intel, 37 tools, Verification Gates 0–6, parallel shells, and live preview into one native app.'
   },
   {
-    title: 'Cloud AI editors',
-    text: 'Requests go from your machine to the provider you configure — not through a ShadRox server, and your key is never sent to one. Point it at Ollama or LM Studio and the prompt stays on your PC.'
-  },
-  {
-    title: 'Editor + plugin stacks',
-    text: 'One native app instead of six extensions. Open a folder and the explorer, chat, preview and shell are already wired together.'
+    title: 'Multi-plugin editor stacks',
+    text: 'Instead of wiring six extensions together, open a local folder and get CodeMirror 6, AI chat, Proof Ledger receipts, Git Sync, and preview console diagnostics ready together.'
   }
 ];
 
@@ -592,29 +662,68 @@ export function WhyNot() {
     <section id="why" className="border-b border-line bg-base-2 py-20 lg:py-28">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <Reveal>
-          <p className="mb-3 text-center font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-accent">Why not just…</p>
+          <p className="mb-3 text-center font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-accent">Side-by-side comparison</p>
         </Reveal>
         <Reveal delay={80}>
-          <h2 className="mx-auto mb-4 max-w-[860px] text-center font-display text-3xl font-bold leading-[1.08] tracking-[-0.03em] text-ink sm:text-4xl">
-            Aider and Cline are <em className="font-normal italic text-accent">powerful.</em>
-            <br className="hidden sm:block" /> Neither one is the whole workspace.
+          <h2 className="mx-auto mb-4 max-w-[860px] text-balance text-center font-display text-3xl font-bold leading-[1.08] tracking-[-0.03em] text-ink sm:text-4xl">
+            Cloud-Proxy AI IDEs ($20/mo) <em className="font-normal italic text-accent">vs ShadRox.</em>
           </h2>
         </Reveal>
         <Reveal delay={160}>
-          <p className="mx-auto mb-12 max-w-[640px] text-center text-[16px] leading-7 text-ink-3">
-            Same review-and-accept discipline and bring-your-own-key pricing — plus the editor,
-            live preview, Git UI and terminal in the same window.
+          <p className="mx-auto mb-12 max-w-[660px] text-center text-[16px] leading-7 text-ink-3">
+            Keep your keys, keep your code on disk, pay zero recurring subscription tax, and get
+            cryptographically verifiable verification before edits land.
           </p>
         </Reveal>
 
-        <div className="mx-auto grid max-w-[860px] overflow-hidden rounded-2xl border border-line bg-surface">
-          {COMPARISONS.map(({ title, text }, i) => (
-            <Reveal key={title} delay={i * 100} className="border-b border-line last:border-b-0">
-              <div className="flex gap-5 p-6 transition-colors duration-300 hover:bg-base-2 sm:p-7">
-                <span aria-hidden="true" className="grid size-10 shrink-0 place-items-center rounded-xl border border-line bg-base-2 font-mono text-[11px] font-bold uppercase text-accent">vs</span>
+        {/* Responsive comparison table: clean cards on mobile, 3-col hairline table on md+ */}
+        <Reveal variant="scale">
+          <div className="mx-auto max-w-5xl overflow-hidden rounded-2xl border border-line bg-surface shadow-[var(--shadow-panel)]">
+            <div className="hidden border-b border-line bg-base-3 px-6 py-4 font-mono text-[11px] font-bold uppercase tracking-[0.14em] md:grid md:grid-cols-[1.1fr_1.2fr_1.3fr] md:gap-6">
+              <span className="text-ink-3">Capability</span>
+              <span className="text-ink-3">Cloud-Proxy AI IDEs ($20/mo)</span>
+              <span className="text-accent">ShadRox (Free BYOK / ₹649 One-Time)</span>
+            </div>
+
+            <div className="divide-y divide-line">
+              {COMPARISON_ROWS.map((row) => (
+                <div
+                  key={row.dimension}
+                  className="grid gap-3 px-5 py-4 text-[13px] md:grid-cols-[1.1fr_1.2fr_1.3fr] md:items-center md:gap-6 md:px-6 md:py-4"
+                >
+                  <div className="font-semibold text-ink">{row.dimension}</div>
+                  <div className="flex items-start gap-2 text-ink-3">
+                    {row.cloudStatus === 'no' ? (
+                      <X className="mt-0.5 size-4 shrink-0 text-danger" aria-hidden="true" />
+                    ) : (
+                      <Minus className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden="true" />
+                    )}
+                    <div>
+                      <span className="block font-mono text-[10px] uppercase tracking-wider text-ink-4 md:hidden">Cloud-Proxy IDEs ($20/mo)</span>
+                      <span>{row.cloudProxy}</span>
+                    </div>
+                  </div>
+                  <div className="flex items-start gap-2 font-medium text-ink">
+                    <Check className="mt-0.5 size-4 shrink-0 text-ok" aria-hidden="true" />
+                    <div>
+                      <span className="block font-mono text-[10px] uppercase tracking-wider text-accent md:hidden">ShadRox (Free BYOK / ₹649)</span>
+                      <span>{row.shadrox}</span>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </Reveal>
+
+        <div className="mx-auto mt-6 grid max-w-5xl gap-4 md:grid-cols-2">
+          {WORKFLOW_COMPARISONS.map(({ title, text }, i) => (
+            <Reveal key={title} delay={i * 90}>
+              <div className="flex h-full gap-4 rounded-2xl border border-line bg-surface p-5 sm:p-6">
+                <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-xl border border-line bg-base-2 font-mono text-[10px] font-bold uppercase text-accent">vs</span>
                 <div>
-                  <h3 className="mb-1.5 text-[15px] font-bold tracking-[-0.01em] text-ink">{title}</h3>
-                  <p className="text-[13.5px] leading-6 text-ink-3">{text}</p>
+                  <h3 className="text-[14.5px] font-bold text-ink">{title}</h3>
+                  <p className="mt-1.5 text-[13px] leading-6 text-ink-3">{text}</p>
                 </div>
               </div>
             </Reveal>
@@ -947,60 +1056,80 @@ export function StarterPricing({ onNavigate }: { onNavigate: LandingNavigate }) 
     <section id="pricing" className="border-b border-line bg-base-2 py-20 lg:py-24">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div className="mx-auto mb-12 max-w-[740px] text-center">
-          <Reveal><p className="mb-3 font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-accent">Pricing</p></Reveal>
+          <Reveal><p className="mb-3 font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-accent">Transparent Pricing</p></Reveal>
           <Reveal delay={80}>
-            <h2 className="font-display text-3xl font-bold leading-[1.1] tracking-[-0.03em] text-ink sm:text-4xl">
+            <h2 className="text-balance font-display text-3xl font-bold leading-[1.1] tracking-[-0.03em] text-ink sm:text-4xl">
               Free forever with BYOK, or <em className="font-normal italic text-accent">₹649 one-time.</em>
             </h2>
           </Reveal>
           <Reveal delay={140}>
-            <p className="mx-auto mt-4 max-w-[600px] text-pretty text-[16px] leading-7 text-ink-3">
-              Download with zero sign-in on Free BYOK, or unlock ShadRox Starter for a fixed one-time
-              token pool with 90/10 smart model routing and no recurring subscription.
+            <p className="mx-auto mt-4 max-w-[620px] text-pretty text-[16px] leading-7 text-ink-3">
+              Zero recurring subscriptions. Bring your own keys at zero markup, or unlock ShadRox
+              Starter for a fixed one-time 10M input + 3M output token pool with 90/10 smart routing.
             </p>
           </Reveal>
         </div>
 
-        <div className="grid gap-6 lg:grid-cols-2">
+        <div className="mx-auto grid max-w-5xl gap-6 lg:grid-cols-2">
           <Reveal>
-            <div className="flex h-full flex-col justify-between rounded-3xl border border-line bg-surface p-7 sm:p-8">
+            <div className="flex h-full flex-col justify-between rounded-3xl border border-line bg-surface p-7 shadow-[var(--shadow-panel)] sm:p-8">
               <div>
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xl font-bold text-ink">Free · BYOK</h3>
-                  <span className="font-mono text-2xl font-bold tabular-nums text-ink">₹0</span>
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <h3 className="text-xl font-bold text-ink">Free · True BYOK</h3>
+                    <p className="mt-0.5 text-xs font-medium text-ink-3">Zero lock-in · Unlimited turns via your key</p>
+                  </div>
+                  <div className="text-right">
+                    <span className="font-mono text-3xl font-bold tabular-nums text-ink">₹0</span>
+                    <div className="font-mono text-[10px] uppercase tracking-wider text-ink-3">FOREVER</div>
+                  </div>
                 </div>
-                <p className="mt-2 text-sm text-ink-3">
-                  No sign-in needed to download. Bring your own Gemini, Groq, Anthropic, OpenAI, or Ollama key.
+                <p className="mt-3 text-sm leading-6 text-ink-3">
+                  Connect your own Gemini, Groq, Anthropic, OpenAI-compatible, or localhost Ollama
+                  key encrypted in OS safeStorage with ₹0 platform markup.
                 </p>
                 <ul className="mt-6 space-y-2.5 text-sm text-ink-2">
                   <li className="flex items-center gap-2.5">
                     <Check className="size-4 shrink-0 text-ok" aria-hidden="true" />
-                    Full desktop editor, live preview, Git diff review &amp; terminal
+                    Full desktop IDE, 37 agent tools, OryTree intel &amp; Verification Gates 0–6
                   </li>
                   <li className="flex items-center gap-2.5">
                     <Check className="size-4 shrink-0 text-ok" aria-hidden="true" />
-                    0 managed tokens — unlimited local turns via your own key
+                    Signed Proof Ledger (.shadrox/proof-ledgers/) &amp; Auto-Save OFF diff staging
+                  </li>
+                  <li className="flex items-center gap-2.5">
+                    <Check className="size-4 shrink-0 text-ok" aria-hidden="true" />
+                    Live preview, 2 parallel terminals &amp; Git Push / Pull / Sync
                   </li>
                 </ul>
               </div>
-              <a
-                href="/download"
-                onClick={(e) => go(e, '/download')}
-                className="mt-8 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-line bg-base-2 px-5 py-3 text-sm font-semibold text-ink transition-colors hover:border-accent-line cursor-pointer"
-              >
-                <Download className="size-4" aria-hidden="true" />
-                Download Free (No Login)
-              </a>
+              <div className="mt-8 flex flex-col gap-2.5 sm:flex-row">
+                <a
+                  href="/download"
+                  onClick={(e) => go(e, '/download')}
+                  className="inline-flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl border border-line-2 bg-base-2 px-5 py-3 text-sm font-semibold text-ink transition-colors hover:border-accent-line"
+                >
+                  <Download className="size-4" aria-hidden="true" />
+                  Download Free
+                </a>
+                <a
+                  href="/auth"
+                  onClick={(e) => go(e, '/auth')}
+                  className="inline-flex cursor-pointer items-center justify-center rounded-xl border border-line bg-surface px-4 py-3 text-sm font-semibold text-ink-2 transition-colors hover:border-line-2 hover:text-ink"
+                >
+                  Sign in
+                </a>
+              </div>
             </div>
           </Reveal>
 
           <Reveal delay={90}>
-            <div className="flex h-full flex-col justify-between rounded-3xl border border-accent-line bg-surface p-7 sm:p-8">
+            <div className="flex h-full flex-col justify-between rounded-3xl border border-accent-line bg-surface p-7 shadow-[var(--shadow-panel)] sm:p-8">
               <div>
-                <div className="flex items-center justify-between">
+                <div className="flex items-start justify-between gap-4">
                   <div>
                     <h3 className="text-xl font-bold text-ink">ShadRox Starter</h3>
-                    <p className="mt-0.5 text-xs font-semibold text-accent">One-time purchase · Never renews</p>
+                    <p className="mt-0.5 text-xs font-semibold text-accent">One-time token pack · Never renews</p>
                   </div>
                   <div className="text-right">
                     <span className="font-mono text-3xl font-bold tabular-nums text-ink">₹649</span>
@@ -1008,47 +1137,56 @@ export function StarterPricing({ onNavigate }: { onNavigate: LandingNavigate }) 
                   </div>
                 </div>
 
-                <div className="mt-5 space-y-3 rounded-2xl border border-line bg-base-2 p-4 text-xs">
-                  <div className="flex items-center justify-between font-mono tabular-nums">
+                <div className="mt-5 space-y-2.5 rounded-2xl border border-line bg-base-2 p-4 text-xs">
+                  <div className="flex items-center justify-between gap-2 font-mono tabular-nums">
                     <span className="inline-flex items-center gap-1.5 text-ink">
                       <Sparkles className="size-3.5 text-ok" aria-hidden="true" />
                       Input Pool
                     </span>
-                    <span className="text-ink-2">6M base + 4M GIFT = 10M</span>
+                    <span className="font-semibold text-ink-2">6M base + 4M GIFT = 10M</span>
                   </div>
-                  <div className="flex items-center justify-between font-mono tabular-nums">
+                  <div className="flex items-center justify-between gap-2 font-mono tabular-nums">
                     <span className="inline-flex items-center gap-1.5 text-ink">
                       <Cpu className="size-3.5 text-accent" aria-hidden="true" />
                       Output Pool
                     </span>
-                    <span className="text-ink-2">2M base + 1M GIFT = 3M</span>
+                    <span className="font-semibold text-ink-2">2M base + 1M GIFT = 3M</span>
                   </div>
                 </div>
 
-                <ul className="mt-5 space-y-2 text-sm text-ink-2">
+                <ul className="mt-5 space-y-2.5 text-sm text-ink-2">
                   <li className="flex items-center gap-2.5">
                     <Check className="size-4 shrink-0 text-ok" aria-hidden="true" />
                     Input models: Claude Haiku 5.5, Qwen3.7 Flash, GPT-6 Luna
                   </li>
                   <li className="flex items-center gap-2.5">
                     <Check className="size-4 shrink-0 text-ok" aria-hidden="true" />
-                    90/10 output routing: Qwen3.8 Flash &amp; DeepSeek V4.1 Flash
+                    90/10 output routing: Qwen 3.8 Flash &amp; DeepSeek V4.1 Flash
                   </li>
                   <li className="flex items-center gap-2.5">
                     <Check className="size-4 shrink-0 text-ok" aria-hidden="true" />
-                    No agents, no team seats · BYOK always stays unlocked
+                    Cached prefix hits never drain your pool · BYOK always stays unlocked
                   </li>
                 </ul>
               </div>
 
-              <a
-                href="/dashboard"
-                onClick={(e) => go(e, '/dashboard')}
-                className="mt-8 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-accent-strong px-5 py-3 text-sm font-semibold text-white transition-opacity hover:opacity-90 cursor-pointer"
-              >
-                Get Starter — ₹649
-                <ArrowRight className="size-4" aria-hidden="true" />
-              </a>
+              <div className="mt-8 flex flex-col gap-2.5 sm:flex-row">
+                <a
+                  href="/dashboard"
+                  onClick={(e) => go(e, '/dashboard')}
+                  className="inline-flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl bg-accent-strong px-5 py-3 text-sm font-semibold text-white transition-opacity hover:opacity-90"
+                >
+                  Get Starter — ₹649
+                  <ArrowRight className="size-4" aria-hidden="true" />
+                </a>
+                <a
+                  href="/pricing"
+                  onClick={(e) => go(e, '/pricing')}
+                  className="inline-flex cursor-pointer items-center justify-center rounded-xl border border-line bg-base-2 px-4 py-3 text-sm font-semibold text-ink-2 transition-colors hover:border-line-2 hover:text-ink"
+                >
+                  Details
+                </a>
+              </div>
             </div>
           </Reveal>
         </div>
@@ -1065,32 +1203,29 @@ export function BetaCta({ onNavigate }: { onNavigate: LandingNavigate }) {
     <section id="get-shadrox" className="bg-base py-20 lg:py-28">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <Reveal variant="scale">
-          <div
-            className="relative mx-auto max-w-4xl overflow-hidden rounded-3xl border border-white/10 text-center"
-            style={{
-              background: 'linear-gradient(160deg, #0b1020 0%, #171a3a 48%, #0b1020 100%)',
-              boxShadow: 'inset 0 1px 0 rgb(255 255 255 / 0.08), 0 40px 90px -40px rgba(15,23,42,0.6)'
-            }}
-          >
-            <div aria-hidden="true" className="pointer-events-none absolute -top-32 left-1/2 size-[28rem] -translate-x-1/2 rounded-full blur-[90px]" style={{ background: 'radial-gradient(closest-side, color-mix(in srgb, var(--accent) 55%, transparent), transparent)' }} />
+          <div className="relative mx-auto max-w-4xl overflow-hidden rounded-3xl border border-accent-line bg-surface text-center shadow-[var(--shadow-sheet)]">
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-32 left-1/2 size-[28rem] -translate-x-1/2 rounded-full blur-[90px]"
+              style={{ background: 'radial-gradient(closest-side, var(--glow), transparent)' }}
+            />
             <div className="relative scroll-mt-28 px-6 py-12 sm:px-12 sm:py-14 lg:px-16 lg:py-16">
-              <div className="mx-auto mb-6 grid size-12 place-items-center rounded-xl border border-white/15 bg-white/[0.06]">
-                <Download className="size-5 text-white" aria-hidden="true" />
+              <div className="mx-auto mb-6 grid size-12 place-items-center rounded-xl border border-line-2 bg-base-2">
+                <Download className="size-5 text-accent" aria-hidden="true" />
               </div>
-              <h2 className="mx-auto max-w-[560px] font-display text-3xl font-bold leading-[1.1] tracking-[-0.03em] text-white sm:text-4xl">
+              <h2 className="mx-auto max-w-[560px] text-balance font-display text-3xl font-bold leading-[1.1] tracking-[-0.03em] text-ink sm:text-4xl">
                 Download ShadRox for Windows.
               </h2>
-              <p className="mx-auto mt-4 max-w-lg text-sm leading-6 text-white/75">
-                Version {APP_VERSION} for Windows 10 or 11 (64-bit). Free to download. On first
-                launch the app asks you to sign in with Google, then you connect your own Gemini,
-                Groq, or compatible provider key.
+              <p className="mx-auto mt-4 max-w-lg text-sm leading-6 text-ink-3">
+                Version {APP_VERSION} for Windows 10 or 11 (64-bit). Free to download. Sign in with
+                Google on launch, then connect your own Gemini, Groq, Ollama, or Starter key.
               </p>
 
               <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
                 <a
                   href="/download"
                   onClick={(e) => go(e, '/download')}
-                  className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-full bg-white px-7 py-3 text-sm font-bold text-[#1e1b4b] shadow-[0_2px_4px_rgba(0,0,0,0.2),0_16px_36px_-12px_rgba(0,0,0,0.55)] transition-transform duration-300 hover:-translate-y-0.5 sm:w-auto cursor-pointer"
+                  className="inline-flex min-h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-accent-strong px-7 py-3 text-sm font-bold text-white shadow-[0_10px_28px_var(--glow)] transition-transform duration-200 hover:-translate-y-0.5 sm:w-auto"
                 >
                   <Download className="size-4" aria-hidden="true" />
                   Download for Windows
@@ -1098,16 +1233,16 @@ export function BetaCta({ onNavigate }: { onNavigate: LandingNavigate }) {
                 <a
                   href="/releases"
                   onClick={(e) => go(e, '/releases')}
-                  className="inline-flex min-h-12 w-full items-center justify-center gap-1.5 rounded-full border border-white/20 bg-white/[0.04] px-7 py-3 text-sm font-semibold text-white transition-colors duration-300 hover:border-white/40 hover:bg-white/10 sm:w-auto cursor-pointer"
+                  className="inline-flex min-h-12 w-full cursor-pointer items-center justify-center gap-1.5 rounded-full border border-line-2 bg-base-2 px-7 py-3 text-sm font-semibold text-ink transition-colors duration-200 hover:border-accent-line sm:w-auto"
                 >
                   All releases
-                  <ArrowRight className="size-4" aria-hidden="true" />
+                  <ArrowRight className="size-4 text-accent" aria-hidden="true" />
                 </a>
               </div>
 
-              <p className="mt-5 text-xs leading-5 text-white/65">
+              <p className="mt-5 text-xs leading-5 text-ink-3">
                 Windows may warn about an unsigned installer — More → Run anyway.
-                The app checks for newer releases when it starts.
+                Verify SHA-512 checksums directly on the download page.
               </p>
             </div>
           </div>

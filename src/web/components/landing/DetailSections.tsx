@@ -107,10 +107,10 @@ function PrimaryDownloadLink({ children = 'Download for Windows' }: { children?:
 /* --------------------------------------------------- Features page band */
 
 const INCLUDED = [
-  'Editor, a unified autonomous agent, live preview, Git and parallel terminals',
-  'Free bring-your-own-key tier — ultra-lean token usage, ShadRox adds no cap',
-  'Google sign-in at first launch, then your own provider key',
-  '1-click checkpoints, Git Push/Pull/Sync, Ctrl+V image paste and inline SVG — included, still beta'
+  'Editor, 37 native agent tools, OryTree code intel, live preview, Git and parallel terminals',
+  'Free Forever BYOK with OS safeStorage encryption — zero platform markup',
+  'Verification Gates 0–6 and a cryptographically signed local Proof Ledger',
+  'Auto-Save OFF Accept / Reject diff staging, Git Push/Pull/Sync, and Ctrl+V image paste'
 ];
 
 export function FeaturesCtaBand({ onNavigate }: { onNavigate: LandingNavigate }) {
@@ -742,18 +742,18 @@ export function PageCtaBand({
 const RELEASE_HIGHLIGHTS: { icon: LucideIcon; title: string; text: string }[] = [
   {
     icon: ShieldCheck,
-    title: 'Enterprise security hardening',
-    text: 'Hosted AI endpoint requests resolve DNS A/AAAA records upfront to block DNS-rebinding SSRF attacks, blob: popups run strictly sandboxed, and desktop builds exclude local .env files automatically.'
+    title: 'Verification Gates 0–6 & Proof Ledger',
+    text: 'Mutated turns cannot falsely declare success unless compiler, test, and build gates pass, and every tool call emits a secret-redacted SHA-256 + Ed25519 receipt in .shadrox/proof-ledgers/.'
   },
   {
     icon: Cpu,
-    title: 'Windows NTFS & process safety',
-    text: 'Checkpoint rewinds reliably detect and refuse Windows NTFS hardlinks before restoring files, and stopped background jobs verify process-tree termination with taskkill/SIGKILL fallbacks.'
+    title: 'OryTree Intel & Windows NTFS safety',
+    text: 'OryTree maps domain dependencies and downstream callers before patching, while NTFS/OneDrive atomic writes and process-tree cleanup keep workspace mutations deterministic.'
   },
   {
     icon: Layers,
-    title: 'Modular architecture & agent polish',
-    text: 'Domain-split Electron IPC and React workspace hooks cut monolith size cleanly while tightening autonomous milestone change verification, single-file milestone coalescing, and compact patch feedback.'
+    title: 'Auto-Save OFF Accept / Reject staging',
+    text: 'Toggle Auto-Save OFF in the titlebar to inspect every AI-edited file in a Cursor-style Pending Changes Bar above the composer with 1-click Accept All or Reject controls.'
   }
 ];
 
@@ -785,14 +785,13 @@ export function ReleasesContent({ onNavigate }: { onNavigate: LandingNavigate })
                 </div>
 
                 <h2 className="mt-6 max-w-[700px] font-display text-3xl font-bold leading-[1.1] tracking-[-0.03em] text-ink sm:text-4xl">
-                  One autonomous agent, <em className="font-normal italic text-accent">ultra-lean and in control.</em>
+                  One autonomous agent, <em className="font-normal italic text-accent">verifiable and in control.</em>
                 </h2>
                 <p className="mt-4 max-w-[680px] text-sm leading-7 text-ink-3">
-                  v{APP_VERSION} unifies the agent into a single auto-routed loop — conversational,
-                  advisory, or execution — that keeps greetings tiny and only spends tokens when a
-                  turn needs tools. Adds AI Studio-style 1-click checkpoints (↺ Restore), Git
-                  Push / Pull / Sync with inline diffs, parallel terminals, Ctrl+V image paste, and
-                  inline &lt;svg&gt; generation — still free, still BYOK, with zero billing.
+                  v{APP_VERSION} pairs ultra-lean prompt routing (&lt;800 tokens on chat turns) with
+                  37 native tools, OryTree Target Lock, Verification Gates 0–6, a local Ed25519
+                  Proof Ledger, Auto-Save OFF Accept / Reject diff staging, Git Push / Pull / Sync,
+                  and parallel terminals — free forever with BYOK, plus optional ₹649 Starter.
                 </p>
 
                 <div className="mt-8 grid gap-[18px] md:grid-cols-3">

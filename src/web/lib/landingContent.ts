@@ -57,7 +57,7 @@ export const FAQS: LandingFaq[] = [
   },
   {
     q: 'Can the agent make changes on its own?',
-    a: 'Not silently. Inspection tools are read-only. Shell commands are parsed and risk-tiered per segment: read-only checks, builds/tests, and package installs run confined inside your opened folder, while file-mutating, network, unrecognized, and dangerous commands open a native approval dialog with a plain-language risk notice first. File edits go through a guarded patch and review flow, and deleting a path needs an explicit confirm plus a follow-up read that proves it is gone.'
+    a: 'Not silently. Inspection tools are read-only across 37 native tools. Shell commands are parsed and risk-tiered per segment: read-only checks, builds/tests, and package installs run confined inside your opened folder, while file-mutating, network, and dangerous commands open a native approval dialog first. Before completing a code turn, Verification Gates 0–6 verify real compiler and test outcomes.'
   },
   {
     q: 'How do updates work?',
@@ -65,7 +65,7 @@ export const FAQS: LandingFaq[] = [
   },
   {
     q: 'What does ShadRox cost?',
-    a: 'The Free BYOK tier is ₹0 forever — bring your own Gemini, Groq, Anthropic, OpenAI, or Ollama key. ShadRox Starter is a fixed ₹649 one-time purchase that adds a managed token pool (10M input + 3M output) with 90/10 smart model routing and never renews.'
+    a: 'The Free BYOK tier is ₹0 forever — bring your own Gemini, Groq, Anthropic, OpenAI, or local Ollama key with zero platform markup. Optional ShadRox Starter is a fixed ₹649 one-time purchase that adds a 10M input + 3M output token pool with 90/10 smart model routing and never renews.'
   },
   {
     q: 'Can I preview any project?',
@@ -84,8 +84,8 @@ export const FAQS: LandingFaq[] = [
     a: 'ShadRox is proprietary software founded and built by Sourav Maurya, a full-stack developer and AI engineer based in Delhi, India. There is no outside company behind it — the app, the website, and all releases are built and owned by its founder.'
   },
   {
-    q: 'Can I undo a bad AI change?',
-    a: `Yes. ShadRox v${APP_VERSION} has AI Studio-style one-click checkpoints — press ↺ Restore to rewind your files and local Git position to an earlier point. Source Control also supports Git Push, Pull, and Sync with inline diffs, so you can review and roll back from the app itself.`
+    q: 'Can I undo or review a bad AI change?',
+    a: `Yes. Toggle Auto-Save OFF in the top bar to hold AI edits in a Cursor-style Pending Changes Bar above the composer so you can Accept All or Reject individual files before flushing to disk. Every edit is also recorded in the signed .shadrox/proof-ledgers/ audit trail, and Source Control provides inline diffs plus Git Push, Pull, and Sync.`
   },
   {
     q: 'Where does feedback go?',

@@ -91,14 +91,15 @@ export function LandingView({ onNavigate, onAuthSuccess, page = 'home' }: Landin
             eyebrow="Pricing"
             title="Plans that"
             accent="stay out of your way."
-            sub="Start free with your own API keys, or unlock a fixed one-time Starter token pool with 90/10 smart routing. No subscription, no auto-renew, BYOK always unlocked."
+            sub="Start free forever with OS-encrypted BYOK, or unlock a fixed ₹649 one-time Starter token pool with 90/10 smart routing. Zero subscriptions, zero auto-renew."
           />
           <StarterPricing onNavigate={onNavigate} />
+          <WhyNot />
           <PageCtaBand
-            eyebrow="Get the beta"
+            eyebrow="Get ShadRox"
             title="Download and"
             accent="start building."
-            sub="The installer is free during beta and works on Windows 10 or 11 (64-bit). Sign in with Google on first launch, then connect your own provider key."
+            sub="Free to download for Windows 10 or 11 (64-bit). Sign in with Google on launch, then connect your own provider key."
             onNavigate={onNavigate}
             secondary={{ label: 'Read the FAQ', href: '/#faq' }}
           />
