@@ -1,5 +1,5 @@
 import { and, desc, eq, gt, isNull, sql } from 'drizzle-orm';
-import { db, isSqlConfigured } from './index.ts';
+import { db, isSqlConfigured } from './index.js';
 import {
   accounts,
   apiKeys,
@@ -14,10 +14,10 @@ import {
   tokenUsages,
   users,
   verificationTokens
-} from './schema.ts';
-import { STARTER_MODELS, STARTER_PLAN } from '../lib/starterPlan.ts';
-import { calculateUsageCostInr } from '../lib/adminMetrics.ts';
-import { generateToken, hashToken, newId, sessionExpiryDate } from '../../api/_security.ts';
+} from './schema.js';
+import { STARTER_MODELS, STARTER_PLAN } from '../lib/starterPlan.js';
+import { calculateUsageCostInr } from '../lib/adminMetrics.js';
+import { generateToken, hashToken, newId, sessionExpiryDate } from '../../api/_security.js';
 
 export type PlanId = 'free' | 'starter' | (string & {});
 export type UserRole = 'user' | 'admin' | 'review';

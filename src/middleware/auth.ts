@@ -6,21 +6,21 @@ import {
   getClientIp,
   parseCookies,
   verifyMutationOrigin
-} from '../../api/_security.ts';
+} from '../../api/_security.js';
 import {
   getSessionUser,
   getUserByDesktopApiKey,
   upsertOAuthUser,
   type PublicUser,
   type UserRole
-} from '../db/repository.ts';
-import { getUserTotpRecord } from '../db/adminRepository.ts';
+} from '../db/repository.js';
+import { getUserTotpRecord } from '../db/adminRepository.js';
 import {
   verifyReadOnlyReviewToken,
   verifyTotpCode,
   verifyTwoFactorChallenge
-} from '../lib/adminSecurity.ts';
-import { adminAuth } from '../lib/firebase-admin.ts';
+} from '../lib/adminSecurity.js';
+import { adminAuth } from '../lib/firebase-admin.js';
 
 export interface AdminAuthContext {
   actorId: string;

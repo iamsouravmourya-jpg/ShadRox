@@ -1,4 +1,4 @@
-import { logEvent } from './_security.ts';
+import { logEvent } from './_security.js';
 
 export interface OutboundEmail {
   to: string;

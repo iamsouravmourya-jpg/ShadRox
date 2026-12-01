@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { ApiRequest, ApiResponse } from '../_http.js';
 import { readJsonBody, sendError, sendIfRejected, sendJson } from '../_http.js';
 import { BODY_LIMITS } from '../_validate.js';
-import { sendTransactionalEmail } from '../_mailer.ts';
+import { sendTransactionalEmail } from '../_mailer.js';
 import {
   SESSION_COOKIE_NAME,
   checkRateLimit,
@@ -15,7 +15,7 @@ import {
   setSessionCookie,
   verifyMutationOrigin,
   verifyPassword
-} from '../_security.ts';
+} from '../_security.js';
 import {
   consumeEmailVerificationToken,
   createDesktopApiKey,
@@ -29,10 +29,10 @@ import {
   resetPasswordWithToken,
   revokeUserApiKey,
   upsertOAuthUser
-} from '../../src/db/repository.ts';
-import { adminAuth } from '../../src/lib/firebase-admin.ts';
-import { getFeatureFlagsSettings, writeAuditLog } from '../../src/db/adminRepository.ts';
-import { requireAuthenticatedUser, resolveAuthenticatedUser } from '../../src/middleware/auth.ts';
+} from '../../src/db/repository.js';
+import { adminAuth } from '../../src/lib/firebase-admin.js';
+import { getFeatureFlagsSettings, writeAuditLog } from '../../src/db/adminRepository.js';
+import { requireAuthenticatedUser, resolveAuthenticatedUser } from '../../src/middleware/auth.js';
 
 const SignupSchema = z.object({
   email: z.string().trim().email('Please enter a valid email address.').max(254),

@@ -8,19 +8,19 @@ import {
   getClientIp,
   logEvent,
   verifyHmacSha256Hex
-} from '../_security.ts';
+} from '../_security.js';
 import {
   activateStarterFromPayment,
   createPaymentOrder,
   getUserEntitlementSummary
-} from '../../src/db/repository.ts';
+} from '../../src/db/repository.js';
 import {
   STARTER_MODELS,
   STARTER_OUTPUT_ROUTING,
   STARTER_PLAN
-} from '../../src/lib/starterRouting.ts';
-import { getFeatureFlagsSettings } from '../../src/db/adminRepository.ts';
-import { requireAuthenticatedUser } from '../../src/middleware/auth.ts';
+} from '../../src/lib/starterRouting.js';
+import { getFeatureFlagsSettings } from '../../src/db/adminRepository.js';
+import { requireAuthenticatedUser } from '../../src/middleware/auth.js';
 
 const VerifyRazorpaySchema = z.object({
   razorpay_order_id: z.string().trim().min(4).max(120),

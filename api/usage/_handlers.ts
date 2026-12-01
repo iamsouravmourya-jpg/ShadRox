@@ -2,17 +2,17 @@ import { z } from 'zod';
 import type { ApiRequest, ApiResponse } from '../_http.js';
 import { readJsonBody, sendError, sendIfRejected, sendJson } from '../_http.js';
 import { BODY_LIMITS } from '../_validate.js';
-import { checkRateLimit, getClientIp, logEvent } from '../_security.ts';
-import { recordTokenUsageAtomic } from '../../src/db/repository.ts';
-import { getFeatureFlagsSettings, listModels } from '../../src/db/adminRepository.ts';
+import { checkRateLimit, getClientIp, logEvent } from '../_security.js';
+import { recordTokenUsageAtomic } from '../../src/db/repository.js';
+import { getFeatureFlagsSettings, listModels } from '../../src/db/adminRepository.js';
 import {
   STARTER_DEFAULT_OUTPUT,
   STARTER_HEAVY_OUTPUT,
   STARTER_MODELS,
   selectStarterModels,
   type StarterInputTask
-} from '../../src/lib/starterRouting.ts';
-import { requireAuthenticatedUser } from '../../src/middleware/auth.ts';
+} from '../../src/lib/starterRouting.js';
+import { requireAuthenticatedUser } from '../../src/middleware/auth.js';
 
 const UsagePayloadSchema = z.object({
   input: z.number().int().min(0).max(50_000_000),

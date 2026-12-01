@@ -3,14 +3,14 @@ import { z } from 'zod';
 import type { ApiRequest, ApiResponse } from '../_http.js';
 import { readJsonBody, sendError, sendIfRejected, sendJson } from '../_http.js';
 import { BODY_LIMITS } from '../_validate.js';
-import { sendTransactionalEmail } from '../_mailer.ts';
+import { sendTransactionalEmail } from '../_mailer.js';
 import {
   checkRateLimit,
   getClientIp,
   logEvent,
   setSessionCookie,
   verifyMutationOrigin
-} from '../_security.ts';
+} from '../_security.js';
 import {
   changeUserRole,
   claimInitialAdmin,
@@ -39,15 +39,15 @@ import {
   updateModelConfig,
   upsertPlan,
   writeAuditLog
-} from '../../src/db/adminRepository.ts';
+} from '../../src/db/adminRepository.js';
 import {
   buildTotpUri,
   generateTotpSecret,
   signReadOnlyReviewToken,
   signTwoFactorChallenge,
   verifyTotpCode
-} from '../../src/lib/adminSecurity.ts';
-import { requireAdmin, resolveAuthenticatedUser, verifyAdminTwoFactor } from '../../src/middleware/auth.ts';
+} from '../../src/lib/adminSecurity.js';
+import { requireAdmin, resolveAuthenticatedUser, verifyAdminTwoFactor } from '../../src/middleware/auth.js';
 
 function parseQuery(req: ApiRequest): URLSearchParams {
   try {

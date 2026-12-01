@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
-import { db, isSqlConfigured } from './index.ts';
+import { db, isSqlConfigured } from './index.js';
 import {
   apiKeys,
   auditLogs,
@@ -13,7 +13,7 @@ import {
   tokenLedger,
   tokenUsages,
   users
-} from './schema.ts';
+} from './schema.js';
 import {
   createEmailUser,
   createSession,
@@ -26,16 +26,16 @@ import {
   type PublicUser,
   type UserRole,
   type UserStatus
-} from './repository.ts';
+} from './repository.js';
 import {
   buildCsv,
   calculateUsageCostInr,
   computeOverviewAnalytics,
   type AdminModelRate,
   type OverviewAnalytics
-} from '../lib/adminMetrics.ts';
-import { STARTER_HEAVY_OUTPUT, STARTER_MODELS, STARTER_PLAN } from '../lib/starterPlan.ts';
-import { hashPassword, newId } from '../../api/_security.ts';
+} from '../lib/adminMetrics.js';
+import { STARTER_HEAVY_OUTPUT, STARTER_MODELS, STARTER_PLAN } from '../lib/starterPlan.js';
+import { hashPassword, newId } from '../../api/_security.js';
 
 export interface AdminActor {
   actorId: string;
