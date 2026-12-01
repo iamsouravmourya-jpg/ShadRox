@@ -29,6 +29,7 @@ import { useSemanticTokens } from './hooks/useSemanticTokens';
 import { useTaskGovernance } from './hooks/useTaskGovernance';
 import { useWorkspace } from './hooks/useWorkspace';
 import { WebPlatformApp } from './web/WebPlatformApp';
+import { WebIdeDemo } from './web/components/WebIdeDemo';
 import { setCodeIntelRoot } from './lib/agent/codeIntel';
 import { setProjectMemoryRoot } from './lib/agent/projectMemory';
 import { evictSemanticIndex } from './lib/agent/semanticIndex';
@@ -87,31 +88,7 @@ export default function App() {
     return <IdeWorkspace />;
   }
 
-  return (
-    <>
-      <IdeWorkspace />
-      <button
-        type="button"
-        onClick={backToWebsite}
-        style={{
-          position: 'fixed',
-          top: 8,
-          left: 8,
-          zIndex: 9999,
-          padding: '6px 12px',
-          borderRadius: 8,
-          border: '1px solid rgba(255,255,255,0.2)',
-          background: 'rgba(17,17,17,0.85)',
-          color: '#fff',
-          fontSize: 13,
-          cursor: 'pointer',
-          backdropFilter: 'blur(6px)'
-        }}
-      >
-        ← Website
-      </button>
-    </>
-  );
+  return <WebIdeDemo onBack={backToWebsite} />;
 }
 
 function IdeWorkspace() {

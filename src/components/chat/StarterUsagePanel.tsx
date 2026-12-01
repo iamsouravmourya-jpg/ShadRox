@@ -124,7 +124,7 @@ export default function StarterUsagePanel({
   }, [effectivePerModel]);
 
   return (
-    <div className="w-[310px] rounded-xl border border-line bg-popover/95 shadow-xl backdrop-blur">
+    <div className="w-[310px] rounded-xl border border-line bg-surface/95 shadow-xl backdrop-blur">
       <div className="flex items-center justify-between border-b border-line px-3 py-2">
         <div className="flex items-center gap-1.5 text-[12px] font-semibold text-ink">
           <BarChart3 size={13} className="text-accent" />

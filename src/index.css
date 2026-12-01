@@ -92,6 +92,9 @@
   --editor-bg: #0a0b12;
   --grid-line: rgb(255 255 255 / 0.018);
   --scrim: rgb(4 5 10 / 0.65);
+  /* Token-usage box: night mode -> white box, dark text (high contrast). */
+  --usage-bg: #ffffff;
+  --usage-fg: #0a0b12;
   --glow: rgb(124 58 237 / 0.22);
   --syn-class: #c4b5fd;
   --syn-enum: #a5f3fc;
@@ -143,6 +146,9 @@
   --editor-bg: #ffffff;
   --grid-line: rgb(15 23 42 / 0.04);
   --scrim: rgb(15 23 42 / 0.35);
+  /* Token-usage box: day mode -> black box, white text (high contrast). */
+  --usage-bg: #000000;
+  --usage-fg: #ffffff;
   --glow: rgb(124 58 237 / 0.14);
   --syn-class: #7c3aed;
   --syn-enum: #0e7490;
