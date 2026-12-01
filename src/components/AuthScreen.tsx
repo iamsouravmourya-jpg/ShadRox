@@ -121,11 +121,11 @@ export function AuthScreen({ status, busy, error, onSignIn, onAccountLinked }: A
                 type="button"
                 onClick={handleSignIn}
                 aria-disabled={busy || !accepted}
-                className={`flex w-full items-center justify-center gap-3 rounded-xl bg-[var(--text)] px-4 py-3 text-sm font-semibold text-[var(--bg)] shadow-[0_1px_2px_rgba(0,0,0,0.25),inset_0_1px_0_rgba(255,255,255,0.08)] transition-[opacity,transform] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+                className={`flex w-full items-center justify-center gap-3 rounded-xl border border-line-2 bg-[var(--text)] bg-gradient-to-b from-white/15 via-transparent to-black/15 px-4 py-3 text-sm font-semibold text-[var(--bg)] shadow-[inset_0_1px_0_rgba(255,255,255,0.28),inset_0_-1px_0_rgba(0,0,0,0.22),0_2px_6px_rgba(0,0,0,0.32),0_8px_20px_-6px_rgba(0,0,0,0.4)] transition-all duration-150 ease-[var(--ease-smooth)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
                   busy
                     ? 'cursor-wait opacity-70'
                     : accepted
-                      ? 'cursor-pointer hover:opacity-90 active:scale-[0.99]'
+                      ? 'cursor-pointer hover:brightness-105 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.32),0_4px_10px_rgba(0,0,0,0.38),0_12px_24px_-6px_rgba(0,0,0,0.45)] active:scale-[0.97] active:translate-y-[0.5px] active:shadow-[inset_0_2px_4px_rgba(0,0,0,0.38)]'
                       : 'cursor-not-allowed opacity-60'
                 }`}
               >
@@ -136,7 +136,7 @@ export function AuthScreen({ status, busy, error, onSignIn, onAccountLinked }: A
               <button
                 type="button"
                 onClick={() => setShowEmailLogin((v) => !v)}
-                className="mt-2.5 flex w-full items-center justify-center gap-2 rounded-xl border border-line bg-base-2 px-4 py-2.5 text-xs font-semibold text-ink-2 transition-colors hover:border-line-2 hover:text-ink cursor-pointer"
+                className="apple-btn mt-2.5 flex w-full items-center justify-center gap-2 rounded-xl bg-base-2 px-4 py-2.5 text-xs font-semibold text-ink-2 hover:text-ink cursor-pointer"
               >
                 <KeyRound className="h-3.5 w-3.5 text-accent" />
                 {showEmailLogin ? 'Hide email login' : 'Sign in with ShadRox Email'}
@@ -165,7 +165,7 @@ export function AuthScreen({ status, busy, error, onSignIn, onAccountLinked }: A
                   <button
                     type="submit"
                     disabled={emailBusy}
-                    className="w-full rounded-lg bg-accent-strong px-3 py-2 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                    className="apple-btn-primary w-full rounded-lg px-3 py-2 text-xs font-semibold disabled:opacity-50 cursor-pointer"
                   >
                     {emailBusy ? 'Signing in…' : 'Sign in with Email'}
                   </button>

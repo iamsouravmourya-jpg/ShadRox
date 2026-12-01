@@ -84,7 +84,28 @@ type PendingTwoFactorAction =
   | { type: 'role'; userId: string; userEmail: string; role: 'user' | 'admin' | 'review' }
   | { type: 'delete'; userId: string; userEmail: string }
   | { type: 'impersonate'; userId: string; userEmail: string }
-  | { type: 'refund'; orderId: string; userEmail: string; amountInr: number };
+  | { type: 'refund'; orderId: string; userEmail: string; amountInr: number }
+  | { type: 'resetUsage'; userId: string; userEmail: string }
+  | { type: 'block'; userId: string; userEmail: string; blocked: boolean }
+  | {
+      type: 'model';
+      modelId: string;
+      patch: { enabled?: boolean; ratePerM?: number; cachedRatePerM?: number | null; heavySharePct?: number };
+      successText: string;
+    }
+  | { type: 'plan'; plan: Omit<AdminPlanItem, 'updatedAt'>; successText: string }
+  | {
+      type: 'settings';
+      patch: Partial<{
+        maintenanceMode: boolean;
+        signupsEnabled: boolean;
+        starterCheckoutEnabled: boolean;
+        byokEnabled: boolean;
+        globalRateLimitPerMin: number;
+        burnAlertThresholdInr: number;
+      }>;
+    }
+  | { type: 'reviewToken'; ttlSeconds: number };
 
 export function AdminConsoleView({
   routeReadOnly,
@@ -170,6 +191,7 @@ export function AdminConsoleView({
   const [pending2fa, setPending2fa] = useState<PendingTwoFactorAction | null>(null);
   const [planEditor, setPlanEditor] = useState<{ open: boolean; plan: AdminPlanItem | null }>({ open: false, plan: null });
   const [reviewLinkModalOpen, setReviewLinkModalOpen] = useState(false);
+  const [reviewIssued, setReviewIssued] = useState<{ url: string; expiresAt: string } | null>(null);
   const [totpModalOpen, setTotpModalOpen] = useState(false);
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
@@ -345,6 +367,33 @@ export function AdminConsoleView({
         ...twoFa
       });
       showToast('ok', `Refunded order ${pending2fa.orderId}`);
+    } else if (pending2fa.type === 'resetUsage') {
+      await adminApi.resetUsage(pending2fa.userId, 'Admin usage quota reset', twoFa);
+      showToast('ok', `Reset token usage for ${pending2fa.userEmail}`);
+      if (selectedUserDetail?.user.id === pending2fa.userId) await openUserDetail(pending2fa.userId);
+    } else if (pending2fa.type === 'block') {
+      await adminApi.setUserBlocked(
+        pending2fa.userId,
+        pending2fa.blocked,
+        pending2fa.blocked ? 'Admin blocked user' : 'Admin unblocked user',
+        twoFa
+      );
+      showToast('ok', `${pending2fa.blocked ? 'Blocked' : 'Unblocked'} ${pending2fa.userEmail}`);
+      if (selectedUserDetail?.user.id === pending2fa.userId) await openUserDetail(pending2fa.userId);
+    } else if (pending2fa.type === 'model') {
+      await adminApi.updateModel(pending2fa.modelId, pending2fa.patch, twoFa);
+      showToast('ok', pending2fa.successText);
+    } else if (pending2fa.type === 'plan') {
+      await adminApi.upsertPlan(pending2fa.plan, twoFa);
+      showToast('ok', pending2fa.successText);
+    } else if (pending2fa.type === 'settings') {
+      const res = await adminApi.updateSettings(pending2fa.patch, twoFa);
+      setSettings(res.settings);
+      showToast('ok', 'Settings updated & audited');
+    } else if (pending2fa.type === 'reviewToken') {
+      const res = await adminApi.createReviewToken(pending2fa.ttlSeconds, twoFa);
+      setReviewIssued({ url: `${window.location.origin}${res.reviewPath}`, expiresAt: res.expiresAt });
+      showToast('ok', 'Signed review link issued');
     }
     setPending2fa(null);
     await loadActiveSection();
@@ -720,7 +769,10 @@ export function AdminConsoleView({
             {!readOnly && (
               <button
                 type="button"
-                onClick={() => setReviewLinkModalOpen(true)}
+                onClick={() => {
+                  setReviewIssued(null);
+                  setReviewLinkModalOpen(true);
+                }}
                 className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-ink hover:border-accent-line cursor-pointer"
               >
                 <Activity className="h-3.5 w-3.5 text-accent" />
@@ -823,15 +875,19 @@ export function AdminConsoleView({
               models={models}
               readOnly={readOnly}
               onToggleModel={(id, enabled) => {
-                void adminApi.updateModel(id, { enabled }).then(() => {
-                  showToast('ok', `${id} ${enabled ? 'enabled' : 'disabled'}`);
-                  void loadActiveSection();
+                setPending2fa({
+                  type: 'model',
+                  modelId: id,
+                  patch: { enabled },
+                  successText: `${id} ${enabled ? 'enabled' : 'disabled'}`
                 });
               }}
               onUpdateShare={(id, heavySharePct) => {
-                void adminApi.updateModel(id, { heavySharePct }).then(() => {
-                  showToast('ok', `Updated routing ratio to ${100 - heavySharePct}/${heavySharePct}`);
-                  void loadActiveSection();
+                setPending2fa({
+                  type: 'model',
+                  modelId: id,
+                  patch: { heavySharePct },
+                  successText: `Updated routing ratio to ${100 - heavySharePct}/${heavySharePct}`
                 });
               }}
             />
@@ -844,9 +900,10 @@ export function AdminConsoleView({
               onCreatePlan={() => setPlanEditor({ open: true, plan: null })}
               onEditPlan={(p) => setPlanEditor({ open: true, plan: p })}
               onTogglePlanActive={(p) => {
-                void adminApi.upsertPlan({ ...p, active: !p.active }).then(() => {
-                  showToast('ok', `Plan ${p.name} ${!p.active ? 'activated' : 'paused'}`);
-                  void loadActiveSection();
+                setPending2fa({
+                  type: 'plan',
+                  plan: { ...p, active: !p.active },
+                  successText: `Plan ${p.name} ${!p.active ? 'activated' : 'paused'}`
                 });
               }}
             />
@@ -870,12 +927,13 @@ export function AdminConsoleView({
               totpEnabled={session.twoFactor.totpEnabled}
               readOnly={readOnly}
               onSaveSettings={async (patch) => {
-                const res = await adminApi.updateSettings(patch);
-                setSettings(res.settings);
-                showToast('ok', 'Settings updated & audited');
+                setPending2fa({ type: 'settings', patch });
               }}
               onOpenTotpSetup={() => setTotpModalOpen(true)}
-              onOpenReviewLinkModal={() => setReviewLinkModalOpen(true)}
+              onOpenReviewLinkModal={() => {
+                setReviewIssued(null);
+                setReviewLinkModalOpen(true);
+              }}
             />
           )}
         </main>
@@ -891,22 +949,19 @@ export function AdminConsoleView({
             setGrantTarget({ id: selectedUserDetail.user.id, email: selectedUserDetail.user.email })
           }
           onResetUsage={() => {
-            void adminApi
-              .resetUsage(selectedUserDetail.user.id, 'Admin usage quota reset')
-              .then(async () => {
-                showToast('ok', `Reset token usage for ${selectedUserDetail.user.email}`);
-                await openUserDetail(selectedUserDetail.user.id);
-                await loadActiveSection();
-              });
+            setPending2fa({
+              type: 'resetUsage',
+              userId: selectedUserDetail.user.id,
+              userEmail: selectedUserDetail.user.email
+            });
           }}
           onToggleBlock={(blocked) => {
-            void adminApi
-              .setUserBlocked(selectedUserDetail.user.id, blocked, blocked ? 'Admin blocked user' : 'Admin unblocked user')
-              .then(async () => {
-                showToast('ok', `${blocked ? 'Blocked' : 'Unblocked'} ${selectedUserDetail.user.email}`);
-                await openUserDetail(selectedUserDetail.user.id);
-                await loadActiveSection();
-              });
+            setPending2fa({
+              type: 'block',
+              userId: selectedUserDetail.user.id,
+              userEmail: selectedUserDetail.user.email,
+              blocked
+            });
           }}
           onRoleChange={(role) =>
             setPending2fa({
@@ -961,7 +1016,19 @@ export function AdminConsoleView({
                   ? `Authorize soft-delete of ${pending2fa.userEmail}`
                   : pending2fa.type === 'impersonate'
                     ? `Authorize audited view-as session for ${pending2fa.userEmail}`
-                    : `Authorize role change to ${pending2fa.role} for ${pending2fa.userEmail}`
+                    : pending2fa.type === 'role'
+                      ? `Authorize role change to ${pending2fa.role} for ${pending2fa.userEmail}`
+                      : pending2fa.type === 'resetUsage'
+                        ? `Authorize token usage reset for ${pending2fa.userEmail}`
+                        : pending2fa.type === 'block'
+                          ? `Authorize ${pending2fa.blocked ? 'blocking' : 'unblocking'} of ${pending2fa.userEmail}`
+                          : pending2fa.type === 'model'
+                            ? `Authorize model config change on ${pending2fa.modelId}`
+                            : pending2fa.type === 'plan'
+                              ? `Authorize plan save: ${pending2fa.plan.name}`
+                              : pending2fa.type === 'settings'
+                                ? 'Authorize feature-flag / settings update'
+                                : 'Authorize issuing a read-only review link'
           }
           totpEnabled={session.twoFactor.totpEnabled}
           onCancel={() => setPending2fa(null)}
@@ -974,14 +1041,24 @@ export function AdminConsoleView({
           initialPlan={planEditor.plan}
           onClose={() => setPlanEditor({ open: false, plan: null })}
           onSave={async (payload) => {
-            await adminApi.upsertPlan(payload);
-            showToast('ok', `Saved plan ${payload.name}`);
-            await loadActiveSection();
+            setPlanEditor({ open: false, plan: null });
+            setPending2fa({
+              type: 'plan',
+              plan: payload,
+              successText: `Saved plan ${payload.name}`
+            });
           }}
         />
       )}
 
-      {reviewLinkModalOpen && <ReviewLinkModal onClose={() => setReviewLinkModalOpen(false)} />}
+      {reviewLinkModalOpen && (
+        <ReviewLinkModal
+          issuedUrl={reviewIssued?.url ?? null}
+          expiresAt={reviewIssued?.expiresAt ?? null}
+          onGenerate={(ttlSeconds) => setPending2fa({ type: 'reviewToken', ttlSeconds })}
+          onClose={() => setReviewLinkModalOpen(false)}
+        />
+      )}
       {totpModalOpen && (
         <TotpSetupModal
           onClose={() => setTotpModalOpen(false)}

@@ -161,7 +161,7 @@ export function Stage2Hub({
                 onClick={onSignOut}
                 title="Sign out"
                 aria-label="Sign out"
-                className="rounded-full p-1 text-ink-4 transition-colors hover:bg-overlay-2 hover:text-ink active:scale-[0.96] cursor-pointer"
+                className="apple-btn-icon rounded-full border border-transparent p-1 text-ink-4 hover:border-line hover:bg-overlay-2 hover:text-ink cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
               </button>
@@ -193,10 +193,10 @@ export function Stage2Hub({
           <button
             type="button"
             onClick={onOpenSettings}
-            className={`mt-4 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-full px-3.5 py-1.5 text-[11px] font-medium transition-all duration-150 cursor-pointer border hover:brightness-110 active:scale-[0.98] ${
+            className={`mt-4 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-full px-3.5 py-1.5 text-[11px] font-medium cursor-pointer ${
               hasKey
-                ? 'border-ok/30 bg-ok/10 text-ok'
-                : 'border-accent-line bg-accent-soft text-accent'
+                ? 'apple-btn border-ok/30 bg-ok/10 text-ok'
+                : 'apple-btn-secondary text-accent'
             }`}
           >
             <KeyRound className="w-3.5 h-3.5" />
@@ -308,14 +308,14 @@ export function Stage2Hub({
                 <button
                   type="submit"
                   disabled={!projectName.trim() || isBusy}
-                  className="shrink-0 rounded-full bg-accent-strong px-4 py-1.5 text-xs font-semibold text-white shadow-[0_8px_20px_-12px_var(--glow)] transition-all duration-150 hover:brightness-110 active:scale-[0.98] disabled:opacity-40 disabled:hover:brightness-100 cursor-pointer"
+                  className="apple-btn-primary shrink-0 rounded-full px-4 py-1.5 text-xs font-semibold disabled:opacity-40 cursor-pointer"
                 >
                   Create
                 </button>
                 <button
                   type="button"
                   onClick={() => setNaming(false)}
-                  className="shrink-0 rounded-full px-3 py-1.5 text-xs text-ink-3 transition-colors hover:bg-overlay-2 hover:text-ink active:scale-[0.98] cursor-pointer"
+                  className="apple-btn shrink-0 rounded-full bg-overlay px-3 py-1.5 text-xs font-medium text-ink-3 hover:text-ink cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -389,7 +389,7 @@ export function Stage2Hub({
                       onClick={() => onRemoveRecent(entry.id)}
                       title="Remove from history"
                       aria-label={`Remove ${entry.name} from history`}
-                      className="shrink-0 rounded-md p-1 text-ink-4 opacity-0 transition-opacity hover:text-danger group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
+                      className="apple-btn-icon shrink-0 rounded-md border border-transparent p-1 text-ink-4 opacity-0 transition-opacity hover:border-line hover:text-danger group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
                     >
                       <X className="w-3 h-3" />
                     </button>

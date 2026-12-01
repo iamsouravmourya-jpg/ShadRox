@@ -64,7 +64,7 @@ export function ConfirmHost() {
             ref={cancelRef}
             type="button"
             onClick={() => dismiss(false)}
-            className="rounded-xl border border-line-2 bg-overlay px-3.5 py-2 text-xs font-medium text-ink-3 transition-colors hover:bg-overlay-2 hover:text-ink cursor-pointer"
+            className="apple-btn rounded-xl bg-overlay px-3.5 py-2 text-xs font-medium text-ink-3 hover:text-ink cursor-pointer"
           >
             {request.cancelLabel ?? 'Cancel'}
           </button>
@@ -72,8 +72,8 @@ export function ConfirmHost() {
             ref={confirmRef}
             type="button"
             onClick={() => dismiss(true)}
-            className={`rounded-xl px-3.5 py-2 text-xs font-semibold text-white transition-opacity cursor-pointer ${
-              danger ? 'bg-danger hover:opacity-90' : 'bg-accent-strong hover:opacity-90'
+            className={`rounded-xl px-3.5 py-2 text-xs font-semibold cursor-pointer ${
+              danger ? 'apple-btn-danger' : 'apple-btn-primary'
             }`}
           >
             {request.confirmLabel ?? 'Confirm'}

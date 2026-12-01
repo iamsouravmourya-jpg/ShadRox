@@ -192,7 +192,7 @@ Base core tools load immediately for execution turns; specialized bundles unlock
 | Data Type | Destination | Notes |
 |---|---|---|
 | Project files & `.env*` secrets | Nowhere (stays on local disk) | No ShadRox cloud sync; `.env*` secret values are masked (`<set>`/`<empty>`) before context assembly |
-| Prompt + selected context | Your configured AI provider only | Compact repo map, explicitly read/`@`-attached files, rules (`SHADROX.md`, `AGENTS.md`, `.cursorrules`), trimmed to <= 90 messages |
+| Prompt + selected context | Your configured AI provider only | Compact **OryTree** repo map (feature-grouped), explicitly read/`@`-attached files, rules (`SHADROX.md`, `AGENTS.md`, `.cursorrules`), trimmed to <= 90 messages |
 | Provider API key | Direct to your configured provider | Encrypted on desktop via OS `safeStorage`; never sent to ShadRox |
 | Account profile | Supabase (Auth only) | Email, name, avatar, version, platform — zero code or prompts |
 | Feedback submission | Maintainer's private Google Sheet | Triggered only when clicking **Send** in the Feedback drawer (`kind`, `message`, server timestamp) |
@@ -234,7 +234,6 @@ Requires **Node.js 22.12+**, npm, and Supabase env keys in `.env` (copy `.env.ex
 | `npm run verify:proofs` | Verify Ed25519-signed command proof ledgers offline |
 | `npm run build:desktop` | Stage hardened desktop build (`vite-plugin-javascript-obfuscator` + Bytenode `.jsc`) |
 | `npm run dist:win` / `npm run dist:mac` | Package Windows NSIS installer or macOS DMG in `dist_desktop/` |
-| `npm run dev:landing` | Run the separate Next.js site in `landing/` |
 
 ```text
 electron/    Main process: IPC, consent, command risk tiers, preview runtime, terminal PTY, MCP, proofs

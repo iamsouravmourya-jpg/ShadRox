@@ -477,8 +477,8 @@ export const PreviewPane = memo(function PreviewPane({
                   type="button"
                   onClick={() => onViewportChange(size)}
                   title={`${size.charAt(0).toUpperCase() + size.slice(1)} Viewport`}
-                  className={`rounded-md p-1.5 transition-colors cursor-pointer ${
-                    isActive ? 'bg-accent-strong text-white' : 'text-ink-4 hover:text-ink'
+                  className={`rounded-md p-1.5 cursor-pointer ${
+                    isActive ? 'apple-btn-primary' : 'apple-btn-icon text-ink-4 hover:text-ink'
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5" />

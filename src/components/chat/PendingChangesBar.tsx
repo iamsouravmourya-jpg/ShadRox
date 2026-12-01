@@ -119,7 +119,7 @@ export function PendingChangesBar({ workspaceId, onOpenFile, onNotify }: Pending
             type="button"
             disabled={busyAll || Boolean(busyPath)}
             onClick={handleRejectAll}
-            className="inline-flex items-center gap-1 rounded-md border border-line bg-base px-2 py-0.5 text-[10.5px] font-medium text-ink-2 transition-colors hover:border-danger/40 hover:text-danger disabled:opacity-40 cursor-pointer"
+            className="apple-btn inline-flex items-center gap-1 rounded-md bg-base px-2 py-0.5 text-[10.5px] font-medium text-ink-2 hover:border-danger/40 hover:text-danger disabled:opacity-40 cursor-pointer"
           >
             <X className="h-3 w-3" />
             Reject All
@@ -128,7 +128,7 @@ export function PendingChangesBar({ workspaceId, onOpenFile, onNotify }: Pending
             type="button"
             disabled={busyAll || Boolean(busyPath)}
             onClick={() => void handleAcceptAll()}
-            className="inline-flex items-center gap-1 rounded-md bg-accent px-2.5 py-0.5 text-[10.5px] font-semibold text-white transition-colors hover:bg-accent/90 disabled:opacity-40 cursor-pointer"
+            className="apple-btn-primary inline-flex items-center gap-1 rounded-md px-2.5 py-0.5 text-[10.5px] font-semibold disabled:opacity-40 cursor-pointer"
           >
             {busyAll ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
             Accept All
@@ -171,7 +171,7 @@ export function PendingChangesBar({ workspaceId, onOpenFile, onNotify }: Pending
                     onClick={() => handleRejectOne(entry.path)}
                     aria-label={`Reject ${entry.path}`}
                     title={`Reject ${entry.path}`}
-                    className="rounded border border-line bg-base p-0.5 text-ink-3 transition-colors hover:border-danger/40 hover:text-danger disabled:opacity-40 cursor-pointer"
+                    className="apple-btn-icon rounded border border-line bg-base p-0.5 text-ink-3 hover:border-danger/40 hover:text-danger disabled:opacity-40 cursor-pointer"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -181,7 +181,7 @@ export function PendingChangesBar({ workspaceId, onOpenFile, onNotify }: Pending
                     onClick={() => void handleAcceptOne(entry.path)}
                     aria-label={`Accept ${entry.path}`}
                     title={`Accept ${entry.path}`}
-                    className="rounded border border-accent-line bg-accent-soft p-0.5 text-accent transition-colors hover:bg-accent hover:text-white disabled:opacity-40 cursor-pointer"
+                    className="apple-btn-secondary rounded p-0.5 text-accent hover:bg-accent hover:text-white disabled:opacity-40 cursor-pointer"
                   >
                     {busyPath === entry.path ? (
                       <Loader2 className="h-3 w-3 animate-spin" />

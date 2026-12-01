@@ -70,7 +70,7 @@ export function StreamingResponseFooter({
         <button
           type="button"
           onClick={onStop}
-          className="flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-danger/30 bg-danger/10 px-2 py-0.5 text-[10px] font-medium text-danger transition-colors hover:bg-danger/15"
+          className="apple-btn-danger flex shrink-0 cursor-pointer items-center gap-1 rounded-lg px-2.5 py-0.5 text-[10px] font-semibold"
         >
           <Square className="h-2.5 w-2.5 fill-current" />
           Stop
@@ -103,7 +103,7 @@ export function OrchestrationCard({
       : null;
 
   return (
-    <div className="mb-3 rounded-xl border border-line bg-surface-2/70 p-3 text-[11.5px]">
+    <div className="mb-3 rounded-2xl border border-line-2/80 bg-surface-2/75 p-3.5 text-[11.5px] shadow-[inset_0_1px_0_var(--btn-highlight),var(--shadow-panel)] backdrop-blur-md">
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <span className="grid size-6 shrink-0 place-items-center rounded-lg border border-accent-line bg-accent-soft">
@@ -131,7 +131,7 @@ export function OrchestrationCard({
                 type="button"
                 onClick={onPause}
                 title="Pause at the next milestone. The run keeps its progress and can be resumed."
-                className="flex cursor-pointer items-center gap-1 rounded-md border border-cool/30 bg-surface px-2 py-0.5 text-[10px] font-medium text-cool transition-colors hover:bg-cool-soft"
+                className="apple-btn flex cursor-pointer items-center gap-1 rounded-lg bg-surface px-2.5 py-0.5 text-[10px] font-medium text-cool"
               >
                 <Pause className="h-2.5 w-2.5" />
                 Pause
@@ -140,7 +140,7 @@ export function OrchestrationCard({
             <button
               type="button"
               onClick={onStop}
-              className="flex cursor-pointer items-center gap-1 rounded-md border border-danger/30 bg-danger/10 px-2 py-0.5 text-[10px] font-medium text-danger transition-colors hover:bg-danger/15"
+              className="apple-btn-danger flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-0.5 text-[10px] font-semibold"
             >
               <Square className="h-2.5 w-2.5 fill-current" />
               Stop
@@ -152,7 +152,7 @@ export function OrchestrationCard({
             type="button"
             onClick={() => onResume(message.id)}
             title="Continue from the milestone this run paused at. Already-passed milestones are not paid for again."
-            className="flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-ok/30 bg-ok/10 px-2 py-0.5 text-[10px] font-medium text-ok transition-colors hover:bg-ok/15"
+            className="apple-btn flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border-ok/30 bg-ok/15 px-2.5 py-0.5 text-[10px] font-semibold text-ok"
           >
             <Play className="h-2.5 w-2.5 fill-current" />
             Resume
@@ -272,7 +272,7 @@ export function ThinkingStatus({ reasoning, streaming, durationMs }: { reasoning
 
   return (
     <div
-      className="mb-3 rounded-xl border border-line bg-surface-2/80 px-3.5 py-2.5 text-[11px] shadow-xs"
+      className="mb-3 rounded-2xl border border-line-2/80 bg-surface-2/75 px-3.5 py-2.5 text-[11px] shadow-[inset_0_1px_0_var(--btn-highlight)] backdrop-blur-md"
       title="Provider reasoning is not displayed."
     >
       <div className="flex min-w-0 items-center gap-2">
@@ -516,11 +516,11 @@ function ToolStepRow({
       <button
         type="button"
         onClick={() => setOpen((prev) => !prev)}
-        className="flex w-full cursor-pointer items-center justify-between gap-2 px-2 py-1.5 text-left text-[11px] transition-colors hover:bg-surface"
+        className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-[11px] transition-colors hover:bg-surface/80"
       >
         <div className="flex min-w-0 items-center gap-2">
           <StageIcon className={`h-3.5 w-3.5 shrink-0 ${config.tone}`} />
-          <span className={`shrink-0 font-mono text-[9.5px] font-semibold uppercase tracking-wider ${config.tone}`}>
+          <span className={`shrink-0 rounded-md border border-line bg-surface px-1.5 py-0.5 font-mono text-[9.5px] font-semibold uppercase tracking-wider shadow-[inset_0_1px_0_var(--btn-highlight)] ${config.tone}`}>
             {config.label}
           </span>
           <span className="truncate font-mono text-[11px] text-ink-2" title={safeLabel}>
@@ -636,17 +636,17 @@ export function ToolActivityFeed({
     : formatToolDuration(summary.totalDurationMs);
 
   return (
-    <div className="mb-3 overflow-hidden rounded-xl border border-line bg-surface-2/70 text-[11px]">
+    <div className="mb-3 overflow-hidden rounded-2xl border border-line-2/80 bg-surface-2/70 text-[11px] shadow-[inset_0_1px_0_var(--btn-highlight),var(--shadow-panel)] backdrop-blur-md">
       <button
         type="button"
         onClick={() => setExpanded((prev) => !prev)}
-        className="flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-2 text-left transition-colors hover:bg-surface-2"
+        className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors hover:bg-surface-2"
       >
         <div className="flex min-w-0 items-center gap-2">
-          <span className="grid size-5 shrink-0 place-items-center rounded-md border border-line bg-surface text-accent">
+          <span className="grid size-6 shrink-0 place-items-center rounded-lg border border-line-2 bg-surface text-accent shadow-[inset_0_1px_0_var(--btn-highlight),0_1px_2px_rgba(0,0,0,0.2)]">
             {streaming ? <Loader2 className="h-3 w-3 animate-spin" /> : <ListTree className="h-3 w-3" />}
           </span>
-          <span className="truncate font-medium text-ink">
+          <span className="truncate font-semibold tracking-[-0.01em] text-ink">
             {streaming ? 'Working' : 'Operations'} · {summary.total} step{summary.total === 1 ? '' : 's'}
           </span>
           {!streaming && summary.failed > 0 && (
@@ -820,7 +820,7 @@ export function TaskPlanView({ plan, streaming, approval, onApprove, onReject }:
   const percent = total > 0 ? Math.round((completed / total) * 100) : 0;
 
   return (
-    <div className="mb-3 rounded-xl border border-line bg-surface-2/70 p-3 text-[11.5px]">
+    <div className="mb-3 rounded-2xl border border-line-2/80 bg-surface-2/75 p-3.5 text-[11.5px] shadow-[inset_0_1px_0_var(--btn-highlight),var(--shadow-panel)] backdrop-blur-md">
       <div className="mb-2 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <ListTree className="h-3.5 w-3.5 text-accent" />
@@ -891,8 +891,8 @@ export function TaskPlanView({ plan, streaming, approval, onApprove, onReject }:
       </ul>
 
       {approval && (approval.status === 'pending' || approval.status === 'required') && (
-        <div className="mt-3 rounded-lg border border-accent-line bg-accent-soft p-2.5">
-          <div className="mb-1 flex items-center gap-1.5 text-xs font-medium text-accent">
+        <div className="mt-3 rounded-xl border border-accent-line bg-accent-soft/80 p-3 shadow-[inset_0_1px_0_var(--btn-highlight)]">
+          <div className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-accent">
             <Sparkles className="h-3.5 w-3.5 text-accent" />
             <span>Review proposed plan changes</span>
           </div>
@@ -904,7 +904,7 @@ export function TaskPlanView({ plan, streaming, approval, onApprove, onReject }:
           {approval.targetFiles && approval.targetFiles.length > 0 && (
             <div className="mb-2.5 flex flex-wrap gap-1">
               {approval.targetFiles.map((file) => (
-                <span key={file} className="rounded border border-accent-line bg-surface px-1.5 py-0.5 font-mono text-[9.5px] text-accent">
+                <span key={file} className="rounded-md border border-accent-line bg-surface px-1.5 py-0.5 font-mono text-[9.5px] text-accent">
                   {file}
                 </span>
               ))}
@@ -914,7 +914,7 @@ export function TaskPlanView({ plan, streaming, approval, onApprove, onReject }:
             <button
               type="button"
               onClick={onApprove}
-              className="flex cursor-pointer items-center gap-1.5 rounded-md bg-accent-strong px-3 py-1 text-xs font-semibold text-white transition-opacity hover:opacity-90"
+              className="apple-btn-primary flex cursor-pointer items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
             >
               <Check className="h-3.5 w-3.5" />
               Accept proposed changes
@@ -922,7 +922,7 @@ export function TaskPlanView({ plan, streaming, approval, onApprove, onReject }:
             <button
               type="button"
               onClick={onReject}
-              className="flex cursor-pointer items-center gap-1 rounded-md border border-line-2 bg-surface px-2.5 py-1 text-xs text-ink-2 transition-colors hover:text-ink"
+              className="apple-btn flex cursor-pointer items-center gap-1 rounded-xl bg-surface px-3 py-1.5 text-xs font-medium text-ink-2 hover:text-ink"
             >
               <X className="h-3.5 w-3.5" />
               Reject proposed changes

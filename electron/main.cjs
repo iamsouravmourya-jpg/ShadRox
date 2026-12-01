@@ -430,6 +430,7 @@ app.whenReady().then(async () => {
   gitService.locateGitExecutable();
   workspaceService.registerWorkspaceHandlers();
   registerTerminalAndJobHandlers({
+    ipcMain,
     dialog,
     shell,
     handleMachineSensitive,

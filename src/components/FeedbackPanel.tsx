@@ -143,7 +143,7 @@ export function FeedbackPanel({ isOpen, onClose }: { isOpen: boolean; onClose: (
               onClick={onClose}
               title="Close feedback (Esc)"
               aria-label="Close feedback"
-              className="flex shrink-0 cursor-pointer items-center rounded-md p-1 text-ink-4 transition-colors hover:bg-overlay-2 hover:text-ink"
+              className="apple-btn-icon flex shrink-0 cursor-pointer items-center rounded-md border border-transparent p-1 text-ink-4 hover:border-line hover:bg-overlay-2 hover:text-ink"
             >
               <X className="h-4 w-4" />
             </button>
@@ -164,10 +164,10 @@ export function FeedbackPanel({ isOpen, onClose }: { isOpen: boolean; onClose: (
                       cancelPendingReset();
                       setKind(id);
                     }}
-                    className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs transition-all duration-150 active:scale-[0.98] ${
+                    className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium ${
                       selected
-                        ? 'border-accent-line bg-accent-soft text-accent'
-                        : 'border-line text-ink-3 hover:border-line-2 hover:text-ink-2'
+                        ? 'apple-btn-secondary text-accent'
+                        : 'apple-btn bg-overlay text-ink-3 hover:text-ink-2'
                     }`}
                   >
                     <Icon className="h-3.5 w-3.5" />

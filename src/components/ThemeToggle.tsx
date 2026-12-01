@@ -19,7 +19,7 @@ export function ThemeToggle({ className = '' }: { className?: string }) {
       onClick={cycleThemeMode}
       title={`${LABEL[mode]} — click for ${LABEL[next].toLowerCase()}`}
       aria-label={`Theme: ${LABEL[mode]}. Switch to ${LABEL[next].toLowerCase()}.`}
-      className={`inline-flex size-8 items-center justify-center rounded-full border border-line bg-overlay text-ink-3 transition-colors hover:border-accent-line hover:text-accent cursor-pointer ${className}`}
+      className={`apple-btn inline-flex size-8 items-center justify-center rounded-full bg-overlay text-ink-3 hover:border-accent-line hover:text-accent cursor-pointer ${className}`}
     >
       <Icon className="size-4" strokeWidth={1.75} />
     </button>

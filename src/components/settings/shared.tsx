@@ -6,16 +6,16 @@ export const inputClass =
   'w-full rounded-xl border border-line bg-overlay px-3 py-2 text-xs font-mono text-ink outline-none transition-colors placeholder:text-ink-5 focus:border-accent-line';
 
 export const primaryButtonClass =
-  'inline-flex items-center justify-center gap-1.5 rounded-xl bg-accent-strong px-3 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40';
+  'apple-btn-primary inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold cursor-pointer disabled:cursor-not-allowed disabled:opacity-40';
 
 export const secondaryButtonClass =
-  'inline-flex items-center justify-center gap-1.5 rounded-xl border border-accent-line bg-accent-soft px-3 py-2 text-xs text-accent transition-colors hover:bg-accent/20 disabled:cursor-not-allowed disabled:opacity-40';
+  'apple-btn-secondary inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium text-accent cursor-pointer disabled:cursor-not-allowed disabled:opacity-40';
 
 export const ghostButtonClass =
-  'inline-flex items-center justify-center gap-1.5 rounded-xl border border-line px-3 py-2 text-xs text-ink-3 transition-colors hover:border-line-2 hover:text-ink disabled:cursor-not-allowed disabled:opacity-40';
+  'apple-btn inline-flex items-center justify-center gap-1.5 rounded-xl bg-overlay px-3 py-2 text-xs font-medium text-ink-3 hover:text-ink cursor-pointer disabled:cursor-not-allowed disabled:opacity-40';
 
 export const dangerIconButtonClass =
-  'inline-flex items-center justify-center rounded-lg border border-line p-1.5 text-ink-4 transition-colors hover:border-danger/40 hover:text-danger disabled:cursor-not-allowed disabled:opacity-40';
+  'apple-btn-icon inline-flex items-center justify-center rounded-lg border border-line bg-overlay p-1.5 text-ink-4 hover:border-danger/40 hover:text-danger cursor-pointer disabled:cursor-not-allowed disabled:opacity-40';
 
 export function Card({ children, className = '' }: { children: ReactNode; className?: string }) {
   return (

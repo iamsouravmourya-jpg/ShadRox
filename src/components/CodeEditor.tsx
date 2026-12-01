@@ -444,7 +444,7 @@ export function PathPromptDialog({
           <button
             type="button"
             onClick={onCancel}
-            className="rounded-xl border border-line-2 bg-overlay px-3.5 py-2 text-xs font-medium text-ink-3 transition-colors hover:bg-overlay-2 hover:text-ink cursor-pointer"
+            className="apple-btn rounded-xl bg-overlay px-3.5 py-2 text-xs font-medium text-ink-3 hover:text-ink cursor-pointer"
           >
             Cancel
           </button>
@@ -452,7 +452,7 @@ export function PathPromptDialog({
             type="button"
             onClick={submit}
             disabled={!value.trim()}
-            className="rounded-xl bg-accent-strong px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:opacity-90 disabled:opacity-40 cursor-pointer"
+            className="apple-btn-primary rounded-xl px-3.5 py-2 text-xs font-semibold disabled:opacity-40 cursor-pointer"
           >
             {request.confirmLabel}
           </button>
@@ -1451,7 +1451,7 @@ export function CodeEditor({
                 type="button"
                 onClick={handleFormat}
                 title="Format Code"
-                className="flex items-center gap-1 rounded-lg border border-line px-2 py-1 text-[11px] text-ink-3 transition-colors hover:border-line-2 hover:text-ink cursor-pointer"
+                className="apple-btn flex items-center gap-1 rounded-lg bg-overlay px-2 py-1 text-[11px] font-medium text-ink-3 hover:text-ink cursor-pointer"
               >
                 <Sparkles className="w-3.5 h-3.5 text-accent" />
                 <span className="hidden lg:inline">Format</span>
@@ -1464,7 +1464,7 @@ export function CodeEditor({
                   onClick={onSaveAll}
                   disabled={!isDirty || isSaving}
                   title="Save changes to disk (Ctrl+S)"
-                  className="flex items-center gap-1 rounded-lg bg-accent-strong px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:opacity-90 disabled:opacity-30 disabled:hover:bg-accent-strong cursor-pointer"
+                  className="apple-btn-primary flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold disabled:opacity-30 disabled:shadow-none cursor-pointer"
                 >
                   {isSaving ? <Loader2 className="w-3 h-3 animate-spin" /> : <Save className="w-3 h-3" />}
                   Save

@@ -79,12 +79,14 @@ const GrantTokensSchema = z.object({
 });
 
 const ResetUsageSchema = z.object({
-  reason: z.string().trim().min(3, 'Reason is required.').max(240)
+  reason: z.string().trim().min(3, 'Reason is required.').max(240),
+  ...TwoFactorFields
 });
 
 const BlockUserSchema = z.object({
   blocked: z.boolean(),
-  reason: z.string().trim().max(240).optional()
+  reason: z.string().trim().max(240).optional(),
+  ...TwoFactorFields
 });
 
 const ChangeRoleSchema = z.object({
@@ -111,7 +113,8 @@ const UpdateModelSchema = z.object({
   enabled: z.boolean().optional(),
   ratePerM: z.number().min(0).max(10_000).optional(),
   cachedRatePerM: z.number().min(0).max(10_000).nullable().optional(),
-  heavySharePct: z.number().int().min(0).max(100).optional()
+  heavySharePct: z.number().int().min(0).max(100).optional(),
+  ...TwoFactorFields
 });
 
 const UpsertPlanSchema = z.object({
@@ -128,7 +131,8 @@ const UpsertPlanSchema = z.object({
   byokAllowed: z.boolean().default(true),
   agentsAllowed: z.boolean().default(false),
   teamAllowed: z.boolean().default(false),
-  active: z.boolean().default(true)
+  active: z.boolean().default(true),
+  ...TwoFactorFields
 });
 
 const UpdateSettingsSchema = z.object({
@@ -137,11 +141,13 @@ const UpdateSettingsSchema = z.object({
   starterCheckoutEnabled: z.boolean().optional(),
   byokEnabled: z.boolean().optional(),
   globalRateLimitPerMin: z.number().int().min(10).max(10_000).optional(),
-  burnAlertThresholdInr: z.number().min(10).max(10_000).optional()
+  burnAlertThresholdInr: z.number().min(10).max(10_000).optional(),
+  ...TwoFactorFields
 });
 
 const ReviewTokenSchema = z.object({
-  ttlSeconds: z.number().int().min(300).max(86_400).optional().default(7200)
+  ttlSeconds: z.number().int().min(300).max(86_400).optional().default(7200),
+  ...TwoFactorFields
 });
 
 export async function adminBootstrapStatusHandler(_req: ApiRequest, res: ApiResponse): Promise<void> {
@@ -229,6 +235,18 @@ export async function adminCreateReviewTokenHandler(req: ApiRequest, res: ApiRes
       sendError(res, 400, 'Invalid review link TTL.', 'INVALID_INPUT');
       return;
     }
+
+    const twoFa = await verifyAdminTwoFactor({
+      userId: admin.actorId,
+      totpCode: parsed.data.totpCode,
+      emailOtp: parsed.data.emailOtp,
+      challengeToken: parsed.data.challengeToken
+    });
+    if ('error' in twoFa) {
+      sendError(res, 403, twoFa.error, 'TWO_FACTOR_REQUIRED');
+      return;
+    }
+
     const issued = signReadOnlyReviewToken({
       issuedByUserId: admin.actorId,
       issuedByEmail: admin.actorEmail,
@@ -414,6 +432,18 @@ export async function adminResetUsageHandler(req: ApiRequest, res: ApiResponse, 
       sendError(res, 400, parsed.error.issues[0]?.message || 'Reason is required.', 'INVALID_INPUT');
       return;
     }
+
+    const twoFa = await verifyAdminTwoFactor({
+      userId: admin.actorId,
+      totpCode: parsed.data.totpCode,
+      emailOtp: parsed.data.emailOtp,
+      challengeToken: parsed.data.challengeToken
+    });
+    if ('error' in twoFa) {
+      sendError(res, 403, twoFa.error, 'TWO_FACTOR_REQUIRED');
+      return;
+    }
+
     const updated = await resetUserUsage({ userId, reason: parsed.data.reason, actor: admin });
     if (!updated) {
       sendError(res, 404, 'User not found.', 'NOT_FOUND');
@@ -437,6 +467,18 @@ export async function adminBlockUserHandler(req: ApiRequest, res: ApiResponse, u
       sendError(res, 400, 'Invalid block status payload.', 'INVALID_INPUT');
       return;
     }
+
+    const twoFa = await verifyAdminTwoFactor({
+      userId: admin.actorId,
+      totpCode: parsed.data.totpCode,
+      emailOtp: parsed.data.emailOtp,
+      challengeToken: parsed.data.challengeToken
+    });
+    if ('error' in twoFa) {
+      sendError(res, 403, twoFa.error, 'TWO_FACTOR_REQUIRED');
+      return;
+    }
+
     if (userId === admin.actorId && parsed.data.blocked) {
       sendError(res, 400, 'You cannot block your own active admin account.', 'SELF_ACTION_DENIED');
       return;
@@ -698,9 +740,17 @@ export async function adminModelUpdateHandler(req: ApiRequest, res: ApiResponse,
       sendError(res, 400, parsed.error.issues[0]?.message || 'Invalid model update.', 'INVALID_INPUT');
       return;
     }
+
+    const { totpCode, emailOtp, challengeToken, ...modelFields } = parsed.data;
+    const twoFa = await verifyAdminTwoFactor({ userId: admin.actorId, totpCode, emailOtp, challengeToken });
+    if ('error' in twoFa) {
+      sendError(res, 403, twoFa.error, 'TWO_FACTOR_REQUIRED');
+      return;
+    }
+
     const updated = await updateModelConfig({
       modelId,
-      ...parsed.data,
+      ...modelFields,
       actor: admin
     });
     if (!updated) {
@@ -738,8 +788,16 @@ export async function adminPlanUpsertHandler(req: ApiRequest, res: ApiResponse, 
       sendError(res, 400, parsed.error.issues[0]?.message || 'Invalid plan payload.', 'INVALID_INPUT');
       return;
     }
+
+    const { totpCode, emailOtp, challengeToken, ...planFields } = parsed.data;
+    const twoFa = await verifyAdminTwoFactor({ userId: admin.actorId, totpCode, emailOtp, challengeToken });
+    if ('error' in twoFa) {
+      sendError(res, 403, twoFa.error, 'TWO_FACTOR_REQUIRED');
+      return;
+    }
+
     const plan = await upsertPlan({
-      ...parsed.data,
+      ...planFields,
       actor: admin
     });
     sendJson(res, 200, { ok: true, plan });
@@ -813,7 +871,15 @@ export async function adminSettingsUpdateHandler(req: ApiRequest, res: ApiRespon
       sendError(res, 400, parsed.error.issues[0]?.message || 'Invalid settings update.', 'INVALID_INPUT');
       return;
     }
-    const settings = await updateFeatureFlagsSettings(parsed.data, admin);
+
+    const { totpCode, emailOtp, challengeToken, ...settingsFields } = parsed.data;
+    const twoFa = await verifyAdminTwoFactor({ userId: admin.actorId, totpCode, emailOtp, challengeToken });
+    if ('error' in twoFa) {
+      sendError(res, 403, twoFa.error, 'TWO_FACTOR_REQUIRED');
+      return;
+    }
+
+    const settings = await updateFeatureFlagsSettings(settingsFields, admin);
     sendJson(res, 200, { ok: true, settings });
   } catch (error) {
     if (sendIfRejected(res, error)) return;

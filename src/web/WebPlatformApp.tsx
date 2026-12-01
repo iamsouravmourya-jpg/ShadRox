@@ -6,7 +6,7 @@ import { WebNavbar } from './components/WebNavbar';
 import { AuthView } from './pages/AuthView';
 import { DashboardBillingView } from './pages/DashboardBillingView';
 import { DownloadView } from './pages/DownloadView';
-import { LandingView } from './pages/LandingView';
+import { LandingView, type LandingPage } from './pages/LandingView';
 import { AdminConsoleView } from './admin/AdminConsoleView';
 
 interface WebPlatformAppProps {
@@ -17,6 +17,17 @@ function normalizePath(pathname: string): string {
   const clean = pathname.replace(/\/+$/, '') || '/';
   return clean;
 }
+
+const LANDING_ROUTES: Record<string, LandingPage> = {
+  '/': 'home',
+  '/features': 'features',
+  '/how-it-works': 'how-it-works',
+  '/pricing': 'pricing',
+  '/privacy': 'privacy',
+  '/beta-terms': 'beta-terms',
+  '/releases': 'releases',
+  '/faq': 'home'
+};
 
 export function WebPlatformApp({ onOpenWebIde }: WebPlatformAppProps) {
   const [path, setPath] = useState<string>(() => normalizePath(window.location.pathname));
@@ -99,6 +110,8 @@ export function WebPlatformApp({ onOpenWebIde }: WebPlatformAppProps) {
   const isDashboardRoute =
     path === '/dashboard' || path === '/billing';
 
+  const landingPage = LANDING_ROUTES[path];
+
   return (
     <div className="flex min-h-screen flex-col bg-base text-ink">
       <WebNavbar
@@ -129,6 +142,8 @@ export function WebPlatformApp({ onOpenWebIde }: WebPlatformAppProps) {
             onRefresh={account.refresh}
             onNavigate={navigate}
           />
+        ) : landingPage ? (
+          <LandingView page={landingPage} onNavigate={navigate} />
         ) : (
           <LandingView onNavigate={navigate} />
         )}

@@ -598,6 +598,17 @@ export interface DesktopAuthResult {
   error?: string;
 }
 
+export interface CommandApprovalRequest {
+  id: string;
+  workspaceId: string;
+  command: string;
+  cwd: string;
+  riskNotice?: string;
+  tier?: string;
+  dangerousReasons?: string[];
+  outOfRootPaths?: string[];
+}
+
 export interface ShadRoxDesktopAPI {
   platform: string;
   openFolder: () => Promise<DesktopWorkspace | null>;
@@ -649,6 +660,8 @@ export interface ShadRoxDesktopAPI {
    * command and still defaults to blocking, so it informs the decision only.
    */
   runCommand: (workspaceId: string, command: string, riskNotice?: string) => Promise<DesktopCommandResult>;
+  onCommandApprovalRequest?: (listener: (request: CommandApprovalRequest) => void) => () => void;
+  respondCommandApproval?: (id: string, approved: boolean) => void;
   /**
    * Persist and restore large (>1.5 MB) workspace index snapshots in Electron
    * userData storage (allowlisted to semantic-index and ory-tags).

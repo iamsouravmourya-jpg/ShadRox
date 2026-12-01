@@ -26,13 +26,16 @@ import {
   Image,
   Search,
   Send,
+  ShieldAlert,
   Sparkles,
   Square,
+  Terminal,
   Undo2,
   Wand2,
   X,
   Zap
 } from 'lucide-react';
+import type { CommandApprovalRequest } from '../lib/desktop';
 import { maskFileWrites, renderMarkdownContent, type PatchWriteOutcome } from '../lib/markdown';
 import { type ModelInfo, type ModelTier } from '../lib/providers';
 import { computeHunks, groupedHunkId, hunkStats } from '../lib/editor/hunks';
@@ -191,6 +194,9 @@ interface ChatPanelProps {
   askUserPrompt?: { id: string; question: string; options: string[] } | null;
   /** answer=null dismisses the question (the agent proceeds with a stated assumption). */
   onAnswerAskUser?: (id: string, answer: string | null) => void;
+  /** Pending command execution request surfaced in-chat for 1-click approval. */
+  commandApproval?: CommandApprovalRequest | null;
+  onRespondCommandApproval?: (id: string, approved: boolean) => void;
   /** Optional server-synced Free BYOK / Starter entitlement summary. */
   entitlement?: EntitlementSummary | null;
   onUpgradePlan?: () => void;
@@ -467,6 +473,8 @@ export function ChatPanel({
   activeStatusMessage = null,
   askUserPrompt = null,
   onAnswerAskUser,
+  commandApproval = null,
+  onRespondCommandApproval,
   entitlement = null,
   onUpgradePlan
 }: ChatPanelProps) {
@@ -906,10 +914,10 @@ export function ChatPanel({
           ref={modelTriggerRef}
           onClick={() => setIsModelMenuOpen((open) => !open)}
           title={activeModel ? activeModel.label : 'Select Model or add an API key'}
-          className={`flex min-w-0 flex-1 items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-colors cursor-pointer ${
+          className={`flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs cursor-pointer ${
             isModelMenuOpen
-              ? 'border-accent-line bg-accent-soft text-ink'
-              : 'border-line bg-surface text-ink hover:border-line-2 hover:bg-surface-2'
+              ? 'apple-btn-secondary text-ink'
+              : 'apple-btn bg-surface text-ink hover:bg-surface-2'
           }`}
         >
           <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
@@ -925,10 +933,10 @@ export function ChatPanel({
             type="button"
             onClick={() => onOpenSettings('CHAT')}
             title="ShadRox bills nothing — every token is paid to the provider key you saved in Settings."
-            className={`flex h-7 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2 text-[10.5px] font-medium tracking-wide transition-colors cursor-pointer ${
+            className={`flex h-7 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[10.5px] font-medium tracking-wide cursor-pointer ${
               hasKey
-                ? 'border-line bg-surface text-ink-3 hover:border-line-2 hover:text-ink'
-                : 'border-accent-line bg-accent-soft text-accent hover:bg-accent-strong/20'
+                ? 'apple-btn bg-surface text-ink-3 hover:text-ink'
+                : 'apple-btn-secondary text-accent'
             }`}
           >
             <KeyRound className="w-3 h-3 shrink-0" />
@@ -941,9 +949,9 @@ export function ChatPanel({
               onClick={() => setIsContextOpen((open) => !open)}
               aria-label="What the model can see"
               title="What the model can see: repo map, retrieval mode and pinned context"
-              className={`flex h-7 w-7 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+              className={`apple-btn-icon flex h-7 w-7 items-center justify-center rounded-lg border cursor-pointer ${
                 isContextOpen
-                  ? 'border-accent-line bg-accent-soft text-accent'
+                  ? 'apple-btn-secondary text-accent'
                   : 'border-transparent text-ink-4 hover:border-line hover:bg-surface-2 hover:text-ink'
               }`}
             >
@@ -1262,13 +1270,15 @@ export function ChatPanel({
             )}
 
             {message.role === 'user' ? (
-              <div className="max-w-[88%] rounded-2xl rounded-br-sm border border-accent-line bg-accent-soft/85 px-3.5 py-2.5 text-[12.5px] text-ink leading-relaxed whitespace-pre-wrap shadow-[0_4px_20px_-8px_var(--glow)]">
+              <div className="max-w-[88%] rounded-[20px] rounded-br-[6px] border border-accent-line bg-gradient-to-b from-[var(--accent-soft)] to-[var(--surface-2)] px-4 py-2.5 text-[12.5px] text-ink leading-relaxed whitespace-pre-wrap shadow-[inset_0_1px_0_var(--btn-highlight),0_6px_20px_-8px_var(--glow)]">
                 {message.content}
               </div>
             ) : (
               <div
-                className={`w-full max-w-[98%] overflow-hidden rounded-2xl border bg-surface/95 shadow-[var(--shadow-panel)] transition-colors ${
-                  message.streaming ? 'border-accent-line shadow-[0_0_24px_-10px_var(--glow)]' : 'border-line'
+                className={`w-full max-w-[98%] overflow-hidden rounded-2xl border bg-surface/95 backdrop-blur-xl transition-colors ${
+                  message.streaming
+                    ? 'border-accent-line shadow-[inset_0_1px_0_var(--btn-highlight),0_0_24px_-10px_var(--glow)]'
+                    : 'border-line-2/80 shadow-[inset_0_1px_0_var(--btn-highlight),var(--shadow-panel)]'
                 }`}
               >
                 {message.streaming && (
@@ -1660,41 +1670,157 @@ export function ChatPanel({
       {/* Input Area & Prompt Box */}
       <div className="shrink-0 border-t border-line bg-base px-3 pb-2.5 pt-2.5">
 
-        {/* ask_user: the tool loop is paused on this question until a pick or dismiss. */}
-        {askUserPrompt && onAnswerAskUser && (
-          <div className="mb-2 rounded-xl border border-accent-line bg-surface px-3 py-2.5 shadow-[var(--shadow-panel)]" role="dialog" aria-label="Agent question">
-            <div className="flex items-start justify-between gap-2">
-              <p className="text-[12px] font-medium leading-snug text-ink">{askUserPrompt.question}</p>
+        {/* In-chat 1-click command approval (no blocking OS popup) */}
+        {commandApproval && onRespondCommandApproval && (
+          <div
+            className={`mb-2.5 overflow-hidden rounded-2xl border backdrop-blur-xl p-3.5 shadow-[inset_0_1px_0_var(--btn-highlight),var(--shadow-panel)] ${
+              commandApproval.tier === 'DANGEROUS'
+                ? 'border-danger/50 bg-danger/10'
+                : 'border-accent-line/80 bg-surface/95'
+            }`}
+            role="dialog"
+            aria-label="Run command"
+          >
+            <div className="flex items-start justify-between gap-2.5">
+              <div className="flex min-w-0 items-center gap-2">
+                <span
+                  className={`grid size-6 shrink-0 place-items-center rounded-lg border shadow-[inset_0_1px_0_var(--btn-highlight)] ${
+                    commandApproval.tier === 'DANGEROUS'
+                      ? 'border-danger/40 bg-danger/15 text-danger'
+                      : 'border-accent-line bg-accent-soft text-accent'
+                  }`}
+                >
+                  {commandApproval.tier === 'DANGEROUS' ? (
+                    <ShieldAlert className="h-3.5 w-3.5" />
+                  ) : (
+                    <Terminal className="h-3.5 w-3.5" />
+                  )}
+                </span>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[12px] font-semibold tracking-tight text-ink">
+                      {commandApproval.tier === 'DANGEROUS'
+                        ? 'Dangerous command — review carefully'
+                        : 'Run terminal command'}
+                    </span>
+                    {commandApproval.tier && (
+                      <span
+                        className={`rounded-md border px-1.5 py-px font-mono text-[9.5px] font-semibold uppercase tracking-wider ${
+                          commandApproval.tier === 'DANGEROUS'
+                            ? 'border-danger/40 bg-danger/15 text-danger'
+                            : 'border-line bg-surface-2 text-ink-3'
+                        }`}
+                      >
+                        {commandApproval.tier}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 truncate font-mono text-[10px] text-ink-4" title={commandApproval.cwd}>
+                    {commandApproval.cwd}
+                  </p>
+                </div>
+              </div>
               <button
                 type="button"
-                onClick={() => onAnswerAskUser(askUserPrompt.id, null)}
-                aria-label="Dismiss question and let the agent decide"
-                className="shrink-0 rounded-md p-0.5 text-ink-4 hover:text-ink cursor-pointer"
+                onClick={() => onRespondCommandApproval(commandApproval.id, false)}
+                aria-label="Cancel command"
+                title="Cancel command"
+                className="apple-btn-icon shrink-0 rounded-lg border border-transparent p-1 text-ink-4 hover:border-line hover:bg-surface-2 hover:text-ink cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
-            <div className="mt-2 flex flex-wrap gap-1.5">
+
+            <pre className="mt-2.5 max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-xl border border-line bg-base/85 px-3 py-2 font-mono text-[11.5px] leading-relaxed text-ink">
+              {commandApproval.command}
+            </pre>
+
+            {commandApproval.riskNotice && (
+              <p className="mt-2 text-[11px] leading-relaxed text-ink-3">
+                {commandApproval.riskNotice}
+              </p>
+            )}
+
+            {commandApproval.dangerousReasons && commandApproval.dangerousReasons.length > 0 && (
+              <div className="mt-2 rounded-lg border border-danger/30 bg-danger/10 px-2.5 py-1.5 text-[10.5px] text-danger">
+                {commandApproval.dangerousReasons.join(' · ')}
+              </div>
+            )}
+
+            <div className="mt-3 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => onRespondCommandApproval(commandApproval.id, false)}
+                className="apple-btn rounded-xl bg-overlay px-3 py-1.5 text-[11.5px] font-medium text-ink-3 hover:text-ink cursor-pointer"
+              >
+                Skip
+              </button>
+              <button
+                type="button"
+                onClick={() => onRespondCommandApproval(commandApproval.id, true)}
+                className={`${
+                  commandApproval.tier === 'DANGEROUS' ? 'apple-btn-danger' : 'apple-btn-primary'
+                } flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-[11.5px] font-semibold cursor-pointer`}
+              >
+                <Play className="h-3 w-3 fill-current" />
+                {commandApproval.tier === 'DANGEROUS' ? 'Run anyway' : 'Run command'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* ask_user: the tool loop is paused on this question until a pick or dismiss. */}
+        {askUserPrompt && onAnswerAskUser && (
+          <div
+            className="mb-2.5 rounded-2xl border border-accent-line/80 bg-surface/95 backdrop-blur-xl p-3.5 shadow-[inset_0_1px_0_var(--btn-highlight),var(--shadow-panel)]"
+            role="dialog"
+            aria-label="Agent question"
+          >
+            <div className="flex items-start justify-between gap-2.5">
+              <div className="flex min-w-0 items-start gap-2">
+                <span className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-lg border border-accent-line bg-accent-soft text-accent shadow-[inset_0_1px_0_var(--btn-highlight)]">
+                  <MessageCircleQuestion className="h-3.5 w-3.5" />
+                </span>
+                <div className="min-w-0">
+                  <span className="block font-mono text-[9.5px] font-semibold uppercase tracking-wider text-accent">
+                    Question for you
+                  </span>
+                  <p className="mt-0.5 text-[12.5px] font-semibold leading-snug text-ink">
+                    {askUserPrompt.question}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onAnswerAskUser(askUserPrompt.id, null)}
+                aria-label="Dismiss question and let the agent decide"
+                title="Dismiss and let ShadRox decide"
+                className="apple-btn-icon shrink-0 rounded-lg border border-transparent p-1 text-ink-4 hover:border-line hover:bg-surface-2 hover:text-ink cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="mt-3 flex flex-wrap gap-2">
               {askUserPrompt.options.map((option) => (
                 <button
                   key={option}
                   type="button"
                   onClick={() => onAnswerAskUser(askUserPrompt.id, option)}
-                  className="rounded-lg border border-accent-line bg-accent-soft px-2.5 py-1 text-[11px] font-medium text-ink hover:bg-accent-strong/20 cursor-pointer"
+                  className="apple-btn-secondary rounded-xl px-3 py-1.5 text-[11.5px] font-medium text-ink hover:text-accent cursor-pointer"
                 >
                   {option}
                 </button>
               ))}
             </div>
-            <p className="mt-1.5 text-[10px] text-ink-4">
-              The agent is paused until you choose. Dismissing lets it proceed with a stated assumption.
+            <p className="mt-2 text-[10.5px] text-ink-4">
+              Pick an option to continue, or dismiss to let ShadRox decide automatically.
             </p>
           </div>
         )}
 
         {/* Live Agent Phase / Activity Status */}
         {activeStatusMessage && (
-          <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-accent-line bg-accent-soft px-2.5 py-1.5 text-[11px] text-accent">
+          <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-accent-line/70 bg-accent-soft/80 px-3 py-1.5 text-[11px] text-accent shadow-[inset_0_1px_0_var(--btn-highlight)] backdrop-blur-md">
             <div className="flex items-center gap-2 min-w-0">
               <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
               <span className="truncate font-mono text-[10.5px] text-accent">
@@ -1705,7 +1831,7 @@ export function ChatPanel({
               <button
                 type="button"
                 onClick={onStop}
-                className="flex items-center gap-1 rounded-md border border-danger/30 px-2 py-0.5 text-[10px] font-medium text-danger hover:bg-danger/10 cursor-pointer shrink-0"
+                className="apple-btn-danger flex items-center gap-1 rounded-lg px-2 py-0.5 text-[10px] font-semibold cursor-pointer shrink-0"
               >
                 <Square className="h-2.5 w-2.5 fill-current" />
                 Stop
@@ -1899,7 +2025,7 @@ export function ChatPanel({
         {/* Prompt Input Box */}
         <div
           ref={composerBoxRef}
-          className="relative rounded-2xl border border-line-2 bg-surface/95 shadow-[var(--shadow-panel)] transition-all focus-within:border-accent-line focus-within:shadow-[0_0_0_1px_var(--accent-line),0_12px_28px_-12px_var(--glow)]"
+          className="relative rounded-2xl border border-line-2 bg-surface/90 backdrop-blur-xl shadow-[inset_0_1px_0_var(--btn-highlight),0_8px_30px_-12px_rgba(0,0,0,0.4)] transition-all focus-within:border-accent-line focus-within:shadow-[inset_0_1px_0_var(--btn-highlight),0_0_0_1px_var(--accent-line),0_12px_32px_-12px_var(--glow)]"
         >
           {skillMatches.length > 0 && (
             <div className="absolute bottom-full left-1 right-1 z-20 mb-2 overflow-hidden rounded-xl border border-line bg-surface py-1 shadow-[var(--shadow-sheet)]">
@@ -1996,7 +2122,7 @@ export function ChatPanel({
               <button
                 type="button"
                 onClick={() => onPermissionModeChange('agent')}
-                className="shrink-0 rounded-md bg-accent-strong px-2 py-0.5 text-[11px] font-semibold text-white transition-opacity hover:opacity-90 cursor-pointer"
+                className="apple-btn-primary shrink-0 rounded-lg px-2.5 py-0.5 text-[11px] font-semibold cursor-pointer"
               >
                 Switch to Code
               </button>
@@ -2071,7 +2197,7 @@ export function ChatPanel({
                         ? 'Plan mode: architecture and planning with you, no code changes'
                         : 'Ask mode: answer questions about the code, no changes'
                   }
-                  className="flex h-6 shrink-0 items-center gap-1 rounded-md border border-line bg-surface-2/80 px-2 text-[11px] font-semibold text-accent transition-colors hover:border-accent-line cursor-pointer"
+                  className="apple-btn flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-surface-2/80 px-2.5 text-[11px] font-semibold text-accent hover:border-accent-line cursor-pointer"
                 >
                   {permissionMode === 'agent' ? (
                     <Code2 className="h-3 w-3 shrink-0" />
@@ -2137,7 +2263,7 @@ export function ChatPanel({
                     ? 'Free · BYOK plan'
                     : 'Token usage (Starter plan)'
                 }
-                className="mr-1 flex shrink-0 items-center gap-1 rounded-md border border-line bg-surface-2/60 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-ink-3 transition-colors hover:text-ink cursor-pointer"
+                className="apple-btn mr-1 flex h-7 shrink-0 items-center gap-1 rounded-lg bg-surface-2/60 px-2 font-mono text-[10px] tabular-nums text-ink-3 hover:text-ink cursor-pointer"
               >
                 <BarChart3 size={11} />
                 {entitlement?.planId === 'free'
@@ -2165,10 +2291,10 @@ export function ChatPanel({
                 onClick={triggerMentionButton}
                 aria-label="Mention file or symbol"
                 title="Mention a file or symbol (@)"
-                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                className={`apple-btn-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border cursor-pointer ${
                   mentionQuery !== null
-                    ? 'bg-accent-soft text-accent'
-                    : 'text-ink-4 hover:bg-overlay hover:text-ink'
+                    ? 'apple-btn-secondary text-accent'
+                    : 'border-transparent text-ink-4 hover:border-line hover:bg-surface-2 hover:text-ink'
                 }`}
               >
                 <AtSign className="h-3.5 w-3.5" />
@@ -2222,7 +2348,7 @@ export function ChatPanel({
                   onClick={() => externalFileInputRef.current?.click()}
                   aria-label="Attach external file"
                   title="Attach external file(s) from your computer"
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-ink-4 hover:bg-overlay hover:text-ink transition-colors cursor-pointer"
+                  className="apple-btn-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-transparent text-ink-4 hover:border-line hover:bg-surface-2 hover:text-ink cursor-pointer"
                 >
                   <Paperclip className="w-3.5 h-3.5" />
                 </button>
@@ -2256,7 +2382,7 @@ export function ChatPanel({
                   onClick={() => imageInputRef.current?.click()}
                   aria-label="Attach one photo"
                   title="Attach one photo"
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-ink-4 hover:bg-overlay hover:text-ink transition-colors cursor-pointer"
+                  className="apple-btn-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-transparent text-ink-4 hover:border-line hover:bg-surface-2 hover:text-ink cursor-pointer"
                 >
                   <Image className="h-3.5 w-3.5" />
                 </button>
@@ -2269,7 +2395,7 @@ export function ChatPanel({
                   disabled={isRefining}
                   aria-label="Refine prompt"
                   title="Refine prompt structure without changing your intent"
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-ink-4 hover:bg-overlay hover:text-accent disabled:opacity-40 transition-colors cursor-pointer"
+                  className="apple-btn-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-transparent text-ink-4 hover:border-line hover:bg-surface-2 hover:text-accent disabled:opacity-40 cursor-pointer"
                 >
                   <Wand2 className="h-3.5 w-3.5" />
                 </button>
@@ -2282,7 +2408,7 @@ export function ChatPanel({
                   onClick={onUndoRefine}
                   aria-label="Restore original prompt"
                   title="Restore the prompt you typed before refining"
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-ink-4 hover:bg-overlay hover:text-ink transition-colors cursor-pointer"
+                  className="apple-btn-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-transparent text-ink-4 hover:border-line hover:bg-surface-2 hover:text-ink cursor-pointer"
                 >
                   <Undo2 className="w-3.5 h-3.5" />
                 </button>
@@ -2298,7 +2424,7 @@ export function ChatPanel({
                     onClick={submitDraft}
                     disabled={!canQueue || queuedMessages.length >= 5}
                     title="Queue this message after the current task"
-                    className="flex h-7 whitespace-nowrap items-center gap-1.5 rounded-lg border border-accent-line px-2.5 text-[11px] font-medium text-accent transition-colors hover:bg-accent-soft disabled:opacity-30 cursor-pointer"
+                    className="apple-btn-secondary flex h-7 whitespace-nowrap items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-medium text-accent disabled:opacity-30 cursor-pointer"
                   >
                     <MessageSquarePlus className="w-3 h-3" />
                     Queue
@@ -2306,7 +2432,7 @@ export function ChatPanel({
                   <button
                     type="button"
                     onClick={onStop}
-                    className="flex h-7 whitespace-nowrap items-center gap-1.5 rounded-lg border border-danger/30 bg-danger/10 px-3 text-[11px] font-medium text-danger transition-colors hover:bg-danger/15 cursor-pointer"
+                    className="apple-btn-danger flex h-7 whitespace-nowrap items-center gap-1.5 rounded-lg px-3 text-[11px] font-semibold cursor-pointer"
                   >
                     <Square className="w-3 h-3 fill-current" />
                     Stop
@@ -2318,7 +2444,7 @@ export function ChatPanel({
                   onClick={submitDraft}
                   disabled={!canSend}
                   title="Send message (Enter)"
-                  className="flex h-7 whitespace-nowrap items-center gap-1.5 rounded-lg bg-accent-strong px-3.5 text-[11px] font-semibold text-white shadow-[0_2px_12px_var(--glow)] transition-all hover:brightness-110 disabled:opacity-35 disabled:shadow-none cursor-pointer"
+                  className="apple-btn-primary flex h-7 whitespace-nowrap items-center gap-1.5 rounded-lg px-3.5 text-[11px] font-semibold disabled:opacity-35 disabled:shadow-none cursor-pointer"
                 >
                   <Send className="w-3 h-3" />
                   Send

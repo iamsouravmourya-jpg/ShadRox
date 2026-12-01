@@ -14,6 +14,10 @@ Legend:
   |     boundary (process / transport)
 ```
 
+> NOTE — Repo Map: ShadRox ke andar ka internal repo map feature **OryTree** ke naam se
+> jaana jaata hai (`buildOryTree` / `renderOryTree` / `classifyOryDomain`, `src/lib/agent/repoMap.ts`).
+> Poora detail section 16 ("ORYTREE — unified RepoMap + Feature-Grouped Architecture Tree") me hai.
+
 ================================================================================
  0. BIG PICTURE — ek prompt ka poora safar (10,000 ft view)
 ================================================================================
@@ -707,10 +711,8 @@ Legend:
             for both semantic-index (semanticIndex.ts) and ory-tags (agent/repoMap.ts),
             hydrated early by useRepoMapFiles (useRepoMap.ts) with per-file FNV-1a validation.
 
-  ── End of file ──
-
 ================================================================================
-19. TEAM REMOVED, SUBAGENTS UNWIRED, BILLING/PLANS UI (2026-11-28)
+ 19. TEAM REMOVED, SUBAGENTS UNWIRED, BILLING/PLANS UI (2026-11-28)
 ================================================================================
   BIG-CHANGE PASS (typecheck + vite build + 2531 tests green, 1 skipped):
 
@@ -739,10 +741,8 @@ Legend:
       "Upgrade plan" button added left of the Auto-apply (auto-save) control in the
         Changes card (ChatPanel.tsx) -> opens the BILLING tab.
 
-  ── End of file ──
-
 ================================================================================
-18. MODE TOGGLE + CROSS-TURN READ CACHE + TIERED VERIFICATION (2026-11-28)
+ 20. MODE TOGGLE + CROSS-TURN READ CACHE + TIERED VERIFICATION (2026-11-28)
 ================================================================================
   THREE SURGICAL IMPROVEMENTS (typecheck + vite build + targeted tests green):
 

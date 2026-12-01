@@ -44,7 +44,7 @@ import type { OutcomeRecord } from './lib/calibratedAuto/types';
 import type { Command } from './lib/commands';
 import { resetProjectRegistry } from './lib/completionTrie';
 import { confirmAction } from './lib/confirm';
-import { getDesktopBridge, type ShadRoxDesktopAPI, type UpdaterStatus } from './lib/desktop';
+import { getDesktopBridge, type CommandApprovalRequest, type ShadRoxDesktopAPI, type UpdaterStatus } from './lib/desktop';
 import { buildTsOverrides, isScriptFilePath } from './lib/diagnostics';
 import { resetRetrievalCaches } from './lib/retrieval';
 import { terminalStateManager } from './lib/terminal/state';
@@ -154,6 +154,7 @@ function IdeWorkspace() {
 
   const [quickOpenMode, setQuickOpenMode] = useState<'files' | 'content' | 'commands' | null>(null);
   const [askUserPrompt, setAskUserPrompt] = useState<AskUserPrompt | null>(null);
+  const [commandApprovals, setCommandApprovals] = useState<CommandApprovalRequest[]>([]);
   const [newFilePathPrompt, setNewFilePathPrompt] = useState<PathPromptRequest | null>(null);
   const [isBetaLogsOpen, setIsBetaLogsOpen] = useState(false);
 
@@ -484,6 +485,22 @@ function IdeWorkspace() {
     else answerPendingQuestion(id, answer);
     setAskUserPrompt(null);
   }, []);
+
+  useEffect(() => {
+    if (!desktop?.onCommandApprovalRequest) return;
+    return desktop.onCommandApprovalRequest((request) => {
+      if (!request || typeof request.id !== 'string') return;
+      setCommandApprovals((prev) => (prev.some((item) => item.id === request.id) ? prev : [...prev, request]));
+    });
+  }, [desktop]);
+
+  const handleRespondCommandApproval = useCallback(
+    (id: string, approved: boolean) => {
+      desktop?.respondCommandApproval?.(id, approved);
+      setCommandApprovals((prev) => prev.filter((item) => item.id !== id));
+    },
+    [desktop]
+  );
 
   useEffect(() => {
     setCodeIntelRoot(workspaceRootPath);
@@ -969,6 +986,8 @@ function IdeWorkspace() {
             onStop={orchestration.handleStopAll}
             askUserPrompt={askUserPrompt}
             onAnswerAskUser={handleAnswerAskUser}
+            commandApproval={commandApprovals[0] ?? null}
+            onRespondCommandApproval={handleRespondCommandApproval}
             onPauseOrchestration={orchestration.handlePauseOrchestration}
             onResumeOrchestration={orchestration.handleResumeOrchestration}
             onClearChat={orchestration.handleClearChat}

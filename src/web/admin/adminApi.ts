@@ -275,10 +275,10 @@ export const adminApi = {
   getSession: (reviewToken?: string | null) =>
     adminFetch<AdminSessionInfo & { ok: boolean }>('/api/admin/session', { method: 'GET' }, reviewToken),
 
-  createReviewToken: (ttlSeconds = 7200) =>
+  createReviewToken: (ttlSeconds = 7200, twoFa: TwoFactorPayload = {}) =>
     adminFetch<{ ok: boolean; reviewToken: string; expiresAt: string; reviewPath: string }>(
       '/api/admin/review-token',
-      { method: 'POST', body: JSON.stringify({ ttlSeconds }) }
+      { method: 'POST', body: JSON.stringify({ ttlSeconds, ...twoFa }) }
     ),
 
   setupTotp: () =>
@@ -356,16 +356,16 @@ export const adminApi = {
       { method: 'POST', body: JSON.stringify(payload) }
     ),
 
-  resetUsage: (userId: string, reason: string) =>
+  resetUsage: (userId: string, reason: string, twoFa: TwoFactorPayload = {}) =>
     adminFetch<{ ok: boolean; entitlement: EntitlementSummary }>(
       `/api/admin/users/${encodeURIComponent(userId)}/reset-usage`,
-      { method: 'POST', body: JSON.stringify({ reason }) }
+      { method: 'POST', body: JSON.stringify({ reason, ...twoFa }) }
     ),
 
-  setUserBlocked: (userId: string, blocked: boolean, reason?: string) =>
+  setUserBlocked: (userId: string, blocked: boolean, reason?: string, twoFa: TwoFactorPayload = {}) =>
     adminFetch<{ ok: boolean; user: WebUser }>(`/api/admin/users/${encodeURIComponent(userId)}/block`, {
       method: 'PATCH',
-      body: JSON.stringify({ blocked, reason })
+      body: JSON.stringify({ blocked, reason, ...twoFa })
     }),
 
   changeUserRole: (userId: string, role: 'user' | 'admin' | 'review', twoFa: TwoFactorPayload) =>
@@ -427,20 +427,21 @@ export const adminApi = {
 
   updateModel: (
     modelId: string,
-    patch: { enabled?: boolean; ratePerM?: number; cachedRatePerM?: number | null; heavySharePct?: number }
+    patch: { enabled?: boolean; ratePerM?: number; cachedRatePerM?: number | null; heavySharePct?: number },
+    twoFa: TwoFactorPayload = {}
   ) =>
     adminFetch<{ ok: boolean; model: AdminModelItem }>(`/api/admin/models/${encodeURIComponent(modelId)}`, {
       method: 'PATCH',
-      body: JSON.stringify(patch)
+      body: JSON.stringify({ ...patch, ...twoFa })
     }),
 
   listPlans: (reviewToken?: string | null) =>
     adminFetch<{ ok: boolean; plans: AdminPlanItem[] }>('/api/admin/plans', { method: 'GET' }, reviewToken),
 
-  upsertPlan: (payload: Omit<AdminPlanItem, 'updatedAt'>) =>
+  upsertPlan: (payload: Omit<AdminPlanItem, 'updatedAt'>, twoFa: TwoFactorPayload = {}) =>
     adminFetch<{ ok: boolean; plan: AdminPlanItem }>('/api/admin/plans', {
       method: 'POST',
-      body: JSON.stringify(payload)
+      body: JSON.stringify({ ...payload, ...twoFa })
     }),
 
   listAuditLogs: (
@@ -472,10 +473,11 @@ export const adminApi = {
       byokEnabled: boolean;
       globalRateLimitPerMin: number;
       burnAlertThresholdInr: number;
-    }>
+    }>,
+    twoFa: TwoFactorPayload = {}
   ) =>
     adminFetch<{ ok: boolean; settings: AdminSettingsPayload }>('/api/admin/settings', {
       method: 'PATCH',
-      body: JSON.stringify(patch)
+      body: JSON.stringify({ ...patch, ...twoFa })
     })
 };

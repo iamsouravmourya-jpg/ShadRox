@@ -48,7 +48,7 @@ export function WorkspaceHeader({
           onClick={onBackToHub}
           title="Back to Workspace Hub"
           aria-label="Back to Workspace Hub"
-          className="p-1.5 rounded-lg border border-transparent text-ink-3 hover:text-ink hover:border-line hover:bg-surface-2 transition-colors cursor-pointer shrink-0"
+          className="apple-btn-icon p-1.5 rounded-lg border border-transparent text-ink-3 hover:text-ink hover:border-line hover:bg-surface-2 cursor-pointer shrink-0"
         >
           <ArrowLeft className="w-4 h-4" />
         </button>
@@ -91,10 +91,10 @@ export function WorkspaceHeader({
             type="button"
             onClick={onToggleAutoSave}
             title="Auto-save to disk on edit"
-            className={`whitespace-nowrap shrink-0 flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[10px] font-medium uppercase tracking-wide transition-all cursor-pointer ${
+            className={`whitespace-nowrap shrink-0 flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[10px] font-medium uppercase tracking-wide cursor-pointer ${
               autoSave
-                ? 'border-accent-line bg-accent-soft text-ink shadow-[0_0_14px_-4px_var(--glow)]'
-                : 'border-line bg-surface-2/60 text-ink-3 hover:border-line-2 hover:text-ink'
+                ? 'apple-btn-secondary text-ink shadow-[0_0_14px_-4px_var(--glow)]'
+                : 'apple-btn bg-surface-2/60 text-ink-3 hover:text-ink'
             }`}
           >
             <span
@@ -111,10 +111,10 @@ export function WorkspaceHeader({
             type="button"
             onClick={onToggleTerminal}
             aria-pressed={isTerminalOpen}
-            className={`whitespace-nowrap shrink-0 flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-all cursor-pointer ${
+            className={`whitespace-nowrap shrink-0 flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
               isTerminalOpen
-                ? 'border-accent-line bg-accent-soft text-accent shadow-[0_0_14px_-4px_var(--glow)]'
-                : 'border-line bg-surface-2/60 text-ink-3 hover:border-line-2 hover:text-ink'
+                ? 'apple-btn-secondary text-accent shadow-[0_0_14px_-4px_var(--glow)]'
+                : 'apple-btn bg-surface-2/60 text-ink-3 hover:text-ink'
             }`}
             title={isTerminalOpen ? 'Close interactive terminal' : 'Open interactive terminal'}
           >
@@ -127,7 +127,7 @@ export function WorkspaceHeader({
           type="button"
           onClick={onOpenFeedback}
           title="Report a bug or request a feature"
-          className="whitespace-nowrap shrink-0 flex items-center gap-1.5 rounded-lg border border-line bg-surface-2/60 px-2.5 py-1 text-[11px] text-ink-3 transition-colors hover:border-accent-line hover:text-accent cursor-pointer"
+          className="apple-btn whitespace-nowrap shrink-0 flex items-center gap-1.5 rounded-lg bg-surface-2/60 px-2.5 py-1 text-[11px] font-medium text-ink-3 hover:border-accent-line hover:text-accent cursor-pointer"
         >
           <Bug className="w-3 h-3" />
           Feedback
@@ -137,9 +137,9 @@ export function WorkspaceHeader({
           onClick={onToggleSettings}
           title={isSettingsOpen ? 'Close settings (Esc)' : 'Settings'}
           aria-label="Settings"
-          className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
+          className={`apple-btn-icon p-1.5 rounded-lg border cursor-pointer ${
             isSettingsOpen
-              ? 'border-accent-line bg-accent-soft text-accent'
+              ? 'apple-btn-secondary text-accent'
               : 'border-transparent text-ink-3 hover:border-line hover:text-ink hover:bg-surface-2'
           }`}
         >

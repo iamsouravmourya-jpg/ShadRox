@@ -107,6 +107,9 @@ export async function usageHandler(req: ApiRequest, res: ApiResponse): Promise<v
 
 export async function modelRouteHandler(req: ApiRequest, res: ApiResponse): Promise<void> {
   try {
+    const user = await requireAuthenticatedUser(req, res, { checkCsrf: true });
+    if (!user) return;
+
     const raw = await readJsonBody<Record<string, unknown>>(req, { maxBytes: BODY_LIMITS.refine });
     const parsed = RouteRequestSchema.safeParse(raw);
     if (!parsed.success) {

@@ -248,10 +248,10 @@ test.describe('ShadRox Web Platform API & Billing E2E', { concurrency: false }, 
       assert.equal(webhookDupJson.ok, true);
       assert.equal(webhookDupJson.alreadyProcessed, true);
 
-      // 8. Model router endpoint
+      // 8. Model router endpoint (requires an authenticated session)
       const routeRes = await fetch(`${handle.origin}/api/models/route`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Origin: handle.origin },
+        headers: { 'Content-Type': 'application/json', Origin: handle.origin, Cookie: cookie },
         body: JSON.stringify({ prompt: 'Refactor core engine across 6 files', task: 'indexing' })
       });
       assert.equal(routeRes.status, 200);

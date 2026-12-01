@@ -13,8 +13,8 @@ export interface WebNavbarProps {
 }
 
 const NAV_LINKS = [
-  { label: 'Features', href: '/#features' },
-  { label: 'Routing', href: '/#routing' },
+  { label: 'Features', href: '/features' },
+  { label: 'How it works', href: '/how-it-works' },
   { label: 'Pricing', href: '/pricing' },
   { label: 'Download', href: '/download' }
 ];

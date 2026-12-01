@@ -36,10 +36,10 @@ export function ActivityRail({
         onClick={onSelectWorkspaceView}
         aria-pressed={!isPreviewOpen && !isSearchPanelOpen && !isScmPanelOpen}
         title="Open the code workspace"
-        className={`flex h-9 w-9 items-center justify-center rounded-xl border transition-all cursor-pointer ${
+        className={`apple-btn-icon flex h-9 w-9 items-center justify-center rounded-xl border cursor-pointer ${
           !isPreviewOpen && !isSearchPanelOpen && !isScmPanelOpen
-            ? 'border-accent-line bg-accent-soft text-accent shadow-[0_0_16px_var(--glow)]'
-            : 'border-transparent text-ink-4 hover:bg-surface-2 hover:text-ink'
+            ? 'apple-btn-secondary text-accent shadow-[0_0_16px_var(--glow)]'
+            : 'border-transparent text-ink-4 hover:border-line hover:bg-surface-2 hover:text-ink'
         }`}
       >
         <FolderTree className="h-[18px] w-[18px]" />
@@ -49,10 +49,10 @@ export function ActivityRail({
         onClick={onSelectPreviewView}
         aria-pressed={isPreviewOpen}
         title="Show preview"
-        className={`flex h-9 w-9 items-center justify-center rounded-xl border transition-all cursor-pointer ${
+        className={`apple-btn-icon flex h-9 w-9 items-center justify-center rounded-xl border cursor-pointer ${
           isPreviewOpen
-            ? 'border-accent-line bg-accent-soft text-accent shadow-[0_0_16px_var(--glow)]'
-            : 'border-transparent text-ink-4 hover:bg-surface-2 hover:text-ink'
+            ? 'apple-btn-secondary text-accent shadow-[0_0_16px_var(--glow)]'
+            : 'border-transparent text-ink-4 hover:border-line hover:bg-surface-2 hover:text-ink'
         }`}
       >
         <MonitorPlay className="h-[18px] w-[18px]" />
@@ -62,10 +62,10 @@ export function ActivityRail({
         onClick={onToggleSearchPanel}
         aria-pressed={isSearchPanelOpen}
         title={isSearchPanelOpen ? 'Close search' : 'Search in files'}
-        className={`flex h-9 w-9 items-center justify-center rounded-xl border transition-all cursor-pointer ${
+        className={`apple-btn-icon flex h-9 w-9 items-center justify-center rounded-xl border cursor-pointer ${
           isSearchPanelOpen
-            ? 'border-accent-line bg-accent-soft text-accent shadow-[0_0_16px_var(--glow)]'
-            : 'border-transparent text-ink-4 hover:bg-surface-2 hover:text-ink'
+            ? 'apple-btn-secondary text-accent shadow-[0_0_16px_var(--glow)]'
+            : 'border-transparent text-ink-4 hover:border-line hover:bg-surface-2 hover:text-ink'
         }`}
       >
         <Search className="h-[18px] w-[18px]" />
@@ -75,10 +75,10 @@ export function ActivityRail({
         onClick={onToggleScmPanel}
         aria-pressed={isScmPanelOpen}
         title={isScmPanelOpen ? 'Close source control' : 'Source control'}
-        className={`flex h-9 w-9 items-center justify-center rounded-xl border transition-all cursor-pointer ${
+        className={`apple-btn-icon flex h-9 w-9 items-center justify-center rounded-xl border cursor-pointer ${
           isScmPanelOpen
-            ? 'border-accent-line bg-accent-soft text-accent shadow-[0_0_16px_var(--glow)]'
-            : 'border-transparent text-ink-4 hover:bg-surface-2 hover:text-ink'
+            ? 'apple-btn-secondary text-accent shadow-[0_0_16px_var(--glow)]'
+            : 'border-transparent text-ink-4 hover:border-line hover:bg-surface-2 hover:text-ink'
         }`}
       >
         <GitBranch className="h-[18px] w-[18px]" />

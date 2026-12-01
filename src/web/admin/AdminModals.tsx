@@ -731,26 +731,18 @@ export function PlanEditorModal({
 }
 
 export function ReviewLinkModal({
+  issuedUrl,
+  expiresAt,
+  onGenerate,
   onClose
 }: {
+  issuedUrl: string | null;
+  expiresAt: string | null;
+  onGenerate: (ttlSeconds: number) => void;
   onClose: () => void;
 }) {
   const [ttl, setTtl] = useState(7200);
-  const [issuedUrl, setIssuedUrl] = useState<string | null>(null);
-  const [expiresAt, setExpiresAt] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [loading, setLoading] = useState(false);
-
-  const handleGenerate = async () => {
-    setLoading(true);
-    try {
-      const res = await adminApi.createReviewToken(ttl);
-      setIssuedUrl(`${window.location.origin}${res.reviewPath}`);
-      setExpiresAt(res.expiresAt);
-    } finally {
-      setLoading(false);
-    }
-  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
@@ -780,11 +772,10 @@ export function ReviewLinkModal({
           </select>
           <button
             type="button"
-            disabled={loading}
-            onClick={() => void handleGenerate()}
+            onClick={() => onGenerate(ttl)}
             className="rounded-xl bg-accent-strong px-4 py-2 text-xs font-semibold text-white hover:opacity-90 cursor-pointer"
           >
-            {loading ? 'Generating…' : 'Generate Signed Link'}
+            Generate Signed Link
           </button>
         </div>
 

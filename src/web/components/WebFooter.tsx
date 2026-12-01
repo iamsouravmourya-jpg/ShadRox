@@ -37,13 +37,13 @@ export function WebFooter({ onNavigate }: WebFooterProps) {
             </h3>
             <ul className="space-y-2 text-[13.5px] text-ink-3">
               <li>
-                <a href="/#features" onClick={(e) => go(e, '/#features')} className="hover:text-ink">
-                  Workspace &amp; Agent
+                <a href="/features" onClick={(e) => go(e, '/features')} className="hover:text-ink">
+                  Features
                 </a>
               </li>
               <li>
-                <a href="/#routing" onClick={(e) => go(e, '/#routing')} className="hover:text-ink">
-                  90/10 Smart Routing
+                <a href="/how-it-works" onClick={(e) => go(e, '/how-it-works')} className="hover:text-ink">
+                  How it works
                 </a>
               </li>
               <li>
@@ -54,6 +54,16 @@ export function WebFooter({ onNavigate }: WebFooterProps) {
               <li>
                 <a href="/ide" onClick={(e) => go(e, '/ide')} className="hover:text-ink">
                   Web Workspace
+                </a>
+              </li>
+              <li>
+                <a href="/privacy" onClick={(e) => go(e, '/privacy')} className="hover:text-ink">
+                  Privacy
+                </a>
+              </li>
+              <li>
+                <a href="/beta-terms" onClick={(e) => go(e, '/beta-terms')} className="hover:text-ink">
+                  Beta Terms
                 </a>
               </li>
             </ul>
@@ -72,6 +82,11 @@ export function WebFooter({ onNavigate }: WebFooterProps) {
               <li>
                 <a href="/download#verify" onClick={(e) => go(e, '/download#verify')} className="hover:text-ink">
                   SHA-512 Checksums
+                </a>
+              </li>
+              <li>
+                <a href="/releases" onClick={(e) => go(e, '/releases')} className="hover:text-ink">
+                  Release Notes
                 </a>
               </li>
             </ul>

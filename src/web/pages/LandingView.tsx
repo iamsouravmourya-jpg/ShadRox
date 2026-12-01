@@ -1,469 +1,177 @@
-import { useState } from 'react';
-import { signInWithPopup } from 'firebase/auth';
+import type { LandingNavigate } from '../components/landing/HomeSections';
 import {
-  ArrowRight,
-  Check,
-  Code2,
-  Cpu,
-  Download,
-  GitBranch,
-  KeyRound,
-  Loader2,
-  ShieldCheck,
-  Terminal
-} from 'lucide-react';
-import { auth, googleAuthProvider } from '../../lib/firebase';
-import { STARTER_INPUT_MODELS, STARTER_OUTPUT_MODELS } from '../../lib/starterPlan';
-import { webApi } from '../apiClient';
+  BetaCta,
+  BetaHonesty,
+  Faq,
+  Features,
+  FeedbackNote,
+  Hero,
+  HowItWorks,
+  LocalEnclave,
+  Marquee,
+  PreviewSupport,
+  Privacy,
+  RoutingShowcase,
+  StarterPricing,
+  Stats,
+  WhatsNew,
+  WhyNot
+} from '../components/landing/HomeSections';
+import { CapabilitySheet } from '../components/landing/CapabilitySheet';
+import {
+  BetaTermsSections,
+  FeaturesCtaBand,
+  HowItWorksDeepDive,
+  OwnershipGrid,
+  PageCtaBand,
+  PageHeader,
+  PrivacyDetail,
+  ReleasesContent
+} from '../components/landing/DetailSections';
+
+export type LandingPage =
+  | 'home'
+  | 'features'
+  | 'how-it-works'
+  | 'pricing'
+  | 'privacy'
+  | 'beta-terms'
+  | 'releases';
 
 interface LandingViewProps {
-  onNavigate: (path: string) => void;
+  onNavigate: LandingNavigate;
+  page?: LandingPage;
 }
 
-const IDE_TABS = [
-  {
-    id: 'routing',
-    label: 'starterRouting.ts',
-    lines: [
-      'export function pickOutputModel(prompt: string) {',
-      '  // 90% fast output on qwen/qwen3.8-flash,',
-      '  // 10% deep refactor on deepseek/deepseek-v4.1-flash',
-      '  return HEAVY_OUTPUT_CUE.test(prompt)',
-      '    ? STARTER_HEAVY_OUTPUT',
-      '    : STARTER_DEFAULT_OUTPUT;',
-      '}'
-    ],
-    agentLog: [
-      'Context pass: anthropic/claude-haiku-5.5 (1M ctx)',
-      'Output route: qwen/qwen3.8-flash (90% fast tier)',
-      'Applied 2 hunks cleanly · typecheck passed (0 errors)'
-    ]
-  },
-  {
-    id: 'usage',
-    label: 'usageLedger.ts',
-    lines: [
-      'await db.transaction(async (tx) => {',
-      '  // Atomic FOR UPDATE pool decrement',
-      '  // cacheRead tracked separately (never double-charged)',
-      '  if (nextInputRemaining <= 0) {',
-      '    return { ok: false, code: "STARTER_LIMIT_REACHED" };',
-      '  }',
-      '});'
-    ],
-    agentLog: [
-      'Input pool: 6M base + 4M GIFT = 10M tokens',
-      'Output pool: 2M base + 1M GIFT = 3M tokens',
-      'Cache hit saved 142.4K input tokens on this turn'
-    ]
+export function LandingView({ onNavigate, page = 'home' }: LandingViewProps) {
+  switch (page) {
+    case 'features':
+      return (
+        <>
+          <PageHeader
+            eyebrow="Features"
+            title="Every tool,"
+            accent="one window."
+            sub="ShadRox keeps the project files, editor, AI chat, local preview, Git tools and terminal side by side on your desktop. Here is the short version, then the full capability sheet underneath it."
+          />
+          <Features onNavigate={onNavigate} />
+          <CapabilitySheet />
+          <FeaturesCtaBand onNavigate={onNavigate} />
+        </>
+      );
+
+    case 'how-it-works':
+      return (
+        <>
+          <PageHeader
+            eyebrow="How it works"
+            title="From folder"
+            accent="to commit."
+            sub="ShadRox is a local-first workspace for Windows. Open a project folder, bring your own AI key, and stay in control of every change — here is the whole path, from first sign-in to your first commit."
+          />
+          <HowItWorks />
+          <HowItWorksDeepDive />
+          <OwnershipGrid />
+          <PageCtaBand
+            eyebrow="Ready when you are"
+            title="Try it on"
+            accent="your own project."
+            sub={`Free download for Windows 10 and 11 (64-bit). Sign in with Google, open a folder, connect your key — your first session starts right here.`}
+            onNavigate={onNavigate}
+            secondary={{ label: 'Read release notes', href: '/releases' }}
+          />
+        </>
+      );
+
+    case 'pricing':
+      return (
+        <>
+          <PageHeader
+            eyebrow="Pricing"
+            title="Plans that"
+            accent="stay out of your way."
+            sub="Start free with your own API keys, or unlock a fixed one-time Starter token pool with 90/10 smart routing. No subscription, no auto-renew, BYOK always unlocked."
+          />
+          <StarterPricing onNavigate={onNavigate} />
+          <PageCtaBand
+            eyebrow="Get the beta"
+            title="Download and"
+            accent="start building."
+            sub="The installer is free during beta and works on Windows 10 or 11 (64-bit). Sign in with Google on first launch, then connect your own provider key."
+            onNavigate={onNavigate}
+            secondary={{ label: 'Read the FAQ', href: '/#faq' }}
+          />
+        </>
+      );
+
+    case 'privacy':
+      return (
+        <>
+          <PageHeader
+            eyebrow="Privacy"
+            title="Local-first,"
+            accent="by design."
+            sub="Your project folder is opened and edited on your computer. When you ask AI for help, the prompt and the project context you choose go to the provider you configured — and your provider key never reaches ShadRox."
+          />
+          <Privacy />
+          <PrivacyDetail />
+          <PageCtaBand
+            eyebrow="Get the beta"
+            title="Check it against"
+            accent="your own project."
+            sub="Free to download — sign in with Google, then connect your own provider key."
+            onNavigate={onNavigate}
+            secondary={{ label: 'Read the FAQ', href: '/#faq' }}
+          />
+        </>
+      );
+
+    case 'beta-terms':
+      return (
+        <>
+          <PageHeader
+            eyebrow="Beta Terms"
+            title="Beta Terms"
+            accent="of Service."
+            sub="Terms for the ShadRox Windows beta. By using the beta, you agree to these terms."
+          />
+          <BetaTermsSections onNavigate={onNavigate} />
+        </>
+      );
+
+    case 'releases':
+      return (
+        <>
+          <PageHeader
+            eyebrow="Releases"
+            title="What's new"
+            accent="in ShadRox."
+            sub="Every official ShadRox build is distributed from the official release feed. Here is what changed in the current version, how updates reach you, and how older installers are rotated."
+          />
+          <ReleasesContent onNavigate={onNavigate} />
+        </>
+      );
+
+    default:
+      return (
+        <>
+          <Hero onNavigate={onNavigate} />
+          <Stats />
+          <Marquee />
+          <WhatsNew onNavigate={onNavigate} />
+          <Features onNavigate={onNavigate} />
+          <RoutingShowcase />
+          <HowItWorks />
+          <StarterPricing onNavigate={onNavigate} />
+          <WhyNot />
+          <PreviewSupport />
+          <Privacy />
+          <LocalEnclave onNavigate={onNavigate} />
+          <FeedbackNote />
+          <BetaHonesty onNavigate={onNavigate} />
+          <Faq limit={10} />
+          <BetaCta onNavigate={onNavigate} />
+        </>
+      );
   }
-];
-
-function GoogleIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true" className="h-4 w-4 shrink-0">
-      <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.4a5.5 5.5 0 0 1-2.4 3.6v3h3.9c2.3-2.1 3.6-5.2 3.6-8.8Z" />
-      <path fill="#34A853" d="M12 24c3.2 0 5.9-1.1 7.9-2.9l-3.9-3c-1.1.7-2.4 1.2-4 1.2-3.1 0-5.7-2.1-6.6-4.9H1.4v3.1A12 12 0 0 0 12 24Z" />
-      <path fill="#FBBC05" d="M5.4 14.4a7.2 7.2 0 0 1 0-4.6V6.7H1.4a12 12 0 0 0 0 10.8l4-3.1Z" />
-      <path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.5 1.8l3.4-3.4A12 12 0 0 0 1.4 6.7l4 3.1C6.3 6.9 8.9 4.8 12 4.8Z" />
-    </svg>
-  );
-}
-
-export function LandingView({ onNavigate }: LandingViewProps) {
-  const [activeTab, setActiveTab] = useState(0);
-
-  const [inlineBusy, setInlineBusy] = useState(false);
-  const [inlineError, setInlineError] = useState<string | null>(null);
-
-  const handleGoogleSignIn = async () => {
-    if (inlineBusy) return;
-    setInlineBusy(true);
-    setInlineError(null);
-    try {
-      const cred = await signInWithPopup(auth, googleAuthProvider);
-      const idToken = await cred.user.getIdToken();
-      await webApi.firebaseAuth(idToken, 'web');
-      onNavigate('/dashboard');
-    } catch (err) {
-      setInlineError(err instanceof Error ? err.message : 'Google sign-in failed or was cancelled.');
-    } finally {
-      setInlineBusy(false);
-    }
-  };
-
-  const go = (event: React.MouseEvent<HTMLAnchorElement>, path: string) => {
-    event.preventDefault();
-    onNavigate(path);
-  };
-
-  const tab = IDE_TABS[activeTab] ?? IDE_TABS[0];
-
-  return (
-    <div>
-      {/* Hero Section */}
-      <section className="relative overflow-hidden border-b border-line bg-base">
-        <img
-          src="/images/hero-atmosphere.jpg"
-          alt="ShadRox ambient obsidian studio backdrop"
-          className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-25 dark:opacity-35"
-        />
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-gradient-to-b from-base/60 via-base/75 to-base"
-        />
-
-        <div className="relative mx-auto max-w-7xl px-4 pb-20 pt-16 sm:px-6 lg:px-8 lg:pb-24 lg:pt-20">
-          <div className="mx-auto max-w-3xl text-center">
-            <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.2em] text-accent">
-              Desktop IDE · v0.1.4 · Windows 10 &amp; 11
-            </p>
-
-            <h1 className="font-display mt-5 text-[clamp(2.35rem,6vw,4.5rem)] font-bold leading-[1.04] tracking-[-0.04em] text-ink">
-              Local-first AI coding IDE{' '}
-              <span className="text-gradient">built to stay out of your way.</span>
-            </h1>
-
-            <p className="mx-auto mt-6 max-w-2xl text-pretty text-[16px] leading-relaxed text-ink-2 sm:text-lg">
-              Code editor, unified autonomous agent, live browser preview, Git diffs, and terminal
-              in one fast Electron desktop app. Start free with your own API keys (BYOK) — no
-              subscription, your code stays on your machine.
-            </p>
-
-            <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
-              <a
-                href="/download"
-                onClick={(e) => go(e, '/download')}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-accent-strong px-6 py-3.5 text-sm font-semibold text-white shadow-lg transition-opacity hover:opacity-90 sm:w-auto whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Download className="h-4 w-4" />
-                Download Desktop App (No Sign-In)
-              </a>
-              <a
-                href="/ide"
-                onClick={(e) => go(e, '/ide')}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-line-2 bg-surface px-6 py-3.5 text-sm font-semibold text-ink transition-colors hover:border-accent-line sm:w-auto whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Open Web Workspace
-                <ArrowRight className="h-4 w-4 text-accent" />
-              </a>
-            </div>
-
-            {/* Inline Hero Auth — Google only */}
-            <div className="mx-auto mt-10 max-w-md rounded-2xl border border-accent-line bg-surface p-6 text-left shadow-[var(--shadow-panel)]">
-              <div className="border-b border-line pb-4">
-                <h3 className="font-display text-base font-bold text-ink">Get Started Instantly</h3>
-                <p className="text-xs text-ink-3">Continue with Google to sign in or create your account.</p>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => void handleGoogleSignIn()}
-                disabled={inlineBusy}
-                className="mt-4 flex w-full items-center justify-center gap-3 rounded-xl bg-[var(--text)] px-4 py-3 text-sm font-semibold text-[var(--bg)] shadow-[0_1px_2px_rgba(0,0,0,0.25),inset_0_1px_0_rgba(255,255,255,0.08)] transition-[opacity,transform] duration-150 ease-out hover:opacity-90 active:scale-[0.99] disabled:opacity-50 cursor-pointer"
-              >
-                {inlineBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <GoogleIcon />}
-                {inlineBusy ? 'Waiting for your browser…' : 'Continue with Google'}
-              </button>
-
-              {inlineError && (
-                <div role="alert" className="mt-3 rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
-                  {inlineError}
-                </div>
-              )}
-            </div>
-
-            <div className="mt-6 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs text-ink-3">
-              <span className="inline-flex items-center gap-1.5">
-                <Check className="h-3.5 w-3.5 text-ok" />
-                Zero login needed to download
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <Check className="h-3.5 w-3.5 text-ok" />
-                BYOK always allowed
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <Check className="h-3.5 w-3.5 text-ok" />
-                10M input + 3M output Starter pool
-              </span>
-            </div>
-          </div>
-
-          {/* Interactive IDE Frame */}
-          <div className="mx-auto mt-14 max-w-5xl overflow-hidden rounded-2xl border border-line-2 bg-surface shadow-[var(--shadow-sheet)]">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-base-2 px-4 py-2.5">
-              <div className="flex items-center gap-2">
-                <span className="h-2.5 w-2.5 rounded-full bg-danger/70" />
-                <span className="h-2.5 w-2.5 rounded-full bg-warn/70" />
-                <span className="h-2.5 w-2.5 rounded-full bg-ok/70" />
-                <span className="ml-2 font-mono text-xs text-ink-3">ShadRox Workspace</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                {IDE_TABS.map((item, idx) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setActiveTab(idx)}
-                    className={`rounded-lg px-2.5 py-1 font-mono text-[11px] transition-colors cursor-pointer ${
-                      activeTab === idx
-                        ? 'bg-accent-soft text-accent'
-                        : 'text-ink-3 hover:text-ink'
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="grid divide-y divide-line md:grid-cols-[1.35fr_1fr] md:divide-x md:divide-y-0">
-              <div className="bg-base p-5 font-mono text-xs leading-6 text-ink-2 overflow-x-auto">
-                {tab.lines.map((line, i) => (
-                  <div key={i} className="flex gap-4">
-                    <span className="w-5 shrink-0 select-none text-right tabular-nums text-ink-5">
-                      {i + 1}
-                    </span>
-                    <span className="whitespace-pre">{line}</span>
-                  </div>
-                ))}
-              </div>
-
-              <div className="flex flex-col justify-between bg-surface p-5">
-                <div>
-                  <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-ink-4">
-                    <span>Execution Telemetry</span>
-                    <span className="font-mono text-ok">Live Verify</span>
-                  </div>
-                  <ul className="mt-3 space-y-2.5">
-                    {tab.agentLog.map((entry) => (
-                      <li
-                        key={entry}
-                        className="rounded-xl border border-line bg-base-2 px-3 py-2 font-mono text-[11px] text-ink-2"
-                      >
-                        {entry}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-
-                <div className="mt-5 flex items-center justify-between border-t border-line pt-3 text-xs text-ink-3">
-                  <span className="font-mono tabular-nums">10M in / 3M out · No expiry</span>
-                  <a
-                    href="/ide"
-                    onClick={(e) => go(e, '/ide')}
-                    className="font-semibold text-accent hover:underline"
-                  >
-                    Launch Web IDE →
-                  </a>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Capabilities Bento */}
-      <section id="features" className="border-b border-line bg-base-2 py-20">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="max-w-2xl">
-            <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-accent">
-              Engineered for flow
-            </p>
-            <h2 className="font-display mt-3 text-3xl font-bold tracking-[-0.03em] text-ink sm:text-4xl">
-              Everything required to ship — zero cloud lock-in.
-            </h2>
-            <p className="mt-3 text-[16px] text-ink-3">
-              Keep your repository on local NVMe storage while getting intelligent indexing, AST-aware
-              edits, and live preview verification.
-            </p>
-          </div>
-
-          <div className="mt-10 grid gap-5 md:grid-cols-3">
-            <article className="rounded-2xl border border-line bg-surface p-6 md:col-span-2">
-              <div className="flex items-center gap-2.5 text-sm font-semibold text-ink">
-                <Cpu className="h-4 w-4 text-accent" />
-                OryTree Repo Map &amp; Verification Gates
-              </div>
-              <p className="mt-2.5 max-w-xl text-sm leading-relaxed text-ink-3">
-                Indexes large multi-package workspaces locally with BM25 + symbol dependency graphs,
-                so edits respect existing imports and run real typechecks before reporting done.
-              </p>
-              <div className="mt-5 grid gap-3 sm:grid-cols-3">
-                <div className="rounded-xl border border-line bg-base-2 p-3">
-                  <div className="font-mono text-lg font-bold tabular-nums text-ink">1M ctx</div>
-                  <div className="mt-0.5 text-xs text-ink-4">Cheap context models</div>
-                </div>
-                <div className="rounded-xl border border-line bg-base-2 p-3">
-                  <div className="font-mono text-lg font-bold tabular-nums text-ink">90 / 10</div>
-                  <div className="mt-0.5 text-xs text-ink-4">Fast vs Heavy split</div>
-                </div>
-                <div className="rounded-xl border border-line bg-base-2 p-3">
-                  <div className="font-mono text-lg font-bold tabular-nums text-ink">1-Click</div>
-                  <div className="mt-0.5 text-xs text-ink-4">Prompt checkpoints</div>
-                </div>
-              </div>
-            </article>
-
-            <article className="rounded-2xl border border-line bg-surface p-6">
-              <div className="flex items-center gap-2.5 text-sm font-semibold text-ink">
-                <KeyRound className="h-4 w-4 text-accent" />
-                BYOK Always Allowed
-              </div>
-              <p className="mt-2.5 text-sm leading-relaxed text-ink-3">
-                Plug in your own Gemini, Groq, Anthropic, OpenAI, Ollama, or LM Studio endpoint at
-                any time — even on the Free plan or after Starter finishes.
-              </p>
-            </article>
-
-            <article className="rounded-2xl border border-line bg-surface p-6">
-              <div className="flex items-center gap-2.5 text-sm font-semibold text-ink">
-                <Code2 className="h-4 w-4 text-cool" />
-                Live Preview &amp; Console Bridge
-              </div>
-              <p className="mt-2.5 text-sm leading-relaxed text-ink-3">
-                Inspect desktop and 375px mobile viewports side-by-side with runtime console and
-                network error forwarding straight into the editor.
-              </p>
-            </article>
-
-            <article className="rounded-2xl border border-line bg-surface p-6">
-              <div className="flex items-center gap-2.5 text-sm font-semibold text-ink">
-                <GitBranch className="h-4 w-4 text-ok" />
-                Hunk Diffs &amp; Checkpoints
-              </div>
-              <p className="mt-2.5 text-sm leading-relaxed text-ink-3">
-                Review every modified line before applying or roll back any prompt in a single click
-                with workspace-indexed file snapshots.
-              </p>
-            </article>
-
-            <article className="rounded-2xl border border-line bg-surface p-6">
-              <div className="flex items-center gap-2.5 text-sm font-semibold text-ink">
-                <Terminal className="h-4 w-4 text-accent" />
-                Native PTY &amp; Secrets Vault
-              </div>
-              <p className="mt-2.5 text-sm leading-relaxed text-ink-3">
-                Full integrated terminal alongside an in-memory environment vault that never writes
-                raw secrets to your workspace disk.
-              </p>
-            </article>
-          </div>
-        </div>
-      </section>
-
-      {/* 90/10 Smart Routing Showcase */}
-      <section id="routing" className="border-b border-line bg-base py-20">
-        <div className="mx-auto grid max-w-7xl items-center gap-10 px-4 sm:px-6 lg:grid-cols-2 lg:px-8">
-          <div>
-            <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-accent">
-              Intelligent Model Routing
-            </p>
-            <h2 className="font-display mt-3 text-3xl font-bold tracking-[-0.03em] text-ink sm:text-4xl">
-              Three cheap input models. Two surgical output tiers.
-            </h2>
-            <p className="mt-4 text-[16px] leading-relaxed text-ink-3">
-              ShadRox Starter never wastes your output budget on file scanning or indexing. Cheap
-              1M-context input models read code and screenshots first, while 90% of edits run on
-              Qwen 3.8 Flash and deep architectural refactors escalate to DeepSeek V4.1 Flash.
-            </p>
-
-            <div className="mt-6 space-y-3">
-              <div className="rounded-xl border border-line bg-surface p-4">
-                <div className="text-xs font-semibold uppercase tracking-wider text-accent">
-                  Input Tier · 10M Pool (6M + 4M GIFT)
-                </div>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {STARTER_INPUT_MODELS.map((m) => (
-                    <span
-                      key={m.id}
-                      className="rounded-lg border border-line bg-base-2 px-2.5 py-1 font-mono text-[11px] text-ink-2"
-                    >
-                      {m.id}
-                    </span>
-                  ))}
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-line bg-surface p-4">
-                <div className="text-xs font-semibold uppercase tracking-wider text-cool">
-                  Output Tier · 3M Pool (2M + 1M GIFT)
-                </div>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {STARTER_OUTPUT_MODELS.map((m) => (
-                    <span
-                      key={m.id}
-                      className="rounded-lg border border-line bg-base-2 px-2.5 py-1 font-mono text-[11px] text-ink-2"
-                    >
-                      {m.id} ({m.id.includes('deepseek') ? '~10% heavy' : '~90% default'})
-                    </span>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="overflow-hidden rounded-2xl border border-line-2 bg-surface shadow-[var(--shadow-panel)]">
-            <img
-              src="/images/routing-prism.jpg"
-              alt="ShadRox 90/10 dual-tier optical model routing architecture"
-              className="h-64 w-full object-cover sm:h-80"
-            />
-            <div className="border-t border-line p-5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-ink">Cache Reads Never Double-Charged</span>
-                <span className="font-mono text-ok">Tracked Separately</span>
-              </div>
-              <p className="mt-1.5 text-xs leading-relaxed text-ink-3">
-                Cached prefix hits are recorded in your ledger for visibility without draining your
-                10M input allowance.
-              </p>
-            </div>
-          </div>
-        </div>
-      </section>
-      {/* Local Enclave Security Banner */}
-      <section className="bg-base py-20">
-        <div className="mx-auto grid max-w-7xl items-center gap-10 px-4 sm:px-6 lg:grid-cols-2 lg:px-8">
-          <div className="overflow-hidden rounded-2xl border border-line bg-surface">
-            <img
-              src="/images/local-enclave.jpg"
-              alt="ShadRox local-first cryptographic workspace enclave"
-              className="h-64 w-full object-cover sm:h-72"
-            />
-          </div>
-          <div>
-            <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.16em] text-ok">
-              <ShieldCheck className="h-4 w-4" />
-              Privacy &amp; Integrity First
-            </div>
-            <h2 className="font-display mt-3 text-3xl font-bold tracking-[-0.03em] text-ink">
-              Your source code never syncs to our servers.
-            </h2>
-            <p className="mt-3 text-[16px] leading-relaxed text-ink-3">
-              ShadRox servers track only your account, Starter token ledger, and desktop API keys.
-              Every release publishes verifiable SHA-512 checksums and lets you inspect every diff
-              before it touches disk.
-            </p>
-            <div className="mt-6 flex flex-wrap gap-3">
-              <a
-                href="/download"
-                onClick={(e) => go(e, '/download')}
-                className="inline-flex items-center gap-2 rounded-xl bg-accent-strong px-5 py-2.5 text-sm font-semibold text-white transition-opacity hover:opacity-90"
-              >
-                <Download className="h-4 w-4" />
-                Get ShadRox Now
-              </a>
-              <a
-                href="/auth"
-                onClick={(e) => go(e, '/auth')}
-                className="inline-flex items-center gap-2 rounded-xl border border-line bg-surface px-5 py-2.5 text-sm font-semibold text-ink transition-colors hover:border-line-2"
-              >
-                Sign in
-              </a>
-            </div>
-          </div>
-        </div>
-      </section>
-    </div>
-  );
 }

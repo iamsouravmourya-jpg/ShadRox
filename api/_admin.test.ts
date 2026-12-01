@@ -170,11 +170,11 @@ test.describe('ShadRox Admin Panel (/adminpanel) & Read-Only Review (/adminrevie
       });
       assert.equal(roleRes.status, 200);
 
-      // 8. Issue Read-Only Review Token (shx_rev_*)
+      // 8. Issue Read-Only Review Token (shx_rev_*) with TOTP 2FA
       const revTokenRes = await fetch(`${handle.origin}/api/admin/review-token`, {
         method: 'POST',
         headers: adminHeaders,
-        body: JSON.stringify({ ttlSeconds: 3600 })
+        body: JSON.stringify({ ttlSeconds: 3600, totpCode: generateTotpCode(secret) })
       });
       assert.equal(revTokenRes.status, 201);
       const { reviewToken } = (await revTokenRes.json()) as { reviewToken: string };
@@ -243,11 +243,11 @@ test.describe('ShadRox Admin Panel (/adminpanel) & Read-Only Review (/adminrevie
         assert.equal(resRole.status, 403, `Review role user was NOT blocked (expected 403) on ${t.method} ${t.path}`);
       }
 
-      // 11. Block user -> signin & /usage rejected with 403
+      // 11. Block user -> signin & /usage rejected with 403 (TOTP 2FA required)
       const blockRes = await fetch(`${handle.origin}/api/admin/users/${buyer.user.id}/block`, {
         method: 'PATCH',
         headers: adminHeaders,
-        body: JSON.stringify({ blocked: true, reason: 'Abuse check' })
+        body: JSON.stringify({ blocked: true, reason: 'Abuse check', totpCode: generateTotpCode(secret) })
       });
       assert.equal(blockRes.status, 200);
 
@@ -277,18 +277,18 @@ test.describe('ShadRox Admin Panel (/adminpanel) & Read-Only Review (/adminrevie
       });
       assert.equal(delRes.status, 200);
 
-      // 13. Model toggle + Settings update + Immutable Audit Log & CSV formula sanitization
+      // 13. Model toggle + Settings update + Immutable Audit Log & CSV formula sanitization (TOTP 2FA)
       const modelPatch = await fetch(`${handle.origin}/api/admin/models/${encodeURIComponent('deepseek/deepseek-v4.1-flash')}`, {
         method: 'PATCH',
         headers: adminHeaders,
-        body: JSON.stringify({ heavySharePct: 15 })
+        body: JSON.stringify({ heavySharePct: 15, totpCode: generateTotpCode(secret) })
       });
       assert.equal(modelPatch.status, 200);
 
       const settingsPatch = await fetch(`${handle.origin}/api/admin/settings`, {
         method: 'PATCH',
         headers: adminHeaders,
-        body: JSON.stringify({ burnAlertThresholdInr: 265 })
+        body: JSON.stringify({ burnAlertThresholdInr: 265, totpCode: generateTotpCode(secret) })
       });
       assert.equal(settingsPatch.status, 200);
 

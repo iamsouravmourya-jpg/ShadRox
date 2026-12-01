@@ -9,6 +9,12 @@ import { RequestRejectedError } from './_validate.js';
 export interface ApiRequest extends IncomingMessage {
   body?: unknown;
   query?: Record<string, unknown>;
+  /**
+   * Exact request body as received, before JSON parsing. `server.ts` fills this
+   * from the `express.json` `verify` hook; the Vercel catch-all fills it from
+   * the unparsed body so HMAC signatures (Razorpay webhook) verify byte-for-byte.
+   */
+  rawBody?: string;
 }
 
 export type ApiResponse = ServerResponse;

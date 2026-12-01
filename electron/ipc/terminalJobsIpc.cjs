@@ -605,6 +605,7 @@ function executeCommandNow(text, cwd, meta = {}, releaseLock = null) {
 }
 
 function registerTerminalAndJobHandlers({
+  ipcMain,
   dialog,
   shell,
   handleMachineSensitive,
@@ -623,6 +624,24 @@ function registerTerminalAndJobHandlers({
       return getMainWindow()?.webContents;
     }
   };
+
+  const pendingApprovals = new Map();
+  if (ipcMain && typeof ipcMain.on === 'function') {
+    ipcMain.on('terminal:approval-response', (event, payload) => {
+      try {
+        assertTrustedRenderer(event);
+      } catch {
+        return;
+      }
+      const id = payload && typeof payload.id === 'string' ? payload.id : '';
+      if (!id) return;
+      const entry = pendingApprovals.get(id);
+      if (!entry || entry.senderId !== event.sender.id) return;
+      pendingApprovals.delete(id);
+      entry.cleanup();
+      entry.resolve(Boolean(payload.approved));
+    });
+  }
   const maxTerminalSessionsPerWorkspace = 12;
 
   handleMachineSensitive('terminal:create', async (event, workspaceId, cols = 100, rows = 30, mode = 'system', sessionKey) => {
@@ -739,6 +758,47 @@ function registerTerminalAndJobHandlers({
       workspace,
       riskNotice: sanitizeRiskNotice(riskNotice),
       showApproval: async ({ command: approvedCommand, cwd, riskNotice: notice, risk }) => {
+        const win = getMainWindow();
+        const contents = win && !win.isDestroyed?.() ? win.webContents : null;
+        if (ipcMain && contents && !contents.isDestroyed?.()) {
+          const approvalId = randomUUID();
+          return new Promise((resolve) => {
+            let settled = false;
+            const onWindowClosed = () => {
+              if (settled) return;
+              settled = true;
+              pendingApprovals.delete(approvalId);
+              resolve(false);
+            };
+            const cleanup = () => {
+              settled = true;
+              win.removeListener?.('closed', onWindowClosed);
+              contents.removeListener?.('destroyed', onWindowClosed);
+            };
+            pendingApprovals.set(approvalId, {
+              senderId: contents.id,
+              resolve: (ok) => {
+                if (settled) return;
+                cleanup();
+                resolve(ok);
+              },
+              cleanup
+            });
+            win.once?.('closed', onWindowClosed);
+            contents.once?.('destroyed', onWindowClosed);
+            contents.send('terminal:approval-request', {
+              id: approvalId,
+              workspaceId,
+              command: approvedCommand,
+              cwd,
+              riskNotice: notice || '',
+              tier: risk?.tier || 'MUTATE',
+              dangerousReasons: Array.isArray(risk?.dangerousReasons) ? risk.dangerousReasons : [],
+              outOfRootPaths: Array.isArray(risk?.outOfRootPaths) ? risk.outOfRootPaths : []
+            });
+          });
+        }
+
         const dangerous = Boolean(risk && risk.tier === 'DANGEROUS');
         const segmentLines = risk && Array.isArray(risk.segments) && risk.segments.length > 0
           ? risk.segments

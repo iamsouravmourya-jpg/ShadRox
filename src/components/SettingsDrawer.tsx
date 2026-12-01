@@ -576,7 +576,7 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
                           onClick={() => void handleWriteCommitMessage()}
                           disabled={isWritingCommitMessage || workspaceFiles.length === 0}
                           title="Write a commit message from the current git diff (or unsaved files)"
-                          className="flex shrink-0 items-center gap-1 rounded-xl border border-accent-line bg-accent-soft px-2.5 text-[11px] font-medium text-accent transition-colors hover:bg-accent/20 disabled:opacity-40 cursor-pointer"
+                          className="apple-btn-secondary flex shrink-0 items-center gap-1 rounded-xl px-2.5 text-[11px] font-medium text-accent disabled:opacity-40 cursor-pointer"
                         >
                           {isWritingCommitMessage ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -590,7 +590,7 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
                         type="button"
                         onClick={handleGithubPush}
                         disabled={!targetRepo || workspaceFiles.length === 0 || isPushing}
-                        className="w-full rounded-xl bg-accent-strong py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                        className="apple-btn-primary w-full rounded-xl py-2 text-xs font-semibold disabled:opacity-40 cursor-pointer"
                       >
                         {isPushing ? 'Pushing...' : `Push ${workspaceFiles.length} file(s) to GitHub`}
                       </button>
@@ -661,7 +661,7 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
                       setNewSecretKey('');
                       setNewSecretValue('');
                     }}
-                    className="rounded-xl bg-accent-strong px-3 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 cursor-pointer"
+                    className="apple-btn-primary rounded-xl px-3 py-2 text-xs font-semibold cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                   </button>
