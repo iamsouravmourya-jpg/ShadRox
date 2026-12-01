@@ -1,5 +1,5 @@
-import type { ProviderId } from './providers';
-import { lookupModelMetadata } from './modelMetadata';
+import type { ProviderId } from './providers.js';
+import { lookupModelMetadata } from './modelMetadata.js';
 
 /**
  * Model capability registry.

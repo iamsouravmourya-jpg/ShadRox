@@ -32,8 +32,8 @@ import {
   trimStageRank,
   trimStageNote,
   type TrimStage
-} from './compaction/pairOrder';
-import type { ContextManifest } from './contextManifest';
+} from './compaction/pairOrder.js';
+import type { ContextManifest } from './contextManifest.js';
 
 export const CHARS_PER_TOKEN = 4;
 export const TRIM_TO_LEN = 120;
@@ -411,8 +411,8 @@ export function capSystemInstruction(text: string, maxChars = MAX_SYSTEM_INSTRUC
  * big, and degrades the instruction instead of failing.
  * ------------------------------------------------------------------ */
 
-import { scrubWorkspaceText } from './envSafety';
-import { markUntrustedData } from './untrustedData';
+import { scrubWorkspaceText } from './envSafety.js';
+import { markUntrustedData } from './untrustedData.js';
 
 /** Share of the input budget the system instruction may occupy (server parity). */
 export const SYSTEM_INSTRUCTION_RATIO = 0.6;

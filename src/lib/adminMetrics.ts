@@ -1,4 +1,4 @@
-import { STARTER_HEAVY_OUTPUT, STARTER_MODELS, type StarterModel } from './starterPlan';
+import { STARTER_HEAVY_OUTPUT, STARTER_MODELS, type StarterModel } from './starterPlan.js';
 
 export interface AdminModelRate {
   id: string;

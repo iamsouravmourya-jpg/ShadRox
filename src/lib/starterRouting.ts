@@ -8,7 +8,7 @@ import {
   STARTER_PLAN,
   pickOutputModel,
   type StarterModel
-} from './starterPlan';
+} from './starterPlan.js';
 
 export type StarterInputTask = 'vision' | 'indexing' | 'routing' | 'context';
 
