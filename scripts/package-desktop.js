@@ -75,7 +75,7 @@ function extractSpecifiers(source) {
 function resolveRelative(importerAbs, specifier) {
   const baseAbs = path.resolve(path.dirname(importerAbs), specifier);
   const candidates = [];
-  const isExplicitExt = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(baseAbs);
+  const isExplicitExt = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|json)$/.test(baseAbs);
 
   if (isExplicitExt) {
     // Prefer the same-named TS source for `.js`/`.jsx` specifiers (allowImportingTsExtensions).
@@ -168,6 +168,10 @@ function main() {
   for (const relative of runtimeLibFiles) {
     copyIntoStage(relative, relative);
   }
+  // Root-level data files reached by the backend graph (e.g. the Firebase
+  // project config imported by src/lib/firebase-admin.ts) live outside src/lib,
+  // so the resolver does not stage them; copy them explicitly.
+  copyIntoStage('firebase-applet-config.json', 'firebase-applet-config.json');
   copyIntoStage('server.ts', 'server.ts');
   copyIntoStage('package-lock.json', 'package-lock.json');
   copyIntoStage('.npmrc', '.npmrc');
@@ -190,6 +194,7 @@ function main() {
     'electron/ts-worker.cjs',
     'electron/shell-integration/**/*',
     'server.jsc',
+    'firebase-applet-config.json',
     'assets/**/*',
     'package.json',
     '!node_modules/.cache/**'
