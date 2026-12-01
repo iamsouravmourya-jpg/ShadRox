@@ -697,6 +697,20 @@ test('an SSE error event naming a transient provider fault replays before any ou
   assert.deepEqual(out.notices.map((n) => n.reason), ['APIConnectionError']);
 });
 
+test('an SSE rate-limit error is not rapidly replayed without Retry-After metadata', async () => {
+  const message = 'Inference rate limit reached for this user; retry after 60 seconds.';
+  const out = await runTurn(
+    [
+      () => streamResponse([sseEvent({ type: 'error', message })]),
+      () => streamResponse([sseDelta('must not run'), sseDone])
+    ],
+    fakeClock().retry
+  );
+  assert.equal(out.calls, 1);
+  assert.equal(out.error, message);
+  assert.equal(out.notices.length, 0);
+});
+
 test('a 401 authentication failure is never retried', async () => {
   const clock = fakeClock();
   const out = await runTurn(

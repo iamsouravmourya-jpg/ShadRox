@@ -730,8 +730,9 @@ async function runStreamAttemptCore(
 
   if (streamError) {
     const exInfo = classifyFailure(null, streamError);
-    flightRecorder.record('provider_error', { code: exInfo.name, message: streamError, retryable: exInfo.retry && !receivedOutput, partial: receivedOutput, attempt });
-    if (exInfo.retry && !receivedOutput) {
+    const shouldRetry = exInfo.retry && !receivedOutput && exInfo.name !== 'RateLimitError';
+    flightRecorder.record('provider_error', { code: exInfo.name, message: streamError, retryable: shouldRetry, partial: receivedOutput, attempt });
+    if (shouldRetry) {
       return { exInfo, message: streamError, retryAfterSeconds: null };
     }
     trace.stopReason = 'provider_error';
