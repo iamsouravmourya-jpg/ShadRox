@@ -10,6 +10,8 @@ interface AuthViewProps {
   onAuthSuccess: () => Promise<void>;
 }
 
+type Mode = 'signin' | 'signup';
+
 function GoogleIcon() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true" className="h-4 w-4 shrink-0">
@@ -34,11 +36,22 @@ function GoogleIcon() {
 }
 
 export function AuthView({ onNavigate, onAuthSuccess }: AuthViewProps) {
+  const [mode, setMode] = useState<Mode>('signin');
   const [accepted, setAccepted] = useState(false);
   const [termsHint, setTermsHint] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
+
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const termsRef = useRef<HTMLInputElement>(null);
+
+  const finish = async () => {
+    await onAuthSuccess();
+    onNavigate('/dashboard');
+  };
 
   const handleGoogleSignIn = async () => {
     if (busy) return;
@@ -49,14 +62,68 @@ export function AuthView({ onNavigate, onAuthSuccess }: AuthViewProps) {
     }
     setBusy(true);
     setError(null);
+    setInfo(null);
     try {
       const cred = await signInWithPopup(auth, googleAuthProvider);
       const idToken = await cred.user.getIdToken();
       await webApi.firebaseAuth(idToken, 'web');
-      await onAuthSuccess();
-      onNavigate('/dashboard');
+      await finish();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Google sign-in failed or was cancelled.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleEmailSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (busy) return;
+    setError(null);
+    setInfo(null);
+
+    if (mode === 'signup' && !accepted) {
+      setTermsHint(true);
+      termsRef.current?.focus();
+      return;
+    }
+
+    setBusy(true);
+    try {
+      if (mode === 'signup') {
+        const res = await webApi.signup({ name: name.trim(), email: email.trim(), password });
+        if (res.verificationPreviewUrl) {
+          setInfo(`Account created. Verify your email to finish: ${res.verificationPreviewUrl}`);
+        } else {
+          setInfo('Account created. Check your inbox to verify your email, then sign in.');
+        }
+        setMode('signin');
+        setPassword('');
+      } else {
+        await webApi.signin({ email: email.trim(), password, clientKind: 'web' });
+        await finish();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Authentication failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    if (busy) return;
+    setError(null);
+    setInfo(null);
+    const target = email.trim();
+    if (!target) {
+      setError('Enter your email above first, then click Forgot password.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await webApi.forgotPassword(target);
+      setInfo(res.resetPreviewUrl ?? res.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not start password reset.');
     } finally {
       setBusy(false);
     }
@@ -67,6 +134,9 @@ export function AuthView({ onNavigate, onAuthSuccess }: AuthViewProps) {
     onNavigate(path);
   };
 
+  const inputClass =
+    'w-full rounded-xl border border-line bg-base px-3 py-2.5 text-sm text-ink placeholder:text-ink-4 focus:border-accent-line focus:outline-none';
+
   return (
     <div className="mx-auto flex min-h-[calc(100vh-14rem)] max-w-md flex-col justify-center px-4 py-12 sm:px-6">
       <div className="rounded-2xl border border-line bg-surface p-7 shadow-[var(--shadow-panel)]">
@@ -75,10 +145,10 @@ export function AuthView({ onNavigate, onAuthSuccess }: AuthViewProps) {
             ShadRox Account
           </p>
           <h1 className="font-display mt-2 text-2xl font-bold tracking-[-0.03em] text-ink">
-            Sign in to ShadRox
+            {mode === 'signin' ? 'Sign in to ShadRox' : 'Create your ShadRox account'}
           </h1>
           <p className="mt-1.5 text-xs leading-relaxed text-ink-3">
-            Continue with Google to manage your Starter token pool, desktop API keys, and billing.
+            Manage your Starter token pool, desktop API keys, and billing.
           </p>
         </div>
 
@@ -152,6 +222,85 @@ export function AuthView({ onNavigate, onAuthSuccess }: AuthViewProps) {
             .
           </span>
         </label>
+
+        <div className="my-5 flex items-center gap-3">
+          <span className="h-px flex-1 bg-line" />
+          <span className="font-mono text-[10px] uppercase tracking-wider text-ink-4">or use email</span>
+          <span className="h-px flex-1 bg-line" />
+        </div>
+
+        <form onSubmit={(e) => void handleEmailSubmit(e)} className="space-y-3">
+          {mode === 'signup' && (
+            <input
+              type="text"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Full name"
+              autoComplete="name"
+              className={inputClass}
+            />
+          )}
+          <input
+            type="email"
+            required
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="you@example.com"
+            autoComplete="email"
+            className={inputClass}
+          />
+          <input
+            type="password"
+            required
+            minLength={8}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="Password (8+ characters)"
+            autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+            className={inputClass}
+          />
+
+          <button
+            type="submit"
+            disabled={busy}
+            className="w-full rounded-xl bg-accent-strong py-2.5 text-sm font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-60 cursor-pointer"
+          >
+            {busy ? 'Please wait…' : mode === 'signin' ? 'Sign in' : 'Create account'}
+          </button>
+
+          <div className="flex items-center justify-between text-[11px]">
+            <button
+              type="button"
+              onClick={() => {
+                setMode((m) => (m === 'signin' ? 'signup' : 'signin'));
+                setError(null);
+                setInfo(null);
+              }}
+              className="font-medium text-accent hover:underline cursor-pointer"
+            >
+              {mode === 'signin' ? 'Need an account? Sign up' : 'Have an account? Sign in'}
+            </button>
+            {mode === 'signin' && (
+              <button
+                type="button"
+                onClick={() => void handleForgotPassword()}
+                className="text-ink-3 hover:text-ink cursor-pointer"
+              >
+                Forgot password?
+              </button>
+            )}
+          </div>
+        </form>
+
+        {info && (
+          <div
+            role="status"
+            className="mt-4 break-all rounded-xl border border-ok/30 bg-ok/10 px-3 py-2.5 text-xs text-ok"
+          >
+            {info}
+          </div>
+        )}
 
         {error && (
           <div

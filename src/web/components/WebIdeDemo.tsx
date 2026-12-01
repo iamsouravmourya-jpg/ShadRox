@@ -8,17 +8,19 @@ import {
   Folder,
   FolderOpen,
   GitBranch,
-  Image as ImageIcon,
-  KeyRound,
   Moon,
   Play,
   Search,
   Settings,
   Sun,
-  Terminal,
-  X
+  Terminal
 } from 'lucide-react';
 import { ShadRoxLogo } from '../../components/Logo';
+import { ChatPanel } from '../../components/ChatPanel';
+import type { ChatMessage, RefineMode, SemanticStatus, WorkspaceFile } from '../../lib/types';
+import type { ModelInfo } from '../../lib/providers';
+import type { PermissionMode } from '../../lib/agent/runPolicy';
+import type { EntitlementSummary } from '../types';
 import { cycleThemeMode, getResolvedTheme, subscribeTheme, type ResolvedTheme } from '../../lib/theme';
 
 interface WebIdeDemoProps {
@@ -58,6 +60,65 @@ const DUMMY_CODE: Array<Array<{ text: string; tone?: 'kw' | 'str' | 'fn' | 'type
   [{ text: '}' }]
 ];
 
+const DUMMY_MODELS: ModelInfo[] = [
+  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', provider: 'gemini', tier: 'free', contextWindow: 1_000_000 },
+  { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite', provider: 'gemini', tier: 'free', contextWindow: 1_000_000 },
+  { id: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B', provider: 'groq', tier: 'free', contextWindow: 128_000 }
+];
+
+const DUMMY_ENTITLEMENT: EntitlementSummary = {
+  id: 'demo-entitlement',
+  planId: 'free',
+  planName: 'Free',
+  status: 'active',
+  priceInr: 0,
+  oneTime: true,
+  autoRenew: false,
+  byokAllowed: true,
+  agentsAllowed: true,
+  teamAllowed: false,
+  inputBaseAllowance: 0,
+  inputGiftAllowance: 0,
+  inputTotalAllowance: 0,
+  inputRemaining: 0,
+  inputUsed: 0,
+  outputBaseAllowance: 0,
+  outputGiftAllowance: 0,
+  outputTotalAllowance: 0,
+  outputRemaining: 0,
+  outputUsed: 0,
+  cacheReadTotal: 0,
+  cacheWriteTotal: 0,
+  reasoningTotal: 0,
+  limitReached: false,
+  purchasedAt: null,
+  perModel: []
+};
+
+const DUMMY_MESSAGES: ChatMessage[] = [
+  {
+    id: 'demo-user-1',
+    role: 'user',
+    content: 'Refactor the editor into split panes and keep the live preview in sync.',
+    timestamp: new Date().toISOString()
+  },
+  {
+    id: 'demo-model-1',
+    role: 'model',
+    content:
+      'On it. I’ll split the editor group, wire the preview reload, and run a type check before finishing.\n\nThis is a read-only preview of the ShadRox agent — no files are changed in the browser demo.',
+    timestamp: new Date().toISOString()
+  }
+];
+
+const DUMMY_WORKSPACE_FILES: WorkspaceFile[] = [
+  {
+    name: 'src/components/CodeEditor.tsx',
+    content: '// ShadRox — local-first AI coding workspace\n',
+    language: 'typescript'
+  }
+];
+
 function toneClass(tone?: 'kw' | 'str' | 'fn' | 'type' | 'com' | 'num'): string {
   switch (tone) {
     case 'kw':
@@ -79,14 +140,17 @@ function toneClass(tone?: 'kw' | 'str' | 'fn' | 'type' | 'com' | 'num'): string 
 
 /**
  * Static, view-only mock of the ShadRox desktop workspace. Rendered in the
- * browser at /ide so visitors can see what the app looks like without any of
- * the real (desktop-only) functionality. The only live control is "Back to
- * website".
+ * browser at /ide so visitors can see the real full UI (including the normal
+ * chat panel and token-usage control) without any desktop-only functionality.
+ * The only live control is "Back to website".
  */
 export function WebIdeDemo({ onBack }: WebIdeDemoProps) {
   const [theme, setTheme] = useState<ResolvedTheme>(() => getResolvedTheme());
+  const [input, setInput] = useState('');
 
   useEffect(() => subscribeTheme(() => setTheme(getResolvedTheme())), []);
+
+  const noop = () => {};
 
   return (
     <div className="flex h-screen w-full flex-col overflow-hidden bg-base text-ink">
@@ -192,11 +256,13 @@ export function WebIdeDemo({ onBack }: WebIdeDemoProps) {
                 <div key={i} className="flex px-3">
                   <span className="w-8 shrink-0 select-none pr-3 text-right text-ink-5">{i + 1}</span>
                   <span className="whitespace-pre">
-                    {line.length === 0 ? ' ' : line.map((tok, j) => (
-                      <span key={j} className={toneClass(tok.tone)}>
-                        {tok.text}
-                      </span>
-                    ))}
+                    {line.length === 0
+                      ? ' '
+                      : line.map((tok, j) => (
+                          <span key={j} className={toneClass(tok.tone)}>
+                            {tok.text}
+                          </span>
+                        ))}
                   </span>
                 </div>
               ))}
@@ -204,105 +270,60 @@ export function WebIdeDemo({ onBack }: WebIdeDemoProps) {
           </div>
         </div>
 
-        {/* Chat panel */}
+        {/* Real, full chat panel (dummy data) */}
         <div className="order-first flex min-h-0 flex-1 flex-col border-line bg-base md:order-none md:h-full md:flex-none md:border-l">
-          <div className="flex h-9 shrink-0 items-center justify-between border-b border-line bg-surface/70 px-3 text-[11px] font-medium text-ink-2">
-            <span className="flex items-center gap-1.5">
-              <Sparkle />
-              Agent
-            </span>
-            <X className="h-3.5 w-3.5 text-ink-4" />
-          </div>
-
-          <div className="min-h-0 flex-1 space-y-3 overflow-auto p-3">
-            <div className="rounded-xl border border-line bg-surface-2/60 p-2.5 text-[11.5px] leading-relaxed text-ink-2">
-              <div className="mb-1 flex items-center gap-1.5 font-semibold text-ink">
-                <ImageIcon className="h-3.5 w-3.5 text-accent" />
-                You
-              </div>
-              Refactor the editor to support split panes and keep the preview in sync.
-            </div>
-            <div className="rounded-xl border border-accent-line bg-accent-soft/60 p-2.5 text-[11.5px] leading-relaxed text-ink-2">
-              <div className="mb-1 flex items-center gap-1.5 font-semibold text-ink">
-                <ShadRoxLogo className="h-3.5 w-3.5 text-accent" />
-                ShadRox
-              </div>
-              On it. I&apos;ll split the editor group, wire the preview reload, and run a type check.
-              <div className="mt-2 flex items-center gap-1.5 text-[10px] font-medium text-cool">
-                <KeyRound className="h-3 w-3" />
-                Preview · terminal · Git ready
-              </div>
-            </div>
-
-            {/* Token usage — high contrast box (day: black, night: white) */}
-            <div
-              className="rounded-xl border border-line p-3 shadow-lg"
-              style={{ background: 'var(--usage-bg)', color: 'var(--usage-fg)' }}
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-[12px] font-semibold">Token usage</span>
-                <span
-                  className="rounded-md px-1.5 py-px font-mono text-[9.5px] uppercase tracking-wide"
-                  style={{ background: 'color-mix(in srgb, var(--usage-fg) 14%, transparent)' }}
-                >
-                  Starter
-                </span>
-              </div>
-
-              <div className="mt-2.5 space-y-2">
-                <UsageBar label="Input" used={4.2} total={10} />
-                <UsageBar label="Output" used={1.1} total={3} />
-              </div>
-
-              <div className="mt-2.5 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
-                <Stat label="Reasoning" value="320K" />
-                <Stat label="Cache read" value="750K" />
-                <Stat label="Cache write" value="100K" />
-                <Stat label="Remaining" value="58%" />
-              </div>
-            </div>
-          </div>
-
-          <div className="shrink-0 border-t border-line p-2.5">
-            <div className="rounded-xl border border-line bg-surface-2/60 px-3 py-2 text-[11.5px] text-ink-4">
-              Ask ShadRox to edit, run, or explain… (demo)
-            </div>
-          </div>
+          <ChatPanel
+            messages={DUMMY_MESSAGES}
+            input={input}
+            onInputChange={setInput}
+            onSend={() => setInput('')}
+            userFirstName="Demo"
+            workspaceKey="demo-workspace"
+            onOpenFile={noop}
+            onNotify={noop}
+            onStop={noop}
+            onClearChat={noop}
+            isGenerating={false}
+            isRefining={false}
+            refineStep=""
+            onRefinePrompt={noop}
+            refineMode={'code' as RefineMode}
+            onRefineModeChange={noop}
+            permissionMode={'agent' as PermissionMode}
+            onPermissionModeChange={noop}
+            models={DUMMY_MODELS}
+            selectedModel={DUMMY_MODELS[0].id}
+            onSelectModel={noop}
+            hasKey
+            onOpenSettings={noop}
+            attachedFiles={[]}
+            onAttachedFilesChange={noop}
+            attachedImage={null}
+            onAttachedImageChange={noop}
+            pinnedSymbols={[]}
+            onPinnedSymbolsChange={noop}
+            workspaceFiles={DUMMY_WORKSPACE_FILES}
+            workspaceAllFiles={DUMMY_WORKSPACE_FILES.map((file) => ({ name: file.name }))}
+            patchSets={[]}
+            autoApplyChanges={false}
+            onToggleAutoApply={noop}
+            autoContext
+            onToggleAutoContext={noop}
+            semanticRetrieval={false}
+            semanticStatus={'off' as SemanticStatus}
+            semanticChunkCount={0}
+            onToggleSemanticRetrieval={noop}
+            onAcceptPatch={noop}
+            onRejectPatch={noop}
+            onAcceptAllPatches={noop}
+            onUndoPatch={noop}
+            onApplyPatchHunks={noop}
+            onResume={noop}
+            entitlement={DUMMY_ENTITLEMENT}
+            onUpgradePlan={onBack}
+          />
         </div>
       </div>
-    </div>
-  );
-}
-
-function Sparkle() {
-  return <ShadRoxLogo className="h-3.5 w-3.5 text-accent" />;
-}
-
-function UsageBar({ label, used, total }: { label: string; used: number; total: number }) {
-  const pct = Math.min(100, Math.round((used / total) * 100));
-  return (
-    <div>
-      <div className="flex items-center justify-between text-[11px]">
-        <span>{label}</span>
-        <span className="font-mono tabular-nums">
-          {used}M / {total}M
-        </span>
-      </div>
-      <div
-        className="mt-1 h-1.5 w-full overflow-hidden rounded-full"
-        style={{ background: 'color-mix(in srgb, var(--usage-fg) 18%, transparent)' }}
-      >
-        <div className="h-full rounded-full bg-accent" style={{ width: `${pct}%` }} />
-      </div>
-    </div>
-  );
-}
-
-function Stat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex items-center justify-between">
-      <span className="opacity-70">{label}</span>
-      <span className="font-mono tabular-nums">{value}</span>
     </div>
   );
 }
