@@ -40,10 +40,11 @@ export type LandingPage =
 
 interface LandingViewProps {
   onNavigate: LandingNavigate;
+  onAuthSuccess: () => Promise<void>;
   page?: LandingPage;
 }
 
-export function LandingView({ onNavigate, page = 'home' }: LandingViewProps) {
+export function LandingView({ onNavigate, onAuthSuccess, page = 'home' }: LandingViewProps) {
   switch (page) {
     case 'features':
       return (
@@ -155,7 +156,7 @@ export function LandingView({ onNavigate, page = 'home' }: LandingViewProps) {
     default:
       return (
         <>
-          <Hero onNavigate={onNavigate} />
+          <Hero onNavigate={onNavigate} onAuthSuccess={onAuthSuccess} />
           <Stats />
           <Marquee />
           <WhatsNew onNavigate={onNavigate} />

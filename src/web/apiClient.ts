@@ -86,6 +86,14 @@ export const webApi = {
       sessionToken?: string;
     }>('/api/auth/firebase', { method: 'POST', body: JSON.stringify({ idToken, clientKind }) }),
 
+  supabaseAuth: (accessToken: string, clientKind: 'web' | 'desktop' = 'web') =>
+    apiRequest<{
+      ok: boolean;
+      user: WebUser;
+      entitlement: EntitlementSummary;
+      sessionToken?: string;
+    }>('/api/auth/supabase', { method: 'POST', body: JSON.stringify({ accessToken, clientKind }) }),
+
   verifyEmail: (token: string) =>
     apiRequest<{ ok: boolean; user: WebUser }>('/api/auth/verify-email', {
       method: 'POST',

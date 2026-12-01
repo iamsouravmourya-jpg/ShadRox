@@ -59,7 +59,13 @@ function GoogleIcon() {
 
 /* ------------------------------------------------------------------ Hero */
 
-export function Hero({ onNavigate }: { onNavigate: LandingNavigate }) {
+export function Hero({
+  onNavigate,
+  onAuthSuccess
+}: {
+  onNavigate: LandingNavigate;
+  onAuthSuccess: () => Promise<void>;
+}) {
   const go = useGo(onNavigate);
   const [inlineBusy, setInlineBusy] = useState(false);
   const [inlineError, setInlineError] = useState<string | null>(null);
@@ -72,6 +78,7 @@ export function Hero({ onNavigate }: { onNavigate: LandingNavigate }) {
       const cred = await signInWithPopup(auth, googleAuthProvider);
       const idToken = await cred.user.getIdToken();
       await webApi.firebaseAuth(idToken, 'web');
+      await onAuthSuccess();
       onNavigate('/dashboard');
     } catch (err) {
       setInlineError(err instanceof Error ? err.message : 'Google sign-in failed or was cancelled.');

@@ -1,7 +1,14 @@
-import { useRef, useState } from 'react';
-import { signInWithPopup } from 'firebase/auth';
+import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, Check, Loader2, ShieldCheck } from 'lucide-react';
-import { auth, googleAuthProvider } from '../../lib/firebase';
+import {
+  AUTH_VERIFIER_KEY,
+  buildAuthorizeUrl,
+  challengeForVerifier,
+  exchangeCode,
+  parseCallbackParams,
+  randomToken,
+  readAuthConfig
+} from '../../lib/authCore';
 import { webApi } from '../apiClient';
 
 interface AuthViewProps {
@@ -53,6 +60,50 @@ export function AuthView({ onNavigate, onAuthSuccess }: AuthViewProps) {
     onNavigate('/dashboard');
   };
 
+  // Handle the Supabase PKCE redirect back to this page (?code=... or ?error=...).
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const hasCode = params.has('code') || params.has('error');
+    if (!hasCode) return;
+    window.history.replaceState({}, document.title, window.location.pathname);
+
+    const rawVerifier = sessionStorage.getItem(AUTH_VERIFIER_KEY);
+    sessionStorage.removeItem(AUTH_VERIFIER_KEY);
+
+    const parsed = parseCallbackParams({
+      code: params.get('code') ?? undefined,
+      error: params.get('error') ?? undefined,
+      error_description: params.get('error_description') ?? undefined
+    });
+    if ('message' in parsed) {
+      setError(parsed.message);
+      setBusy(false);
+      return;
+    }
+
+    const pending = rawVerifier ? (JSON.parse(rawVerifier) as { verifier?: string }) : null;
+    const config = readAuthConfig();
+    if (!pending?.verifier || !config) {
+      setError('Sign-in session expired. Please try again.');
+      setBusy(false);
+      return;
+    }
+
+    setBusy(true);
+    setError(null);
+    void (async () => {
+      try {
+        const session = await exchangeCode(config, parsed.code, pending.verifier as string);
+        await webApi.supabaseAuth(session.accessToken, 'web');
+        await finish();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Google sign-in failed.');
+        setBusy(false);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handleGoogleSignIn = async () => {
     if (busy) return;
     if (!accepted) {
@@ -60,17 +111,22 @@ export function AuthView({ onNavigate, onAuthSuccess }: AuthViewProps) {
       termsRef.current?.focus();
       return;
     }
+    const config = readAuthConfig();
+    if (!config) {
+      setError('Google sign-in is not configured on this deployment. Use email below.');
+      return;
+    }
     setBusy(true);
     setError(null);
     setInfo(null);
     try {
-      const cred = await signInWithPopup(auth, googleAuthProvider);
-      const idToken = await cred.user.getIdToken();
-      await webApi.firebaseAuth(idToken, 'web');
-      await finish();
+      const verifier = randomToken(48);
+      const challenge = await challengeForVerifier(verifier);
+      sessionStorage.setItem(AUTH_VERIFIER_KEY, JSON.stringify({ verifier }));
+      const redirectTo = `${window.location.origin}${window.location.pathname}`;
+      window.location.assign(buildAuthorizeUrl(config, redirectTo, challenge));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google sign-in failed or was cancelled.');
-    } finally {
+      setError(err instanceof Error ? err.message : 'Google sign-in failed.');
       setBusy(false);
     }
   };
@@ -90,14 +146,8 @@ export function AuthView({ onNavigate, onAuthSuccess }: AuthViewProps) {
     setBusy(true);
     try {
       if (mode === 'signup') {
-        const res = await webApi.signup({ name: name.trim(), email: email.trim(), password });
-        if (res.verificationPreviewUrl) {
-          setInfo(`Account created. Verify your email to finish: ${res.verificationPreviewUrl}`);
-        } else {
-          setInfo('Account created. Check your inbox to verify your email, then sign in.');
-        }
-        setMode('signin');
-        setPassword('');
+        await webApi.signup({ name: name.trim(), email: email.trim(), password });
+        await finish();
       } else {
         await webApi.signin({ email: email.trim(), password, clientKind: 'web' });
         await finish();

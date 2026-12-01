@@ -1,0 +1,11 @@
+/.git
+/.vercel
+/node_modules
+/dist
+/dist_desktop
+/dist_staging
+/coverage
+/bench/results
+/.env
+/.env.*
+/*.log

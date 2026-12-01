@@ -27,6 +27,7 @@ import {
   signinHandler,
   signoutHandler,
   signupHandler,
+  supabaseSessionHandler,
   verifyEmailHandler
 } from './api/auth/_handlers.ts';
 import {
@@ -227,6 +228,7 @@ export async function startServer(options: {
   mount('post', '/api/auth/forgot-password', forgotPasswordHandler);
   mount('post', '/api/auth/reset-password', resetPasswordHandler);
   mount('post', '/api/auth/firebase', firebaseSessionHandler);
+  mount('post', '/api/auth/supabase', supabaseSessionHandler);
   mount('get', '/api/auth/oauth/google', (req, res) => oauthStartHandler(req, res, 'google'));
   mount('get', '/api/auth/oauth/google/callback', (req, res) => oauthCallbackHandler(req, res, 'google'));
   mount('get', '/api/auth/oauth/github', (req, res) => oauthStartHandler(req, res, 'github'));

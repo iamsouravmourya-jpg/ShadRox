@@ -1,14 +1,14 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
-import byokValidate from './byok/_validate';
-import aiChat from './ai/_chat';
-import aiFim from './ai/_fim';
-import aiCommitMessage from './ai/_commit-message';
-import promptRefine from './prompt/_refine';
-import githubValidate from './github/_validate';
-import githubCreateRepo from './github/_create-repo';
-import githubPush from './github/_push';
-import { publicReleasesHandler, RELEASES_VERSION } from './_releases';
+import byokValidate from './byok/_validate.js';
+import aiChat from './ai/_chat.js';
+import aiFim from './ai/_fim.js';
+import aiCommitMessage from './ai/_commit-message.js';
+import promptRefine from './prompt/_refine.js';
+import githubValidate from './github/_validate.js';
+import githubCreateRepo from './github/_create-repo.js';
+import githubPush from './github/_push.js';
+import { publicReleasesHandler, RELEASES_VERSION } from './_releases.js';
 import {
   createDesktopKeyHandler,
   firebaseSessionHandler,
@@ -23,16 +23,17 @@ import {
   signinHandler,
   signoutHandler,
   signupHandler,
+  supabaseSessionHandler,
   verifyEmailHandler
-} from './auth/_handlers';
+} from './auth/_handlers.js';
 import {
   createRazorpayOrderHandler,
   entitlementHandler,
   razorpayWebhookHandler,
   stripeCheckoutHandler,
   verifyRazorpayPaymentHandler
-} from './billing/_handlers';
-import { modelRouteHandler, usageHandler } from './usage/_handlers';
+} from './billing/_handlers.js';
+import { modelRouteHandler, usageHandler } from './usage/_handlers.js';
 import {
   adminAuditExportCsvHandler,
   adminAuditListHandler,
@@ -62,10 +63,10 @@ import {
   adminSoftDeleteUserHandler,
   adminUserDetailHandler,
   adminUsersListHandler
-} from './admin/_handlers';
-import { isSqlConfigured } from '../src/db/index';
-import { sendJson, type ApiRequest, type ApiResponse, bodyTooLargeMessage } from './_http';
-import { RequestRejectedError } from './_validate';
+} from './admin/_handlers.js';
+import { isSqlConfigured } from '../src/db/index.js';
+import { sendJson, type ApiRequest, type ApiResponse, bodyTooLargeMessage } from './_http.js';
+import { RequestRejectedError } from './_validate.js';
 
 const MAX_RAW_BODY_BYTES = 20 * 1024 * 1024;
 
@@ -154,6 +155,7 @@ async function dispatch(req: ApiRequest, res: ApiResponse): Promise<void> {
   if (route('POST', 'api', 'auth', 'forgot-password')) return run(forgotPasswordHandler);
   if (route('POST', 'api', 'auth', 'reset-password')) return run(resetPasswordHandler);
   if (route('POST', 'api', 'auth', 'firebase')) return run(firebaseSessionHandler);
+  if (route('POST', 'api', 'auth', 'supabase')) return run(supabaseSessionHandler);
   if (route('GET', 'api', 'auth', 'oauth', 'google')) return run((rq, rs) => oauthStartHandler(rq, rs, 'google'));
   if (route('GET', 'api', 'auth', 'oauth', 'google', 'callback')) return run((rq, rs) => oauthCallbackHandler(rq, rs, 'google'));
   if (route('GET', 'api', 'auth', 'oauth', 'github')) return run((rq, rs) => oauthStartHandler(rq, rs, 'github'));

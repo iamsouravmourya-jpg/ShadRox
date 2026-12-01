@@ -67,6 +67,11 @@ const FirebaseAuthSchema = z.object({
   clientKind: z.enum(['web', 'desktop']).optional().default('web')
 });
 
+const SupabaseAuthSchema = z.object({
+  accessToken: z.string().trim().min(20).max(8192),
+  clientKind: z.enum(['web', 'desktop']).optional().default('web')
+});
+
 const CreateDesktopKeySchema = z.object({
   name: z.string().trim().min(1).max(80).default('Desktop IDE')
 });
@@ -466,6 +471,91 @@ export async function firebaseSessionHandler(req: ApiRequest, res: ApiResponse):
   } catch (error) {
     if (sendIfRejected(res, error)) return;
     logEvent('error', 'firebase_session_error', { error });
+    sendError(res, 401, 'Could not verify Google sign-in token.');
+  }
+}
+
+export async function supabaseSessionHandler(req: ApiRequest, res: ApiResponse): Promise<void> {
+  try {
+    if (!verifyMutationOrigin(req)) {
+      sendError(res, 403, 'Untrusted origin rejected.', 'CSRF_REJECTED');
+      return;
+    }
+    const raw = await readJsonBody<Record<string, unknown>>(req, { maxBytes: BODY_LIMITS.byokValidate });
+    const parsed = SupabaseAuthSchema.safeParse(raw);
+    if (!parsed.success) {
+      sendError(res, 400, 'Supabase access token is required.', 'INVALID_INPUT');
+      return;
+    }
+
+    const supabaseUrl = (process.env.SUPABASE_URL ?? process.env.VITE_SUPABASE_URL ?? '')
+      .trim()
+      .replace(/\/+$/, '');
+    const supabaseAnon = (process.env.SUPABASE_ANON_KEY ?? process.env.VITE_SUPABASE_ANON_KEY ?? '').trim();
+    if (!supabaseUrl || !supabaseAnon) {
+      sendError(res, 503, 'Google sign-in is not configured on this deployment.', 'OAUTH_NOT_CONFIGURED');
+      return;
+    }
+
+    const verifyRes = await fetch(`${supabaseUrl}/auth/v1/user`, {
+      headers: { apikey: supabaseAnon, Authorization: `Bearer ${parsed.data.accessToken}` }
+    });
+    if (!verifyRes.ok) {
+      sendError(res, 401, 'Invalid Google sign-in token.', 'INVALID_TOKEN');
+      return;
+    }
+    const supabaseUser = (await verifyRes.json()) as {
+      id?: string;
+      email?: string;
+      user_metadata?: Record<string, unknown>;
+      avatar_url?: string;
+    };
+    if (!supabaseUser.id || !supabaseUser.email) {
+      sendError(res, 401, 'Google account email unavailable.', 'INVALID_TOKEN');
+      return;
+    }
+
+    const meta = supabaseUser.user_metadata ?? {};
+    const name =
+      (typeof meta.full_name === 'string' ? meta.full_name : undefined) ??
+      (typeof meta.name === 'string' ? meta.name : undefined);
+    const avatarUrl =
+      (typeof meta.avatar_url === 'string' ? meta.avatar_url : undefined) ??
+      (typeof meta.picture === 'string' ? meta.picture : undefined) ??
+      supabaseUser.avatar_url;
+
+    const user = await upsertOAuthUser({
+      provider: 'google',
+      providerAccountId: supabaseUser.id,
+      uid: supabaseUser.id,
+      email: supabaseUser.email,
+      name,
+      avatarUrl
+    });
+    if (user.status !== 'active') {
+      sendError(res, 403, 'This account has been suspended or deactivated.', 'ACCOUNT_SUSPENDED');
+      return;
+    }
+
+    const session = await createSession({
+      userId: user.id,
+      kind: parsed.data.clientKind,
+      userAgent: String(req.headers['user-agent'] ?? ''),
+      ipAddress: getClientIp(req)
+    });
+    setSessionCookie(req, res, session.rawToken);
+
+    const entitlement = await getUserEntitlementSummary(user.id);
+    logEvent('info', 'auth_supabase_success', { userId: user.id, kind: parsed.data.clientKind });
+    sendJson(res, 200, {
+      ok: true,
+      user,
+      entitlement,
+      ...(parsed.data.clientKind === 'desktop' ? { sessionToken: session.rawToken } : {})
+    });
+  } catch (error) {
+    if (sendIfRejected(res, error)) return;
+    logEvent('error', 'supabase_session_error', { error });
     sendError(res, 401, 'Could not verify Google sign-in token.');
   }
 }

@@ -64,6 +64,13 @@ export function WebPlatformApp({ onOpenWebIde }: WebPlatformAppProps) {
     [onOpenWebIde]
   );
 
+  const refreshAuthenticatedAccount = useCallback(async () => {
+    const data = await account.refresh();
+    if (!data?.authenticated) {
+      throw new Error('Sign-in completed, but the account session could not be loaded. Please try again.');
+    }
+  }, [account.refresh]);
+
   useEffect(() => {
     const onPopState = () => {
       const next = normalizePath(window.location.pathname);
@@ -76,6 +83,12 @@ export function WebPlatformApp({ onOpenWebIde }: WebPlatformAppProps) {
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, [onOpenWebIde]);
+
+  useEffect(() => {
+    if (path === '/dashboard' && !account.loading && !account.authenticated) {
+      navigate('/auth');
+    }
+  }, [account.authenticated, account.loading, navigate, path]);
 
   const handleSignOut = async () => {
     await webApi.signout().catch(() => {});
@@ -129,10 +142,12 @@ export function WebPlatformApp({ onOpenWebIde }: WebPlatformAppProps) {
           <AuthView
             currentPath={path}
             onNavigate={navigate}
-            onAuthSuccess={async () => {
-              await account.refresh();
-            }}
+            onAuthSuccess={refreshAuthenticatedAccount}
           />
+        ) : path === '/dashboard' && !account.loading && !account.authenticated ? (
+          <div className="flex min-h-[50vh] items-center justify-center text-sm text-ink-3">
+            Redirecting to sign in…
+          </div>
         ) : isDashboardRoute ? (
           <DashboardBillingView
             loading={account.loading}
@@ -143,9 +158,13 @@ export function WebPlatformApp({ onOpenWebIde }: WebPlatformAppProps) {
             onNavigate={navigate}
           />
         ) : landingPage ? (
-          <LandingView page={landingPage} onNavigate={navigate} />
+          <LandingView
+            page={landingPage}
+            onNavigate={navigate}
+            onAuthSuccess={refreshAuthenticatedAccount}
+          />
         ) : (
-          <LandingView onNavigate={navigate} />
+          <LandingView onNavigate={navigate} onAuthSuccess={refreshAuthenticatedAccount} />
         )}
       </main>
 

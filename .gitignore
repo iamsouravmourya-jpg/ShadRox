@@ -34,3 +34,4 @@ landing/AGENTS.md
 junk/
 # ShadRox-Bench run artifacts (local measurement, not published).
 bench/results/
+.vercel
