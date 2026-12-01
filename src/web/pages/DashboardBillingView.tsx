@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  Activity,
   AlertCircle,
   Check,
   CheckCircle2,
@@ -14,7 +15,7 @@ import {
   Trash2
 } from 'lucide-react';
 import { webApi } from '../apiClient';
-import { UsageTokenVisualizer } from '../components/UsageTokenVisualizer';
+import { formatTokenAmount, UsageTokenVisualizer } from '../components/UsageTokenVisualizer';
 import type { EntitlementSummary, PublicApiKey, WebUser } from '../types';
 
 interface DashboardBillingViewProps {
@@ -44,6 +45,12 @@ async function loadRazorpayScript(): Promise<boolean> {
   });
 }
 
+function formatDashboardDate(value: string | null | undefined): string {
+  if (!value) return '—';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleDateString();
+}
+
 export function DashboardBillingView({
   loading,
   user,
@@ -62,6 +69,20 @@ export function DashboardBillingView({
   const [copiedKey, setCopiedKey] = useState(false);
   const [keyBusy, setKeyBusy] = useState(false);
   const [usageBusy, setUsageBusy] = useState(false);
+
+  const isStarter = entitlement?.planId === 'starter';
+  const activeKeyCount = apiKeys.filter((key) => !key.revokedAt).length;
+  const latestKeyUse = apiKeys.reduce<string | null>((latest, key) => {
+    if (!key.lastUsedAt) return latest;
+    if (!latest || Date.parse(key.lastUsedAt) > Date.parse(latest)) return key.lastUsedAt;
+    return latest;
+  }, null);
+  const planStatus =
+    entitlement?.status === 'exhausted'
+      ? 'Token limit reached'
+      : entitlement?.status === 'revoked'
+        ? 'Plan revoked'
+        : 'Active';
 
   const handleBuyStarter = async () => {
     if (!user) {
@@ -207,21 +228,18 @@ export function DashboardBillingView({
 
   return (
     <div className="mx-auto max-w-6xl space-y-8 px-4 py-12 sm:px-6 lg:px-8">
-      {/* Top Account Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line pb-6">
+      <div className="flex flex-wrap items-start justify-between gap-4 border-b border-line pb-6">
         <div>
           <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-accent">
-            Account &amp; Billing Portal
+            Account Overview
           </p>
           <h1 className="font-display mt-1 text-3xl font-bold tracking-[-0.03em] text-ink">
-            {user ? `Welcome, ${user.name || user.email}` : 'ShadRox Plans & Billing'}
+            {user ? `Welcome back, ${user.name || user.email}` : 'Your ShadRox Dashboard'}
           </h1>
           <p className="mt-1 text-sm text-ink-3">
             {user
-              ? `${user.email} · Plan: ${
-                  entitlement?.planId === 'starter' ? 'Starter (₹649 One-Time)' : 'Free · BYOK'
-                }`
-              : 'Sign in to activate Starter (₹649 one-time) or manage your desktop IDE API tokens.'}
+              ? `${user.email} · ${user.emailVerified ? 'Email verified' : 'Email not verified'}`
+              : 'Sign in to see your plan, usage, and desktop keys.'}
           </p>
         </div>
 
@@ -251,6 +269,68 @@ export function DashboardBillingView({
           )
         )}
       </div>
+
+      {user && (
+        <section aria-label="Account summary" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <article className="rounded-2xl border border-line bg-surface p-5 shadow-[var(--shadow-panel)]">
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-ink-3">
+              <CreditCard className="h-4 w-4 text-accent" />
+              Current plan
+            </div>
+            <p className="mt-3 font-display text-xl font-bold text-ink">
+              {isStarter ? 'Starter · ₹649' : 'Free · BYOK'}
+            </p>
+            <p className="mt-1 text-xs text-ink-3">
+              {isStarter
+                ? `${planStatus}${entitlement?.purchasedAt ? ` · Since ${formatDashboardDate(entitlement.purchasedAt)}` : ''}`
+                : 'Active · Bring your own provider key'}
+            </p>
+          </article>
+
+          <article className="rounded-2xl border border-line bg-surface p-5 shadow-[var(--shadow-panel)]">
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-ink-3">
+              <Activity className="h-4 w-4 text-accent" />
+              Input balance
+            </div>
+            <p className="mt-3 font-display text-xl font-bold text-ink">
+              {isStarter ? formatTokenAmount(entitlement.inputRemaining) : 'BYOK'}
+            </p>
+            <p className="mt-1 text-xs text-ink-3">
+              {isStarter
+                ? `${formatTokenAmount(entitlement.inputUsed)} used of ${formatTokenAmount(entitlement.inputTotalAllowance)}`
+                : 'No platform token allowance on Free'}
+            </p>
+          </article>
+
+          <article className="rounded-2xl border border-line bg-surface p-5 shadow-[var(--shadow-panel)]">
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-ink-3">
+              <Activity className="h-4 w-4 text-cool" />
+              Output balance
+            </div>
+            <p className="mt-3 font-display text-xl font-bold text-ink">
+              {isStarter ? formatTokenAmount(entitlement.outputRemaining) : 'BYOK'}
+            </p>
+            <p className="mt-1 text-xs text-ink-3">
+              {isStarter
+                ? `${formatTokenAmount(entitlement.outputUsed)} used of ${formatTokenAmount(entitlement.outputTotalAllowance)}`
+                : 'Use your own provider key for usage'}
+            </p>
+          </article>
+
+          <article className="rounded-2xl border border-line bg-surface p-5 shadow-[var(--shadow-panel)]">
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-ink-3">
+              <KeyRound className="h-4 w-4 text-accent" />
+              Desktop keys
+            </div>
+            <p className="mt-3 font-display text-xl font-bold text-ink">{activeKeyCount} active</p>
+            <p className="mt-1 text-xs text-ink-3">
+              {latestKeyUse
+                ? `Last used ${formatDashboardDate(latestKeyUse)}`
+                : `${apiKeys.length} total · none used yet`}
+            </p>
+          </article>
+        </section>
+      )}
 
       {user && !user.emailVerified && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-warn/40 bg-warn/10 px-5 py-4 text-xs text-warn">
@@ -311,10 +391,22 @@ export function DashboardBillingView({
       )}
 
       {/* Usage & Entitlement Visualizer */}
-      <UsageTokenVisualizer
-        entitlement={entitlement}
-        onUpgradeClick={() => void handleBuyStarter()}
-      />
+      {user && (
+        <section aria-labelledby="usage-overview-heading" className="space-y-3">
+          <div>
+            <h2 id="usage-overview-heading" className="font-display text-xl font-bold text-ink">
+              Plan &amp; usage
+            </h2>
+            <p className="mt-1 text-sm text-ink-3">
+              Your remaining allowance, usage breakdown, and included models.
+            </p>
+          </div>
+          <UsageTokenVisualizer
+            entitlement={entitlement}
+            onUpgradeClick={() => void handleBuyStarter()}
+          />
+        </section>
+      )}
 
       {/* Starter Upgrade Offer Card (shown when on Free or exhausted) */}
       {(!entitlement || entitlement.planId === 'free' || entitlement.limitReached) && (
@@ -365,10 +457,10 @@ export function DashboardBillingView({
 
       {/* Desktop IDE API Tokens */}
       {user && (
-        <section className="rounded-2xl border border-line bg-surface p-6">
+        <section aria-labelledby="desktop-keys-heading" className="rounded-2xl border border-line bg-surface p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="flex items-center gap-2 font-display text-lg font-bold text-ink">
+              <h2 id="desktop-keys-heading" className="flex items-center gap-2 font-display text-lg font-bold text-ink">
                 <KeyRound className="h-4 w-4 text-accent" />
                 Desktop IDE Session Keys
               </h2>
@@ -431,7 +523,8 @@ export function DashboardBillingView({
                   <div className="min-w-0">
                     <div className="font-semibold text-ink">{key.name}</div>
                     <div className="mt-0.5 font-mono text-[11px] text-ink-4">
-                      {key.keyPrefix}•••••••• · Created {new Date(key.createdAt).toLocaleDateString()}
+                      {key.keyPrefix}•••••••• · Created {formatDashboardDate(key.createdAt)}
+                      {key.lastUsedAt ? ` · Last used ${formatDashboardDate(key.lastUsedAt)}` : ''}
                     </div>
                   </div>
                   {key.revokedAt ? (
