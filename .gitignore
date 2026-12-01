@@ -35,3 +35,10 @@ junk/
 # ShadRox-Bench run artifacts (local measurement, not published).
 bench/results/
 .vercel
+
+# Internal working docs and agent clutter — kept locally, never published.
+/audit.md
+/SHADROX_COMPLETE_AUDIT.md
+/ascii.md
+/bun.lock
+.qoder/
