@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   buildAuthorizeUrl,
   challengeForVerifier,
+  getAuthCallbackPath,
   isSessionExpired,
   normalizeAuthConfig,
   parseCallbackParams,
@@ -40,6 +41,13 @@ test('authorize URL carries provider, redirect and PKCE parameters', () => {
   assert.equal(url.searchParams.get('code_challenge'), 'challenge-value');
   assert.equal(url.searchParams.get('code_challenge_method'), 's256');
   assert.equal(url.searchParams.get('state'), null);
+});
+
+test('OAuth callbacks at the site root are routed through the auth page', () => {
+  assert.equal(getAuthCallbackPath('/', '?code=callback-code'), '/auth');
+  assert.equal(getAuthCallbackPath('/auth/', '?error=access_denied'), '/auth');
+  assert.equal(getAuthCallbackPath('/', ''), null);
+  assert.equal(getAuthCallbackPath('/dashboard', '?code=callback-code'), null);
 });
 
 test('callback parsing takes the code even though Supabase supplies its own state', () => {

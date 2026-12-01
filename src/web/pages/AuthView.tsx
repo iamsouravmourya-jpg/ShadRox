@@ -5,6 +5,7 @@ import {
   buildAuthorizeUrl,
   challengeForVerifier,
   exchangeCode,
+  getAuthCallbackPath,
   parseCallbackParams,
   randomToken,
   readAuthConfig
@@ -65,7 +66,9 @@ export function AuthView({ onNavigate, onAuthSuccess }: AuthViewProps) {
     const params = new URLSearchParams(window.location.search);
     const hasCode = params.has('code') || params.has('error');
     if (!hasCode) return;
-    window.history.replaceState({}, document.title, window.location.pathname);
+    const callbackPath =
+      getAuthCallbackPath(window.location.pathname, window.location.search) ?? window.location.pathname;
+    window.history.replaceState({}, document.title, callbackPath);
 
     const rawVerifier = sessionStorage.getItem(AUTH_VERIFIER_KEY);
     sessionStorage.removeItem(AUTH_VERIFIER_KEY);
@@ -123,7 +126,7 @@ export function AuthView({ onNavigate, onAuthSuccess }: AuthViewProps) {
       const verifier = randomToken(48);
       const challenge = await challengeForVerifier(verifier);
       sessionStorage.setItem(AUTH_VERIFIER_KEY, JSON.stringify({ verifier }));
-      const redirectTo = `${window.location.origin}${window.location.pathname}`;
+      const redirectTo = window.location.origin;
       window.location.assign(buildAuthorizeUrl(config, redirectTo, challenge));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Google sign-in failed.');

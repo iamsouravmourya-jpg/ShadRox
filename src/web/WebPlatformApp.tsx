@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useEntitlement } from '../hooks/useEntitlement';
+import { getAuthCallbackPath } from '../lib/authCore';
 import { webApi } from './apiClient';
 import { WebFooter } from './components/WebFooter';
 import { WebNavbar } from './components/WebNavbar';
@@ -30,7 +31,10 @@ const LANDING_ROUTES: Record<string, LandingPage> = {
 };
 
 export function WebPlatformApp({ onOpenWebIde }: WebPlatformAppProps) {
-  const [path, setPath] = useState<string>(() => normalizePath(window.location.pathname));
+  const [path, setPath] = useState<string>(() => {
+    const pathname = normalizePath(window.location.pathname);
+    return getAuthCallbackPath(pathname, window.location.search) ?? pathname;
+  });
   const account = useEntitlement();
 
   const navigate = useCallback(

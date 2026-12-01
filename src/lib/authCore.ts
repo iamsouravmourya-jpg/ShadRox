@@ -83,6 +83,13 @@ export function buildAuthorizeUrl(config: AuthConfig, redirectTo: string, challe
   return `${config.url}/auth/v1/authorize?${params.toString()}`;
 }
 
+export function getAuthCallbackPath(pathname: string, search: string): string | null {
+  const cleanPath = pathname.replace(/\/+$/, '') || '/';
+  if (cleanPath !== '/' && cleanPath !== '/auth') return null;
+  const params = new URLSearchParams(search);
+  return params.has('code') || params.has('error') ? '/auth' : null;
+}
+
 export type CallbackResult = { ok: true; code: string } | { ok: false; message: string };
 
 /**
