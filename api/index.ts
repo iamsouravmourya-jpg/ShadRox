@@ -240,6 +240,13 @@ async function dispatch(req: ApiRequest, res: ApiResponse): Promise<void> {
 
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
   try {
+    const incomingUrl = new URL(req.url ?? '/', 'http://localhost');
+    const rewrittenPaths = incomingUrl.searchParams.getAll('__api_path');
+    const rewrittenPath = rewrittenPaths[rewrittenPaths.length - 1];
+    if (rewrittenPath?.startsWith('api/')) {
+      incomingUrl.searchParams.delete('__api_path');
+      req.url = `/${rewrittenPath}${incomingUrl.search}`;
+    }
     await captureRawBody(req as ApiRequest);
     await dispatch(req as ApiRequest, res as ApiResponse);
   } catch (error) {

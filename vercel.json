@@ -11,6 +11,7 @@
     }
   },
   "rewrites": [
+    { "source": "/api/:path*", "destination": "/api/index?__api_path=api/:path*" },
     { "source": "/auth", "destination": "/" },
     { "source": "/login", "destination": "/" },
     { "source": "/signup", "destination": "/" },
