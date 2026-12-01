@@ -100,7 +100,11 @@ export function WebPlatformApp({ onOpenWebIde }: WebPlatformAppProps) {
     navigate('/');
   };
 
-  const isAdminPanel = path === '/adminpanel' || path.startsWith('/adminpanel/');
+  const isAdminPanel =
+    path === '/admin' ||
+    path.startsWith('/admin/') ||
+    path === '/adminpanel' ||
+    path.startsWith('/adminpanel/');
   const isAdminReview = path === '/adminreview' || path.startsWith('/adminreview/');
 
   if (isAdminPanel || isAdminReview) {

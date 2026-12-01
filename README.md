@@ -31,7 +31,7 @@ ShadRox is a native Electron desktop IDE that brings a CodeMirror 6 editor, BYOK
 - [Privacy & Data Boundary](#privacy--data-boundary)
 - [Live Preview & Integrated Terminal](#live-preview--integrated-terminal)
 - [Tech Stack & Development](#tech-stack--development)
-- [Web Platform & Admin Console (`/adminpanel` & `/adminreview`)](#web-platform--admin-console)
+- [Web Platform & Admin Console (`/admin`, `/adminpanel` & `/adminreview`)](#web-platform--admin-console)
 - [Production Build Protection](#production-build-protection)
 - [Proof Ledger & Agent Benchmark](#proof-ledger--agent-benchmark)
 - [Troubleshooting](#troubleshooting)
@@ -349,10 +349,11 @@ The web application and backend run from `server.ts` alongside the desktop IDE:
 
 ## Web Platform & Admin Console
 
-Two dedicated administrative routes enforce strict separation between full operations and read-only stakeholder review:
+The public landing page, user account dashboard, and admin console are separate. The admin console has no navbar shortcut; administrators open `/admin` directly. Two dedicated administrative routes enforce strict separation between full operations and read-only stakeholder review:
 
-- **`/adminpanel` (Full Admin Control)**: Requires `role === 'admin'` (Firebase custom claim `admin: true`, DB `users.role === 'admin'`, configured `ADMIN_EMAIL`, or first-run `POST /api/admin/claim` gated by `ADMIN_PASSCODE`). Supports user search/filtering, User Detail drawer, base+gift token grants & quota resets, block/unblock/soft-delete, impersonation session issuance, Razorpay webhook inspection & refunds, live model enabled/90-10 routing controls, plan catalog CRUD, immutable audit log inspection, CSV exports, feature flags, and rate limits.
+- **`/admin` (Full Admin Control; `/adminpanel` legacy alias)**: Requires `role === 'admin'` (Firebase custom claim `admin: true`, DB `users.role === 'admin'`, configured `ADMIN_EMAIL`, or first-run `POST /api/admin/claim` gated by `ADMIN_PASSCODE`). Supports user search/filtering, User Detail drawer, base+gift token grants & quota resets, block/unblock/soft-delete, impersonation session issuance, Razorpay webhook inspection & refunds, live model enabled/90-10 routing controls, plan catalog CRUD, immutable audit log inspection, CSV exports, feature flags, and rate limits.
 - **`/adminreview` (Read-Only Supervisor View)**: Accessible to `role === 'review'` (`review: true` claim) or time-limited HMAC-signed `shx_rev_*` links (`?review_token=...` or `X-Review-Token`). Displays the `"Review mode — read only"` banner/badge, disables/hides all mutation controls in the UI, and enforces `requireAdmin(requireWrite)` server-side so any non-`GET` or `requireWrite=true` request returns `403 Forbidden` (`REVIEW_READ_ONLY`).
+- **`/dashboard` (User Account & Billing)**: Separate from admin operations. After a successful Starter purchase it refreshes the account and displays the ₹649 one-time token pool, input/output allowances and usage, included models, BYOK status, and desktop session keys. Starter includes 10M input + 3M output tokens; it does not include agent or team seats.
 - **2FA on Sensitive Mutations & Immutable Audit**: Granting tokens, role changes, soft-deleting users, impersonation, and refunds require either an Authenticator TOTP code (`RFC 6238` Base32) or a one-time Email OTP challenge. Every mutation writes an append-only diff entry to `audit_logs`, while CSV exports sanitize formula-injection prefixes.
 - **Database Schema (`src/db/schema.ts`)**: Persisted in Cloud SQL PostgreSQL across `users`, `plans`, `entitlements`, `payment_orders`, `token_ledger`, `audit_logs`, `model_configs`, and `feature_flags`.
 
