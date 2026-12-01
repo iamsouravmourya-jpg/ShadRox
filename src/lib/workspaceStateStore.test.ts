@@ -4,12 +4,23 @@ import { createWorkspaceStateStore } from './workspaceStateStore';
 import type { PromptCheckpointSnapshot } from './chatCheckpoints';
 import type { SubagentActivityRecord } from './types';
 
-function createFakeIdb(): { idb: IDBFactory; backing: Map<string, unknown> } {
+function createFakeIdb(options?: {
+  failOpen?: Error;
+  failWrite?: Error;
+  abortWrite?: boolean;
+}): {
+  idb: IDBFactory;
+  backing: Map<string, unknown>;
+  setWriteFailure: (error: Error | null, abort?: boolean) => void;
+} {
   const backing = new Map<string, unknown>();
+  let failWrite = options?.failWrite ?? null;
+  let abortWrite = options?.abortWrite ?? false;
 
   const makeRequest = <T,>(run: () => T) => {
     const req: {
       result?: T;
+      error?: Error;
       onsuccess: ((ev: Event) => void) | null;
       onerror: ((ev: Event) => void) | null;
     } = {
@@ -17,13 +28,18 @@ function createFakeIdb(): { idb: IDBFactory; backing: Map<string, unknown> } {
       onerror: null
     };
     queueMicrotask(() => {
-      req.result = run();
-      req.onsuccess?.({} as Event);
+      try {
+        req.result = run();
+        req.onsuccess?.({} as Event);
+      } catch (err) {
+        req.error = err instanceof Error ? err : new Error(String(err));
+        req.onerror?.({} as Event);
+      }
     });
     return req as unknown as IDBRequest<T>;
   };
 
-  const makeStore = (onWriteDone: () => void) => ({
+  const makeStore = (onWriteDone: (error?: Error) => void) => ({
     createIndex() {
       return {} as IDBIndex;
     },
@@ -34,6 +50,13 @@ function createFakeIdb(): { idb: IDBFactory; backing: Map<string, unknown> } {
       return makeRequest(() => [...backing.values()]);
     },
     put(value: { workspaceKey: string }) {
+      if (failWrite || abortWrite) {
+        const req = makeRequest(() => {
+          throw failWrite ?? new Error('Transaction aborted');
+        });
+        onWriteDone(failWrite ?? new Error('Transaction aborted'));
+        return req;
+      }
       const req = makeRequest(() => {
         backing.set(value.workspaceKey, structuredClone(value));
         return value.workspaceKey as IDBValidKey;
@@ -60,6 +83,7 @@ function createFakeIdb(): { idb: IDBFactory; backing: Map<string, unknown> } {
     },
     transaction() {
       const tx: {
+        error?: Error;
         oncomplete: ((ev: Event) => void) | null;
         onerror: ((ev: Event) => void) | null;
         onabort: ((ev: Event) => void) | null;
@@ -69,8 +93,18 @@ function createFakeIdb(): { idb: IDBFactory; backing: Map<string, unknown> } {
         onerror: null,
         onabort: null,
         objectStore: () =>
-          makeStore(() => {
-            queueMicrotask(() => tx.oncomplete?.({} as Event));
+          makeStore((writeErr) => {
+            queueMicrotask(() => {
+              if (abortWrite) {
+                tx.error = writeErr;
+                tx.onabort?.({} as Event);
+              } else if (writeErr) {
+                tx.error = writeErr;
+                tx.onerror?.({} as Event);
+              } else {
+                tx.oncomplete?.({} as Event);
+              }
+            });
           })
       };
       return tx as unknown as IDBTransaction;
@@ -81,6 +115,7 @@ function createFakeIdb(): { idb: IDBFactory; backing: Map<string, unknown> } {
     open() {
       const req: {
         result?: IDBDatabase;
+        error?: Error;
         onupgradeneeded: ((ev: IDBVersionChangeEvent) => void) | null;
         onsuccess: ((ev: Event) => void) | null;
         onerror: ((ev: Event) => void) | null;
@@ -90,6 +125,11 @@ function createFakeIdb(): { idb: IDBFactory; backing: Map<string, unknown> } {
         onerror: null
       };
       queueMicrotask(() => {
+        if (options?.failOpen) {
+          req.error = options.failOpen;
+          req.onerror?.({} as Event);
+          return;
+        }
         req.result = db as unknown as IDBDatabase;
         req.onupgradeneeded?.({} as IDBVersionChangeEvent);
         req.onsuccess?.({} as Event);
@@ -98,7 +138,14 @@ function createFakeIdb(): { idb: IDBFactory; backing: Map<string, unknown> } {
     }
   };
 
-  return { idb: idb as unknown as IDBFactory, backing };
+  return {
+    idb: idb as unknown as IDBFactory,
+    backing,
+    setWriteFailure(error: Error | null, abort = false) {
+      failWrite = error;
+      abortWrite = abort;
+    }
+  };
 }
 
 test('workspaceStateStore persists checkpoints and subagents across fresh instances without clobbering concurrent writes', async () => {
@@ -137,6 +184,8 @@ test('workspaceStateStore persists checkpoints and subagents across fresh instan
   assert.equal(loaded.subagentsByMessage.m1[0].status, 'done');
   assert.equal(loaded.subagentsByMessage.m1[1].status, 'error');
   assert.match(loaded.subagentsByMessage.m1[1].summary ?? '', /Interrupted/);
+  assert.equal(storeA.getPersistenceStatus().mode, 'indexeddb');
+  assert.equal(storeA.getPersistenceStatus().degraded, false);
 
   // Clearing checkpoints keeps subagents; clearing subagents drops record cleanly
   await storeB.clearCheckpoints('folder-a');
@@ -157,6 +206,65 @@ test('workspaceStateStore falls back safely when IndexedDB is unavailable', asyn
   });
   const loaded = await store.load('folder-mem');
   assert.equal(loaded.subagentsByMessage.m1[0].summary, 'Found');
+  assert.equal(store.getPersistenceStatus().mode, 'memory-fallback');
+  assert.equal(store.getPersistenceStatus().degraded, false);
+  assert.equal(store.getLastError(), null);
   await store.clearAll('folder-mem');
   assert.deepEqual(await store.load('folder-mem'), { promptCheckpoints: [], subagentsByMessage: {} });
+});
+
+test('workspaceStateStore surfaces write failures instead of silent fallback and recovers when writes succeed again', async () => {
+  const quotaErr = Object.assign(new Error('Quota exceeded'), { name: 'QuotaExceededError' });
+  const fake = createFakeIdb({ failWrite: quotaErr });
+  const events: Array<{ mode: string; degraded: boolean; lastError: string | null }> = [];
+
+  const store = createWorkspaceStateStore({
+    indexedDb: fake.idb,
+    onDegraded: (status) => events.push({ mode: status.mode, degraded: status.degraded, lastError: status.lastError })
+  });
+
+  await store.saveSubagents('folder-quota', {
+    m1: [{ id: 's1', label: 'Explore', status: 'done', summary: 'Kept in RAM' }]
+  });
+
+  const statusAfterFail = store.getPersistenceStatus();
+  assert.equal(statusAfterFail.mode, 'memory-fallback');
+  assert.equal(statusAfterFail.degraded, true);
+  assert.equal(statusAfterFail.operation, 'write');
+  assert.match(statusAfterFail.lastError ?? '', /QuotaExceededError: Quota exceeded/);
+  assert.equal(store.getLastError(), statusAfterFail.lastError);
+  assert.equal(events.length, 1);
+
+  // In-session fallback still preserves state cleanly
+  const loaded = await store.load('folder-quota');
+  assert.equal(loaded.subagentsByMessage.m1[0].summary, 'Kept in RAM');
+
+  // When quota clears and IndexedDB write succeeds again, status recovers
+  fake.setWriteFailure(null, false);
+  await store.saveSubagents('folder-quota', {
+    m1: [{ id: 's1', label: 'Explore', status: 'done', summary: 'Persisted' }]
+  });
+  assert.equal(store.getPersistenceStatus().mode, 'indexeddb');
+  assert.equal(store.getPersistenceStatus().degraded, false);
+  assert.equal(store.getLastError(), null);
+  assert.equal(fake.backing.has('folder-quota'), true);
+});
+
+test('workspaceStateStore surfaces IndexedDB open failures cleanly', async () => {
+  const fake = createFakeIdb({ failOpen: new Error('Blocked DB open') });
+  const listenerSnapshots: boolean[] = [];
+  const store = createWorkspaceStateStore({ indexedDb: fake.idb });
+  const unsub = store.onPersistenceStatusChange((s) => listenerSnapshots.push(s.degraded));
+
+  await store.saveSubagents('folder-open-fail', {
+    m1: [{ id: 's1', label: 'Run', status: 'done', summary: 'RAM only' }]
+  });
+  unsub();
+
+  const status = store.getPersistenceStatus();
+  assert.equal(status.mode, 'memory-fallback');
+  assert.equal(status.degraded, true);
+  assert.equal(status.operation, 'open');
+  assert.match(status.lastError ?? '', /Blocked DB open/);
+  assert.deepEqual(listenerSnapshots, [true]);
 });

@@ -715,3 +715,185 @@ test('job_control reports a rejected process-tree kill immediately and honestly'
 test('blob: window openings enforce sandbox, contextIsolation, and nodeIntegration false', () => {
   assert.match(mainSource, /url\.startsWith\('blob:'\)[\s\S]{0,260}sandbox:\s*true[\s\S]{0,160}contextIsolation:\s*true[\s\S]{0,160}nodeIntegration:\s*false/);
 });
+
+test('before-quit cleanup kills terminalSessions, stops running commandJobs via killProcessTree, disposes updater, and stays idempotent', async () => {
+  const QUIT_CLEANUP_TIMEOUT_MS = extractConstant('QUIT_CLEANUP_TIMEOUT_MS');
+  const createQuitCleanupHandler = new Function(
+    'QUIT_CLEANUP_TIMEOUT_MS',
+    `${extractFunction('createQuitCleanupHandler')}\nreturn createQuitCleanupHandler;`
+  )(QUIT_CLEANUP_TIMEOUT_MS);
+
+  const calls = [];
+  let backend = {
+    close: async () => { calls.push('backend:close'); }
+  };
+  let resolveStopAll;
+  const stopAllPromise = new Promise((resolve) => { resolveStopAll = resolve; });
+  const terminalSessions = new Map([
+    ['t1', {
+      forwarder: { dispose: () => { calls.push('t1:forwarder'); } },
+      terminal: { kill: () => { calls.push('t1:kill'); } }
+    }],
+    ['t2', {
+      forwarder: { dispose: () => { calls.push('t2:forwarder'); } },
+      terminal: { kill: () => { calls.push('t2:kill'); } }
+    }]
+  ]);
+  const runningJob = { id: 'J1', status: 'running', killedReason: null, child: { pid: 101 } };
+  const exitedJob = { id: 'J2', status: 'exited', killedReason: null, child: { pid: 102 } };
+  const commandJobs = { list: () => [runningJob, exitedJob] };
+
+  let quitCalls = 0;
+  let handler;
+  const app = {
+    quit: () => {
+      quitCalls += 1;
+      calls.push('app:quit');
+      handler(secondQuitEvent);
+    }
+  };
+
+  let secondQuitPrevented = false;
+  const secondQuitEvent = { preventDefault: () => { secondQuitPrevented = true; } };
+  let firstPrevented = 0;
+  const firstEvent = { preventDefault: () => { firstPrevented += 1; } };
+  let inFlightPrevented = 0;
+  const inFlightEvent = { preventDefault: () => { inFlightPrevented += 1; } };
+
+  handler = createQuitCleanupHandler({
+    app,
+    previewRuntime: { stopAll: () => { calls.push('preview:stopAll'); return stopAllPromise; } },
+    getMcpController: () => ({ closeAll: () => { calls.push('mcp:closeAll'); } }),
+    workspaceService: { stopAllWatchers: () => { calls.push('workspace:stopAllWatchers'); } },
+    terminalSessions,
+    commandJobs,
+    killProcessTree: async (child) => { calls.push(`job:kill:${child.pid}`); return true; },
+    getUpdater: () => ({ dispose: () => { calls.push('updater:dispose'); } }),
+    getBackend: () => backend,
+    clearBackend: () => { backend = null; },
+    logError: () => {}
+  });
+
+  const pendingQuit = handler(firstEvent);
+  // Firing before-quit again while async cleanup is still in flight must not re-run teardown.
+  const pendingInFlight = handler(inFlightEvent);
+  assert.equal(firstPrevented, 1);
+  assert.equal(inFlightPrevented, 1);
+  assert.equal(terminalSessions.size, 0);
+  assert.equal(runningJob.killedReason, 'user');
+  assert.equal(backend, null);
+
+  resolveStopAll();
+  await Promise.all([pendingQuit, pendingInFlight]);
+
+  assert.equal(quitCalls, 1);
+  assert.equal(secondQuitPrevented, false);
+  // A subsequent before-quit call remains a no-op.
+  assert.equal(handler(secondQuitEvent), null);
+  assert.equal(secondQuitPrevented, false);
+  assert.deepEqual(calls, [
+    'updater:dispose',
+    't1:forwarder',
+    't1:kill',
+    't2:forwarder',
+    't2:kill',
+    'job:kill:101',
+    'preview:stopAll',
+    'mcp:closeAll',
+    'workspace:stopAllWatchers',
+    'backend:close',
+    'app:quit'
+  ]);
+  assert.match(mainSource, /app\.on\('before-quit',\s*handleBeforeQuit\)/);
+});
+
+test('before-quit cleanup isolates per-resource failures so one error never blocks remaining cleanup', async () => {
+  const QUIT_CLEANUP_TIMEOUT_MS = extractConstant('QUIT_CLEANUP_TIMEOUT_MS');
+  const createQuitCleanupHandler = new Function(
+    'QUIT_CLEANUP_TIMEOUT_MS',
+    `${extractFunction('createQuitCleanupHandler')}\nreturn createQuitCleanupHandler;`
+  )(QUIT_CLEANUP_TIMEOUT_MS);
+
+  const survived = [];
+  const errors = [];
+  const terminalSessions = new Map([
+    ['bad', {
+      forwarder: { dispose: () => { throw new Error('forwarder boom'); } },
+      terminal: { kill: () => { throw new Error('pty boom'); } }
+    }],
+    ['good', {
+      forwarder: { dispose: () => { survived.push('good:forwarder'); } },
+      terminal: { kill: () => { survived.push('good:kill'); } }
+    }]
+  ]);
+  const jobFail = { id: 'J1', status: 'running', killedReason: null, child: { pid: 201 } };
+  const jobOk = { id: 'J2', status: 'running', killedReason: null, child: { pid: 202 } };
+  let quitCalls = 0;
+
+  const handler = createQuitCleanupHandler({
+    app: { quit: () => { quitCalls += 1; } },
+    previewRuntime: { stopAll: async () => { throw new Error('preview reject'); } },
+    getMcpController: () => ({ closeAll: () => { throw new Error('mcp boom'); } }),
+    workspaceService: { stopAllWatchers: () => { survived.push('watchers'); } },
+    terminalSessions,
+    commandJobs: { list: () => [jobFail, jobOk] },
+    killProcessTree: async (child) => {
+      if (child.pid === 201) throw new Error('kill fail');
+      survived.push(`job:${child.pid}`);
+      return true;
+    },
+    getUpdater: () => ({ dispose: () => { throw new Error('updater boom'); } }),
+    getBackend: () => ({ close: async () => { survived.push('backend'); } }),
+    clearBackend: () => {},
+    logError: (...args) => errors.push(args)
+  });
+
+  await handler({ preventDefault() {} });
+  assert.deepEqual(survived, ['good:forwarder', 'good:kill', 'job:202', 'watchers', 'backend']);
+  assert.equal(jobFail.killedReason, null);
+  assert.equal(jobOk.killedReason, 'user');
+  assert.equal(quitCalls, 1);
+  assert.equal(errors.length, 6);
+});
+
+test('before-quit cleanup bounds async waits with a timeout so quit never hangs forever', async () => {
+  const QUIT_CLEANUP_TIMEOUT_MS = extractConstant('QUIT_CLEANUP_TIMEOUT_MS');
+  const createQuitCleanupHandler = new Function(
+    'QUIT_CLEANUP_TIMEOUT_MS',
+    `${extractFunction('createQuitCleanupHandler')}\nreturn createQuitCleanupHandler;`
+  )(QUIT_CLEANUP_TIMEOUT_MS);
+
+  const timers = createFakeTimers();
+  const errors = [];
+  let quitCalls = 0;
+  let prevented = 0;
+
+  const handler = createQuitCleanupHandler({
+    app: { quit: () => { quitCalls += 1; } },
+    previewRuntime: { stopAll: () => new Promise(() => {}) },
+    getMcpController: () => null,
+    workspaceService: { stopAllWatchers: () => {} },
+    terminalSessions: new Map(),
+    commandJobs: { list: () => [] },
+    killProcessTree: async () => true,
+    getUpdater: () => null,
+    getBackend: () => ({ close: () => new Promise(() => {}) }),
+    clearBackend: () => {},
+    timeoutMs: 250,
+    logError: (...args) => errors.push(args),
+    setTimer: timers.setTimeout.bind(timers),
+    clearTimer: timers.clearTimeout.bind(timers)
+  });
+
+  const pending = handler({ preventDefault: () => { prevented += 1; } });
+  assert.equal(prevented, 1);
+  assert.equal(quitCalls, 0);
+
+  timers.advance(250);
+  await pending;
+
+  assert.equal(quitCalls, 1);
+  assert.equal(timers.pending(), 0);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0][0], /timed out/i);
+});

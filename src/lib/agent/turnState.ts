@@ -13,6 +13,8 @@
  */
 
 import { dedupePaths, hasTrackedPath } from '../paths';
+import type { DiagnosticLine } from '../autonomy/types';
+import type { GateReport } from '../behavior/verificationGates';
 
 export type VerificationKind = 'verify' | 'problems' | 'command';
 
@@ -25,6 +27,8 @@ export interface VerificationRecord {
   /** Monotonic sequence shared with mutations, so "after the last write" is decidable. */
   seq: number;
   detail: string;
+  /** Full Gates 0-6 verdict when evaluated for this check. */
+  gateReport?: GateReport;
 }
 
 export interface AgentTurnState {
@@ -46,6 +50,14 @@ export interface AgentTurnState {
   /** Seq of the last mutation; a verification must land after it. */
   lastMutationSeq: number;
   verifications: VerificationRecord[];
+  /** Pre-task diagnostics baseline captured in memory before edits land (null if uncaptured). */
+  baselineDiagnostics: DiagnosticLine[] | null;
+  /** True once this turn already attempted or captured a diagnostics baseline. */
+  baselineAttempted: boolean;
+  /** Most recent post-change diagnostics observed during this turn. */
+  lastPostDiagnostics: DiagnosticLine[] | null;
+  /** True when `lastPostDiagnostics` reflects a full-workspace scan rather than a scoped subset. */
+  lastPostDiagnosticsFull: boolean;
   /** Checkpoint taken before the turn's first write, if one could be made. */
   checkpointId: string | null;
   /** Pre-image paths already merged into the turn checkpoint. */
@@ -71,6 +83,12 @@ let nextTurnToken = 1;
  * cleared only by `clearSessionReads` (tests / explicit reset).
  */
 const sessionVerifiedReads = new Map<string, string>();
+/** Session-level diagnostics baseline cache keyed by workspaceId. */
+const sessionBaselineDiagnostics = new Map<string, DiagnosticLine[]>();
+
+function cloneDiagnostics(diagnostics: readonly DiagnosticLine[]): DiagnosticLine[] {
+  return diagnostics.map((entry) => ({ ...entry }));
+}
 
 function sessionReadKey(workspaceId: string, path: string): string {
   return `${workspaceId}\u0000${path}`;
@@ -103,7 +121,49 @@ export function clearSessionReads(workspaceId?: string): void {
   }
 }
 
+export function clearSessionBaseline(workspaceId?: string): void {
+  if (workspaceId === undefined) {
+    sessionBaselineDiagnostics.clear();
+    return;
+  }
+  sessionBaselineDiagnostics.delete(workspaceId);
+}
+
+export function getSessionBaselineDiagnostics(workspaceId: string): DiagnosticLine[] | null {
+  const cached = sessionBaselineDiagnostics.get(workspaceId);
+  return cached ? cloneDiagnostics(cached) : null;
+}
+
+export function noteBaselineDiagnostics(turn: AgentTurnState, diagnostics: readonly DiagnosticLine[]): void {
+  const cloned = cloneDiagnostics(diagnostics);
+  turn.baselineDiagnostics = cloned;
+  turn.baselineAttempted = true;
+  sessionBaselineDiagnostics.set(turn.workspaceId, cloneDiagnostics(cloned));
+}
+
+export function notePostDiagnostics(
+  turn: AgentTurnState,
+  diagnostics: readonly DiagnosticLine[],
+  fullWorkspace = false
+): void {
+  turn.lastPostDiagnostics = cloneDiagnostics(diagnostics);
+  turn.lastPostDiagnosticsFull = fullWorkspace;
+}
+
+export function commitTurnBaselineToSession(workspaceId: string): void {
+  const turn = turns.get(workspaceId);
+  if (!turn) return;
+  if (turn.lastPostDiagnostics !== null && turn.lastPostDiagnosticsFull) {
+    sessionBaselineDiagnostics.set(workspaceId, cloneDiagnostics(turn.lastPostDiagnostics));
+  } else if (hasMutations(turn)) {
+    sessionBaselineDiagnostics.delete(workspaceId);
+  } else if (turn.baselineDiagnostics !== null) {
+    sessionBaselineDiagnostics.set(workspaceId, cloneDiagnostics(turn.baselineDiagnostics));
+  }
+}
+
 export function beginTurn(workspaceId: string, userAsk: string, intent: { scaffold: boolean; addPage: boolean }): AgentTurnState {
+  const cachedBaseline = getSessionBaselineDiagnostics(workspaceId);
   const turn: AgentTurnState = {
     workspaceId,
     userAsk,
@@ -116,6 +176,10 @@ export function beginTurn(workspaceId: string, userAsk: string, intent: { scaffo
     seq: 0,
     lastMutationSeq: 0,
     verifications: [],
+    baselineDiagnostics: cachedBaseline,
+    baselineAttempted: cachedBaseline !== null,
+    lastPostDiagnostics: null,
+    lastPostDiagnosticsFull: false,
     checkpointId: null,
     checkpointPaths: new Set(),
     scaffoldIntent: intent.scaffold,
@@ -143,6 +207,7 @@ export function getTurn(workspaceId: string | null): AgentTurnState | null {
 export function resetTurns(): void {
   turns.clear();
   sessionVerifiedReads.clear();
+  sessionBaselineDiagnostics.clear();
 }
 
 export function hasTurnRead(turn: AgentTurnState, path: string): boolean {

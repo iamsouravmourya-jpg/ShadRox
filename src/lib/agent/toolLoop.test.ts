@@ -1742,6 +1742,162 @@ test('a docs-only write can finish without a build or test check', async () => {
   });
 });
 
+test('lint-only verify pass cannot claim verified in finish summary (GateReport verdict NOT_RUN)', async () => {
+  const files = new Map<string, string>([
+    ['package.json', JSON.stringify({ name: 'lint-only', scripts: { lint: 'eslint .' } })],
+    ['src/a.ts', 'export const a = 1;\n']
+  ]);
+  await withBridge({
+    readFile: async (_id: string, path: string) => {
+      if (!files.has(path)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return { name: path, content: files.get(path)!, version: 'v1' };
+    },
+    listDirectory: async () => ({ entries: [{ path: 'package.json', kind: 'file' }], nextCursor: null }),
+    runCommand: async (_id: string, _cmd: string) => ({ exitCode: 0, stdout: 'lint ok', stderr: '' }),
+    verifyChangeSet: async () => ({ ok: true, issues: [] }),
+    saveFiles: async (_id: string, entries: Array<{ name: string; content: string }>) => {
+      for (const entry of entries) files.set(entry.name, entry.content);
+      return { errors: [], saved: entries.map((entry) => ({ name: entry.name })) };
+    }
+  }, async () => {
+    const model = scripted([
+      toolBlock([{ name: 'edit_file', args: { path: 'src/a.ts', original: 'export const a = 1;', updated: 'export const a = 2;' } }]),
+      toolBlock([{ name: 'verify', args: {} }]),
+      toolBlock([{ name: 'finish', args: { summary: 'Updated a.ts cleanly.', verified: true } }])
+    ]);
+    const result = await runToolRounds({ messages: baseMessages, workspaceId: 'ws-lint-verify', aborted: () => false, stream: model.stream });
+    assert.equal(result.stopReason, 'finish');
+    assert.match(result.finish?.summary ?? '', /NOT VERIFIED/);
+    assert.match(result.activity[1]?.output ?? '', /gates: NOT_RUN/);
+  });
+});
+
+test('lint-only run_command and problems pass cannot claim verified even when model passes verified: true', async () => {
+  const files = new Map<string, string>([['src/a.ts', 'export const a = 1;\n']]);
+  await withBridge({
+    readFile: async (_id: string, path: string) => {
+      if (!files.has(path)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return { name: path, content: files.get(path)!, version: 'v1' };
+    },
+    diagnostics: async () => ({ diagnostics: [], truncated: false }),
+    runCommand: async (_id: string, _cmd: string) => ({ exitCode: 0, stdout: 'eslint clean', stderr: '' }),
+    verifyChangeSet: async () => ({ ok: true, issues: [] }),
+    saveFiles: async (_id: string, entries: Array<{ name: string; content: string }>) => {
+      for (const entry of entries) files.set(entry.name, entry.content);
+      return { errors: [], saved: entries.map((entry) => ({ name: entry.name })) };
+    }
+  }, async () => {
+    // run_command lint + problems + finish(verified: true) -> clamped to NOT VERIFIED.
+    const model = scripted([
+      toolBlock([{ name: 'edit_file', args: { path: 'src/a.ts', original: 'export const a = 1;', updated: 'export const a = 2;' } }]),
+      toolBlock([{ name: 'run_command', args: { command: 'npm run lint' } }]),
+      toolBlock([{ name: 'problems', args: {} }]),
+      toolBlock([{ name: 'finish', args: { summary: 'Lint and diagnostics passed.', verified: true } }])
+    ]);
+    const result = await runToolRounds({ messages: baseMessages, workspaceId: 'ws-lint-cmd', aborted: () => false, stream: model.stream });
+    assert.equal(result.stopReason, 'finish');
+    assert.match(result.finish?.summary ?? '', /NOT VERIFIED/);
+  });
+});
+
+test('missing pre-edit baseline diagnostics clamps finish summary to NOT VERIFIED even if test script passes', async () => {
+  const files = new Map<string, string>([
+    ['package.json', JSON.stringify({ name: 'test-only', scripts: { test: 'node --test' } })],
+    ['src/a.ts', 'export const a = 1;\n']
+  ]);
+  await withBridge({
+    readFile: async (_id: string, path: string) => {
+      if (!files.has(path)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return { name: path, content: files.get(path)!, version: 'v1' };
+    },
+    listDirectory: async () => ({ entries: [{ path: 'package.json', kind: 'file' }], nextCursor: null }),
+    runCommand: async (_id: string, _cmd: string) => ({ exitCode: 0, stdout: '1 pass', stderr: '' }),
+    verifyChangeSet: async () => ({ ok: true, issues: [] }),
+    saveFiles: async (_id: string, entries: Array<{ name: string; content: string }>) => {
+      for (const entry of entries) files.set(entry.name, entry.content);
+      return { errors: [], saved: entries.map((entry) => ({ name: entry.name })) };
+    }
+  }, async () => {
+    const model = scripted([
+      toolBlock([{ name: 'edit_file', args: { path: 'src/a.ts', original: 'export const a = 1;', updated: 'export const a = 2;' } }]),
+      toolBlock([{ name: 'verify', args: {} }]),
+      toolBlock([{ name: 'finish', args: { summary: 'Ran tests.', verified: true } }])
+    ]);
+    const result = await runToolRounds({ messages: baseMessages, workspaceId: 'ws-missing-baseline', aborted: () => false, stream: model.stream });
+    assert.equal(result.stopReason, 'finish');
+    assert.match(result.finish?.summary ?? '', /NOT VERIFIED/);
+    assert.match(result.activity[1]?.output ?? '', /baseline:NOT_RUN/);
+  });
+});
+
+test('pre-edit baseline tolerates untouched legacy errors and fails Gate 6 on new error in touched file', async () => {
+  const files = new Map<string, string>([
+    ['package.json', JSON.stringify({ name: 'app', scripts: { test: 'node --test' } })],
+    ['src/app.ts', 'export const ok = 1;\n']
+  ]);
+  let phase: 'clean' | 'regressed' = 'clean';
+  await withBridge({
+    readFile: async (_id: string, path: string) => {
+      if (!files.has(path)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return { name: path, content: files.get(path)!, version: 'v1' };
+    },
+    listDirectory: async () => ({ entries: [{ path: 'package.json', kind: 'file' }], nextCursor: null }),
+    runCommand: async (_id: string, _cmd: string) => ({ exitCode: 0, stdout: 'ok', stderr: '' }),
+    diagnostics: async (_id: string, _overrides?: unknown, paths?: string[]) => {
+      // Pre-edit baseline (paths === undefined) includes an error in untouched src/legacy.ts.
+      if (!paths) {
+        return {
+          diagnostics: [{ file: 'src/legacy.ts', line: 4, severity: 'error', message: 'legacy error' }],
+          truncated: false
+        };
+      }
+      return {
+        diagnostics: phase === 'regressed'
+          ? [
+              { file: 'src/legacy.ts', line: 4, severity: 'error', message: 'legacy error' },
+              { file: 'src/app.ts', line: 0, severity: 'error', message: 'broken type in touched file' }
+            ]
+          : [{ file: 'src/legacy.ts', line: 4, severity: 'error', message: 'legacy error' }],
+        truncated: false
+      };
+    },
+    verifyChangeSet: async () => ({ ok: true, issues: [] }),
+    saveFiles: async (_id: string, entries: Array<{ name: string; content: string }>) => {
+      for (const entry of entries) files.set(entry.name, entry.content);
+      return { errors: [], saved: entries.map((entry) => ({ name: entry.name })) };
+    }
+  }, async () => {
+    // 1. Clean edit: Gate 0 + Gate 6 PASS despite legacy error in untouched file.
+    const cleanModel = scripted([
+      toolBlock([{ name: 'edit_file', args: { path: 'src/app.ts', original: 'export const ok = 1;', updated: 'export const ok = 2;' } }]),
+      toolBlock([{ name: 'verify', args: {} }]),
+      finishWith('Updated app cleanly.')
+    ]);
+    const cleanResult = await runToolRounds({ messages: baseMessages, workspaceId: 'ws-baseline-clean', aborted: () => false, stream: cleanModel.stream });
+    assert.equal(cleanResult.stopReason, 'finish');
+    assert.doesNotMatch(cleanResult.finish?.summary ?? '', /NOT VERIFIED/);
+
+    // 2. Regressed edit: Gate 6 detects new error in src/app.ts and fails verify + blocks clean finish claim.
+    phase = 'regressed';
+    const regressedModel = scripted([
+      toolBlock([{ name: 'edit_file', args: { path: 'src/app.ts', original: 'export const ok = 2;', updated: 'export const ok = 3;' } }]),
+      toolBlock([{ name: 'verify', args: {} }]),
+      finishWith('Tried finishing after regression.')
+    ]);
+    const regressedResult = await runToolRounds({
+      messages: baseMessages,
+      workspaceId: 'ws-baseline-regress',
+      maxRounds: 3,
+      aborted: () => false,
+      stream: regressedModel.stream
+    });
+    assert.equal(regressedResult.activity[1]?.ok, false);
+    assert.match(regressedResult.activity[1]?.error ?? '', /gates: FAIL.*regression:FAIL/);
+    assert.equal(regressedResult.finish, undefined);
+  });
+});
+
+
 
 
 

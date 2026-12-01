@@ -84,6 +84,8 @@ export interface FinishResolution {
   filesChanged: string[];
   /** A documentation-only turn: no build/test applies, and the summary says so. */
   docsOnly: boolean;
+  /** Optional explanation when verification ran partially or without baseline. */
+  verificationNote?: string | null;
 }
 
 /**
@@ -100,7 +102,9 @@ export function renderFinishSummary(details: FinishDetails, resolution: FinishRe
       ? 'NOT VERIFIED: documentation-only turn — no build/test verification applies.'
       : files.length === 0
         ? 'No files changed; build/test verification was not applicable.'
-        : 'NOT VERIFIED: no successful check ran after the last change. Treat the result as unconfirmed.');
+        : resolution.verificationNote
+          ? `NOT VERIFIED: ${resolution.verificationNote}`
+          : 'NOT VERIFIED: no successful check ran after the last change. Treat the result as unconfirmed.');
   }
   if (details.couldNotDo) lines.push(`Could not do: ${details.couldNotDo}`);
   if (details.howToTest) lines.push(`How to test: ${details.howToTest}`);

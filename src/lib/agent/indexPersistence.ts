@@ -1,4 +1,5 @@
 import { getDesktopBridge } from '../desktop';
+import { warnBridgeError } from '../diagnostics';
 import { canUseIndexedDb } from '../persistence';
 
 /**
@@ -10,7 +11,8 @@ import { canUseIndexedDb } from '../persistence';
  *   3) `localStorage` fast fallback when payload <= 1.5 MB
  *
  * Includes FNV-1a envelope checksum validation so corrupt/stale cache payloads
- * never poison startup state.
+ * never poison startup state, and tracks/surfaces persistence write failures
+ * instead of silently dropping durable saves.
  */
 
 export type WorkspaceCacheKey = 'semantic-index' | 'ory-tags';
@@ -22,6 +24,116 @@ const IDB_NAME = 'shadrox-index-cache';
 const IDB_VERSION = 1;
 const IDB_STORE = 'indexCache';
 const IDB_MAX_ENTRIES = 20;
+
+export interface IndexPersistenceStatus {
+  degraded: boolean;
+  lastError: string | null;
+  lastFailedAt: number | null;
+  backend: 'disk' | 'indexeddb' | 'local-storage' | 'none';
+  operation: 'open' | 'read' | 'write' | null;
+}
+
+export interface IndexCacheOptions {
+  indexedDb?: IDBFactory | null;
+}
+
+const listeners = new Set<(status: IndexPersistenceStatus) => void>();
+let persistenceStatus: IndexPersistenceStatus = {
+  degraded: false,
+  lastError: null,
+  lastFailedAt: null,
+  backend: 'none',
+  operation: null
+};
+
+function formatPersistenceError(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message.trim()) {
+    return error.name && error.name !== 'Error' && !error.message.startsWith(error.name)
+      ? `${error.name}: ${error.message}`
+      : error.message;
+  }
+  if (error && typeof error === 'object') {
+    const maybeErr = error as { name?: unknown; message?: unknown };
+    if (typeof maybeErr.message === 'string' && maybeErr.message.trim()) {
+      return typeof maybeErr.name === 'string' && maybeErr.name && maybeErr.name !== 'Error'
+        ? `${maybeErr.name}: ${maybeErr.message}`
+        : maybeErr.message;
+    }
+    if (typeof maybeErr.name === 'string' && maybeErr.name) return maybeErr.name;
+  }
+  const text = typeof error === 'string' ? error.trim() : '';
+  return text || fallback;
+}
+
+function updatePersistenceStatus(next: IndexPersistenceStatus): void {
+  const changed =
+    persistenceStatus.degraded !== next.degraded ||
+    persistenceStatus.lastError !== next.lastError ||
+    persistenceStatus.backend !== next.backend ||
+    persistenceStatus.operation !== next.operation;
+  persistenceStatus = next;
+  if (!changed) return;
+  for (const listener of listeners) {
+    try {
+      listener({ ...next });
+    } catch {
+      /* listener isolation */
+    }
+  }
+}
+
+function markIndexDegraded(
+  backend: IndexPersistenceStatus['backend'],
+  operation: 'open' | 'read' | 'write',
+  error: unknown
+): void {
+  const message = formatPersistenceError(error, `Index cache ${backend} ${operation} failed.`);
+  warnBridgeError(`index-cache-${backend}-${operation}`, message);
+  updatePersistenceStatus({
+    degraded: true,
+    lastError: message,
+    lastFailedAt: Date.now(),
+    backend,
+    operation
+  });
+}
+
+function markIndexHealthy(backend: IndexPersistenceStatus['backend']): void {
+  updatePersistenceStatus({
+    degraded: false,
+    lastError: null,
+    lastFailedAt: null,
+    backend,
+    operation: null
+  });
+}
+
+export function getIndexCachePersistenceStatus(): IndexPersistenceStatus {
+  return { ...persistenceStatus };
+}
+
+export function getIndexCacheLastError(): string | null {
+  return persistenceStatus.lastError;
+}
+
+export function subscribeIndexCachePersistence(
+  listener: (status: IndexPersistenceStatus) => void
+): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function resetIndexCachePersistenceStatus(): void {
+  persistenceStatus = {
+    degraded: false,
+    lastError: null,
+    lastFailedAt: null,
+    backend: 'none',
+    operation: null
+  };
+}
 
 interface CacheEnvelope {
   v: 1;
@@ -68,25 +180,42 @@ function unwrapEnvelope(raw: string): string | null {
 }
 
 function transactionDone(tx: IDBTransaction): Promise<void> {
-  return new Promise((resolve) => {
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => resolve();
-    tx.onabort = () => resolve();
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      fn();
+    };
+    tx.oncomplete = () => finish(resolve);
+    tx.onerror = () =>
+      finish(() => reject(tx.error ?? new Error('IndexedDB transaction failed.')));
+    tx.onabort = () =>
+      finish(() => reject(tx.error ?? new Error('IndexedDB transaction aborted.')));
   });
 }
 
 function requestResult<T>(request: IDBRequest): Promise<T | null> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     request.onsuccess = () => resolve((request.result as T) ?? null);
-    request.onerror = () => resolve(null);
+    request.onerror = () => reject(request.error ?? new Error('IndexedDB request failed.'));
   });
 }
 
-function openIndexCacheDb(): Promise<IDBDatabase | null> {
-  if (!canUseIndexedDb()) return Promise.resolve(null);
+function resolveIdbFactory(options?: IndexCacheOptions): IDBFactory | null {
+  if (options && 'indexedDb' in options) {
+    return options.indexedDb ?? null;
+  }
+  if (!canUseIndexedDb()) return null;
+  return indexedDB;
+}
+
+function openIndexCacheDb(options?: IndexCacheOptions): Promise<IDBDatabase | null> {
+  const factory = resolveIdbFactory(options);
+  if (!factory) return Promise.resolve(null);
   return new Promise((resolve) => {
     try {
-      const request = indexedDB.open(IDB_NAME, IDB_VERSION);
+      const request = factory.open(IDB_NAME, IDB_VERSION);
       request.onupgradeneeded = () => {
         const db = request.result;
         if (!db.objectStoreNames.contains(IDB_STORE)) {
@@ -95,50 +224,70 @@ function openIndexCacheDb(): Promise<IDBDatabase | null> {
         }
       };
       request.onsuccess = () => resolve(request.result);
-      request.onerror = () => resolve(null);
-    } catch {
+      request.onerror = () => {
+        markIndexDegraded('indexeddb', 'open', request.error ?? new Error('IndexedDB open failed.'));
+        resolve(null);
+      };
+    } catch (error) {
+      markIndexDegraded('indexeddb', 'open', error);
       resolve(null);
     }
   });
 }
 
 async function pruneOldIdbEntries(store: IDBObjectStore): Promise<void> {
-  const all = await requestResult<StoredIdbRecord[]>(store.getAll());
-  if (!all || all.length <= IDB_MAX_ENTRIES) return;
-  const oldest = all.slice().sort((a, b) => a.updatedAt - b.updatedAt).slice(0, all.length - IDB_MAX_ENTRIES);
-  for (const record of oldest) {
-    store.delete(record.cacheKey);
+  try {
+    const all = await requestResult<StoredIdbRecord[]>(store.getAll());
+    if (!all || all.length <= IDB_MAX_ENTRIES) return;
+    const oldest = all.slice().sort((a, b) => a.updatedAt - b.updatedAt).slice(0, all.length - IDB_MAX_ENTRIES);
+    for (const record of oldest) {
+      store.delete(record.cacheKey);
+    }
+  } catch {
+    /* best-effort LRU pruning inside active write transaction */
   }
 }
 
-async function writeIdbEnvelope(cacheKey: string, envelope: string): Promise<void> {
-  const db = await openIndexCacheDb();
-  if (!db) return;
+async function writeIdbEnvelope(
+  cacheKey: string,
+  envelope: string,
+  options?: IndexCacheOptions
+): Promise<'ok' | 'unavailable' | 'failed'> {
+  const db = await openIndexCacheDb(options);
+  if (!db) return resolveIdbFactory(options) ? 'failed' : 'unavailable';
   try {
     const tx = db.transaction(IDB_STORE, 'readwrite');
+    const donePromise = transactionDone(tx);
     const store = tx.objectStore(IDB_STORE);
     store.put({ cacheKey, envelope, updatedAt: Date.now() } satisfies StoredIdbRecord);
     await pruneOldIdbEntries(store);
-    await transactionDone(tx);
-  } catch {
-    /* IndexedDB best-effort */
+    await donePromise;
+    markIndexHealthy('indexeddb');
+    return 'ok';
+  } catch (error) {
+    markIndexDegraded('indexeddb', 'write', error);
+    return 'failed';
   } finally {
-    db.close();
+    db.close?.();
   }
 }
 
-async function readIdbEnvelope(cacheKey: string): Promise<string | null> {
-  const db = await openIndexCacheDb();
+async function readIdbEnvelope(
+  cacheKey: string,
+  options?: IndexCacheOptions
+): Promise<string | null> {
+  const db = await openIndexCacheDb(options);
   if (!db) return null;
   try {
     const tx = db.transaction(IDB_STORE, 'readonly');
     const store = tx.objectStore(IDB_STORE);
     const record = await requestResult<StoredIdbRecord>(store.get(cacheKey));
     return typeof record?.envelope === 'string' ? record.envelope : null;
-  } catch {
+  } catch (error) {
+    markIndexDegraded('indexeddb', 'read', error);
     return null;
   } finally {
-    db.close();
+    db.close?.();
   }
 }
 
@@ -152,35 +301,68 @@ export async function saveWorkspaceIndexCache(
   workspaceId: string,
   key: WorkspaceCacheKey,
   payload: string,
-  localStorageKey?: string
+  localStorageKey?: string,
+  options?: IndexCacheOptions
 ): Promise<void> {
   if (!workspaceId || payload.length > MAX_DISK_CACHE_CHARS) return;
 
+  let localStorageError: unknown = null;
+  let localStorageSaved = false;
   if (localStorageKey && typeof localStorage !== 'undefined') {
     try {
       if (payload.length <= MAX_LOCAL_STORAGE_CACHE_CHARS) {
         localStorage.setItem(localStorageKey, payload);
+        localStorageSaved = true;
       } else {
         localStorage.removeItem(localStorageKey);
       }
-    } catch {
-      /* localStorage quota exceeded — fall through to disk / IndexedDB */
+    } catch (error) {
+      localStorageError = error;
     }
   }
 
   const envelope = wrapEnvelope(payload);
   if (envelope.length > MAX_DISK_CACHE_CHARS) return;
 
+  let diskSaved = false;
+  let diskError: unknown = null;
   const desktop = getDesktopBridge();
   if (desktop?.writeWorkspaceCache) {
     try {
       await desktop.writeWorkspaceCache(workspaceId, key, envelope);
-    } catch {
-      /* disk cache best-effort */
+      diskSaved = true;
+    } catch (error) {
+      diskError = error;
+      warnBridgeError('index-cache-disk-write', error);
     }
   }
 
-  await writeIdbEnvelope(`${key}:${workspaceId}`, envelope);
+  const idbOutcome = await writeIdbEnvelope(`${key}:${workspaceId}`, envelope, options);
+  if (idbOutcome === 'ok') return;
+
+  if (idbOutcome === 'failed') {
+    // `writeIdbEnvelope` already surfaced the IndexedDB failure; preserve status.
+    return;
+  }
+
+  if (diskSaved) {
+    markIndexHealthy('disk');
+    return;
+  }
+
+  if (diskError) {
+    markIndexDegraded('disk', 'write', diskError);
+    return;
+  }
+
+  if (localStorageSaved) {
+    markIndexHealthy('local-storage');
+    return;
+  }
+
+  if (localStorageError) {
+    markIndexDegraded('local-storage', 'write', localStorageError);
+  }
 }
 
 /**
@@ -190,7 +372,8 @@ export async function saveWorkspaceIndexCache(
 export async function loadWorkspaceIndexCache(
   workspaceId: string,
   key: WorkspaceCacheKey,
-  localStorageKey?: string
+  localStorageKey?: string,
+  options?: IndexCacheOptions
 ): Promise<string | null> {
   if (!workspaceId) return null;
 
@@ -202,12 +385,12 @@ export async function loadWorkspaceIndexCache(
         const unwrapped = unwrapEnvelope(diskRaw);
         if (unwrapped !== null) return unwrapped;
       }
-    } catch {
-      /* fall through to IndexedDB / localStorage */
+    } catch (error) {
+      warnBridgeError('index-cache-disk-read', error);
     }
   }
 
-  const idbRaw = await readIdbEnvelope(`${key}:${workspaceId}`);
+  const idbRaw = await readIdbEnvelope(`${key}:${workspaceId}`, options);
   if (idbRaw) {
     const unwrapped = unwrapEnvelope(idbRaw);
     if (unwrapped !== null) return unwrapped;
@@ -217,8 +400,8 @@ export async function loadWorkspaceIndexCache(
     try {
       const localRaw = localStorage.getItem(localStorageKey);
       if (typeof localRaw === 'string' && localRaw.length > 0) return localRaw;
-    } catch {
-      /* ignore */
+    } catch (error) {
+      warnBridgeError('index-cache-local-read', error);
     }
   }
 

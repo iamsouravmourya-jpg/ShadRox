@@ -3,8 +3,10 @@ import test from 'node:test';
 import {
   beginTurn, endTurn, getTurn, resetTurns, noteRead, noteWrite, noteUnknownWrite, noteVerification,
   hasMutations, isDocsOnlyTurn, satisfyingVerification, needsVerification, changedPathList, verificationDemand,
-  noteSessionRead, sessionReadHash, isSessionReadFresh, clearSessionReads
+  noteSessionRead, sessionReadHash, isSessionReadFresh, clearSessionReads,
+  noteBaselineDiagnostics, notePostDiagnostics, commitTurnBaselineToSession, getSessionBaselineDiagnostics
 } from './turnState';
+import { evaluateVerificationGates } from '../behavior/verificationGates';
 
 test.afterEach(() => resetTurns());
 
@@ -146,4 +148,37 @@ test('session read cache survives across turns and is keyed by workspace', () =>
 
   clearSessionReads('ws');
   assert.equal(sessionReadHash('ws', 'src/a.ts'), undefined);
+});
+
+test('session baseline diagnostics persist after full-workspace post scan and invalidate on unverified edits', () => {
+  const turn1 = beginTurn('ws', 'edit', { scaffold: false, addPage: false });
+  noteBaselineDiagnostics(turn1, [{ path: 'src/legacy.ts', line: 2, column: 1, message: 'old', severity: 'error' }]);
+  noteWrite(turn1, ['src/a.ts'], []);
+  notePostDiagnostics(turn1, [{ path: 'src/legacy.ts', line: 2, column: 1, message: 'old', severity: 'error' }], true);
+  commitTurnBaselineToSession('ws');
+  endTurn('ws');
+
+  const turn2 = beginTurn('ws', 'follow-up', { scaffold: false, addPage: false });
+  assert.equal(turn2.baselineAttempted, true);
+  assert.equal(turn2.baselineDiagnostics?.length, 1);
+  noteWrite(turn2, ['src/b.ts'], []);
+  // Scoped or missing post-diagnostics must invalidate the cached session baseline.
+  notePostDiagnostics(turn2, [], false);
+  commitTurnBaselineToSession('ws');
+  endTurn('ws');
+
+  assert.equal(getSessionBaselineDiagnostics('ws'), null);
+});
+
+test('noteVerification retains gateReport on VerificationRecord', () => {
+  const turn = beginTurn('ws', 'check', { scaffold: false, addPage: false });
+  noteWrite(turn, ['src/a.ts'], []);
+  const gateReport = evaluateVerificationGates({
+    baseline: [],
+    post: [],
+    checks: { lint: { ran: true, ok: true } },
+    policySkips: ['typecheck', 'build', 'test', 'behavior']
+  });
+  noteVerification(turn, { kind: 'verify', ok: true, paths: [], detail: 'lint-only', gateReport });
+  assert.equal(satisfyingVerification(turn)?.gateReport?.verdict, 'NOT_RUN');
 });

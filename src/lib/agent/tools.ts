@@ -12,7 +12,8 @@ import { describeFinish } from './finishTool';
 import { MCP_TOOL_PREFIX } from './mcpTools';
 import type { ExternalToolDefinition } from './mcpTools';
 import type { ToolBundleCategory, ToolEffect } from './runPolicy';
-import { getTurn, hasTurnRead, isSessionReadFresh, noteRead } from './turnState';
+import { getTurn, hasMutations, hasTurnRead, isSessionReadFresh, noteBaselineDiagnostics, notePostDiagnostics, noteRead } from './turnState';
+import type { DiagnosticLine } from '../autonomy/types';
 import { fnv1aHash } from './indexPersistence';
 import {
   getPendingChange,
@@ -97,6 +98,38 @@ async function readEffectiveFile(
     };
   }
   return desktop.readFile(workspaceId, normalizedPath);
+}
+
+function toGateDiagnosticLines(
+  entries: readonly { file: string; line: number; character?: number; message: string; severity: 'error' | 'warning' | 'info' }[]
+): DiagnosticLine[] {
+  const lines: DiagnosticLine[] = [];
+  for (const entry of entries) {
+    if (entry.severity === 'info') continue;
+    const normalized = normalizeWorkspacePathArg(entry.file) ?? entry.file.replace(/\\/g, '/').replace(/^\.\//, '');
+    lines.push({
+      path: normalized,
+      line: entry.line + 1,
+      column: (entry.character ?? 0) + 1,
+      message: entry.message,
+      severity: entry.severity
+    });
+  }
+  return lines;
+}
+
+async function captureBaselineDiagnosticsIfNeeded(desktop: ShadRoxDesktopAPI, workspaceId: string): Promise<void> {
+  const turn = getTurn(workspaceId);
+  if (!turn || turn.baselineAttempted || turn.baselineDiagnostics !== null) return;
+  if (typeof desktop.diagnostics !== 'function') return;
+  turn.baselineAttempted = true;
+  try {
+    const overrides = listPendingOverrides(workspaceId);
+    const result = await desktop.diagnostics(workspaceId, overrides.length > 0 ? overrides : undefined, undefined);
+    noteBaselineDiagnostics(turn, toGateDiagnosticLines(result.diagnostics));
+  } catch {
+    /* diagnostics unavailable — baseline stays null so Gate 0/6 report NOT_RUN honestly */
+  }
 }
 
 /** Clears per-turn failure counters and write_file fallback unlocks for one or all workspaces. */
@@ -2085,6 +2118,10 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
           };
         }
 
+        if (current !== null) {
+          await captureBaselineDiagnosticsIfNeeded(desktop, workspaceId);
+        }
+
         const verb = call.name === 'edit_file' ? 'Edited' : call.name === 'patch_lines' ? 'Patched' : current ? 'Rewrote' : 'Created';
         let detail: string;
         if (isAutoSaveEnabled(workspaceId)) {
@@ -2184,6 +2221,7 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
         if (!approved) {
           return refusal(`The user did not approve deleting ${path}, so nothing was removed. Do not retry this call or delete a different path instead.`);
         }
+        await captureBaselineDiagnosticsIfNeeded(desktop, workspaceId);
         const deleted = await desktop.deletePath(workspaceId, path);
         // Verify absence after deletion. For directories, check listDirectory (when available)
         // or readFile not-found so an existing folder is never mistaken for absent.
@@ -2231,6 +2269,12 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
         }
         const overrides = listPendingOverrides(workspaceId);
         const result = await desktop.diagnostics(workspaceId, overrides.length > 0 ? overrides : undefined, paths);
+        const normalizedLines = toGateDiagnosticLines(result.diagnostics);
+        if (turn && !hasMutations(turn) && turn.baselineDiagnostics === null && (!paths || paths.length === 0)) {
+          noteBaselineDiagnostics(turn, normalizedLines);
+        } else if (turn && (!paths || paths.length === 0)) {
+          notePostDiagnostics(turn, normalizedLines, true);
+        }
         const filtered = severity && severity !== 'all' ? result.diagnostics.filter((entry) => entry.severity === severity) : result.diagnostics;
         if (filtered.length === 0) return { ok: true, content: 'No compiler problems reported.' };
         const lines = filtered.slice(0, 200).map((diagnostic) =>
@@ -2374,6 +2418,9 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
         }
         const created = writes.filter((write) => currents.get(write.path) === null).map((write) => write.path);
         const writtenPaths = writes.map((write) => write.path);
+        if ([...currents.values()].some((entry) => entry !== null)) {
+          await captureBaselineDiagnosticsIfNeeded(desktop, workspaceId);
+        }
         let patchDetail: string;
         if (isAutoSaveEnabled(workspaceId)) {
           const staged = await desktop.stageFiles(workspaceId, writes.map((write) => ({
@@ -2505,6 +2552,7 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
         const preExistingErrors: VerifyError[] = []; // errors in untouched files → warning only
         const failedTests: string[] = [];
         const commandsRun: string[] = [];
+        const commandResults: Array<{ command: string; ok: boolean }> = [];
         let allOk = true;
         for (const command of plan.commands) {
           publishTerminalDockEvent({ kind: 'command', command, source: 'assistant' });
@@ -2515,6 +2563,7 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
           );
           if (!ran.ok) {
             allOk = false;
+            commandResults.push({ command, ok: false });
             errors.push({ file: '(command)', line: 0, msg: `${command} did not return within ${VERIFY_COMMAND_TIMEOUT_MS / 60_000} min and was abandoned — re-run verify, or check job_control for a backgrounded job.` });
             break;
           }
@@ -2525,6 +2574,7 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
           });
           if (result.deniedReason) {
             allOk = false;
+            commandResults.push({ command, ok: false });
             errors.push({ file: '(command)', line: 0, msg: `${command} not run: ${result.deniedReason}` });
             break;
           }
@@ -2534,6 +2584,7 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
             const finished = await waitForJobExit(desktop, workspaceId, result.jobId ?? null);
             if (!finished) {
               allOk = false;
+              commandResults.push({ command, ok: false });
               errors.push({ file: '(command)', line: 0, msg: `${command} is still running in the background (job ${result.jobId ?? 'unknown'}) — read it with job_control and re-verify once it exits.` });
               break;
             }
@@ -2544,6 +2595,7 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
             });
           } else if (result.exitCode === null) {
             allOk = false;
+            commandResults.push({ command, ok: false });
             errors.push({ file: '(command)', line: 0, msg: `${command} completed without a real exit code and was not backgrounded; its result cannot be verified. Re-run it or inspect job_control.` });
             break;
           }
@@ -2563,21 +2615,26 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
             if (inModified) errors.push(err); else preExistingErrors.push(err);
           }
           failedTests.push(...parsed.failedTests);
+          let cmdOk = true;
           if (result.exitCode !== 0) {
             const addedModifiedErrors = errors.length > errorsBefore || failedTests.length > failedTestsBefore;
             const onlyUntouchedErrors = parsed.errors.length > 0 && !addedModifiedErrors;
             if (!onlyUntouchedErrors) {
+              cmdOk = false;
               allOk = false;
               if (parsed.errors.length === 0 && parsed.failedTests.length === 0) {
                 errors.push({ file: '(command)', line: 0, msg: `${command} exited ${result.exitCode}` });
               }
-              break;
             }
           }
+          commandResults.push({ command, ok: cmdOk });
+          if (!cmdOk) break;
         }
         // Compiler diagnostics are part of every verify: changed files when the
         // turn tracked them, the whole project otherwise.
         let diagnosticsRan = false;
+        let postDiagnostics: DiagnosticLine[] | null = null;
+        let modifiedDiagErrorCount = 0;
         if (typeof desktop.diagnostics === 'function') {
           try {
             const turn = getTurn(workspaceId);
@@ -2585,6 +2642,8 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
             const overrides = listPendingOverrides(workspaceId);
             const diagnostics = await desktop.diagnostics(workspaceId, overrides.length > 0 ? overrides : undefined, paths);
             diagnosticsRan = true;
+            postDiagnostics = toGateDiagnosticLines(diagnostics.diagnostics);
+            if (turn) notePostDiagnostics(turn, postDiagnostics, paths === undefined);
             const errorEntries = diagnostics.diagnostics.filter((item) => item.severity === 'error');
             const modifiedDiagErrors: VerifyError[] = [];
             const untouchedDiagErrors: VerifyError[] = [];
@@ -2597,6 +2656,7 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
                 untouchedDiagErrors.push(converted);
               }
             }
+            modifiedDiagErrorCount = modifiedDiagErrors.length;
             errors.push(...modifiedDiagErrors);
             preExistingErrors.push(...untouchedDiagErrors);
           } catch {
@@ -2631,30 +2691,86 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
         } catch {
           /* preview not running — behavior stays unchecked */
         }
-        // Verify fails only on errors in files this turn modified. Pre-existing
-        // errors in untouched files are reported as warnings, not failures.
-        const ok = allOk && errors.length === 0 && failedTests.length === 0;
-        const report: VerifyReport = { ok, errors: errors.slice(0, 60), failedTests: failedTests.slice(0, 30), commandsRun };
-        // Gates 0–6 for what this verify actually ran. The tool has no pre-task
-        // baseline (the run loop owns that), so baseline/regression are policy-
-        // skipped here rather than falsely NOT_RUN; the check gates reflect the
-        // real commands. A skipped gate is never counted as a pass.
-        const gateChecks: Partial<Record<CheckId, CheckOutcome>> = {};
-        const addCheck = (id: CheckId, ran: boolean): void => {
-          if (ran) gateChecks[id] = { ran: true, ok };
-        };
-        addCheck('typecheck', commandsRun.some((command) => /typecheck|type-check|\btsc\b/i.test(command)));
-        addCheck('build', commandsRun.some((command) => /\bbuild\b/i.test(command)));
-        addCheck('test', commandsRun.some((command) => /test|vitest|jest|pytest|cargo\s+test|go\s+test/i.test(command)));
-        addCheck('lint', commandsRun.some((command) => /lint|eslint|ruff|flake8|mypy/i.test(command)));
-        if (Object.keys(gateChecks).length === 0) gateChecks.test = { ran: true, ok };
-        if (behaviorCheck) gateChecks.behavior = behaviorCheck;
-        const gateSkips: GateId[] = ['baseline', 'regression'];
-        for (const id of ['typecheck', 'build', 'test', 'lint', 'behavior'] as CheckId[]) {
-          if (!gateChecks[id]) gateSkips.push(id);
+
+        let baselineForGates: DiagnosticLine[] | null = activeTurn?.baselineDiagnostics ?? null;
+        if (
+          baselineForGates === null
+          && diagnosticsRan
+          && activeTurn
+          && activeTurn.created.size > 0
+          && activeTurn.created.size === activeTurn.changed.size
+          && activeTurn.unknownWrites === 0
+        ) {
+          // All files touched this turn were newly created; pre-turn diagnostics
+          // for non-existent paths are provably empty.
+          baselineForGates = [];
+          noteBaselineDiagnostics(activeTurn, []);
         }
-        const gateReport = evaluateVerificationGates({ baseline: null, post: null, checks: gateChecks, policySkips: gateSkips });
-        const gateSummary = `gates: ${gateReport.verdict}`;
+
+        const matchesGate = (id: CheckId, command: string): boolean => {
+          if (id === 'typecheck') return /typecheck|type-check|\btsc\b|cargo\s+check/i.test(command);
+          if (id === 'build') return /\bbuild\b/i.test(command);
+          if (id === 'test') return /test|vitest|jest|pytest|cargo\s+test|go\s+test/i.test(command);
+          if (id === 'lint') return /\blint\b|eslint|ruff|flake8|mypy|clippy|go\s+vet/i.test(command);
+          return false;
+        };
+
+        // Gates 0–6 for what this verify actually ran. Never fake an unrun test
+        // check, and never policy-skip baseline/regression so missing baseline
+        // honestly yields NOT_RUN instead of a false PASS.
+        const gateChecks: Partial<Record<CheckId, CheckOutcome>> = {};
+        for (const entry of commandResults) {
+          for (const id of ['typecheck', 'build', 'test', 'lint'] as CheckId[]) {
+            if (!matchesGate(id, entry.command)) continue;
+            const prev = gateChecks[id];
+            gateChecks[id] = {
+              ran: true,
+              ok: (prev ? prev.ok : true) && entry.ok
+            };
+          }
+        }
+        if (diagnosticsRan) {
+          const prev = gateChecks.typecheck;
+          gateChecks.typecheck = {
+            ran: true,
+            ok: (prev ? prev.ok : true) && modifiedDiagErrorCount === 0
+          };
+        }
+        if (behaviorCheck) gateChecks.behavior = behaviorCheck;
+
+        const hasSubstantiveCheck = Boolean(
+          gateChecks.typecheck?.ran || gateChecks.build?.ran || gateChecks.test?.ran
+        );
+        const gateSkips: GateId[] = [];
+        for (const id of ['typecheck', 'build', 'test', 'lint', 'behavior'] as CheckId[]) {
+          if (gateChecks[id]) continue;
+          if (id === 'lint' || id === 'behavior') {
+            gateSkips.push(id);
+            continue;
+          }
+          const wasPlanned = plan.commands.some((cmd) => matchesGate(id, cmd));
+          if (!wasPlanned && hasSubstantiveCheck) {
+            gateSkips.push(id);
+          }
+        }
+        const gateReport = evaluateVerificationGates({
+          baseline: baselineForGates,
+          post: postDiagnostics,
+          checks: gateChecks,
+          policySkips: gateSkips,
+          touchedFiles: modifiedFiles ? [...modifiedFiles] : undefined
+        });
+
+        // Verify fails on errors in modified files, failed checks, or Gate 6 regression failures.
+        const hasGateFailure = gateReport.verdict === 'FAIL';
+        const ok = allOk && errors.length === 0 && failedTests.length === 0 && !hasGateFailure;
+        const report: VerifyReport = { ok, errors: errors.slice(0, 60), failedTests: failedTests.slice(0, 30), commandsRun };
+        const nonPassGates = gateReport.gates
+          .filter((gate) => gate.state === 'FAIL' || gate.state === 'NOT_RUN')
+          .map((gate) => `${gate.id}:${gate.state}`);
+        const gateSummary = nonPassGates.length > 0
+          ? `gates: ${gateReport.verdict} (${nonPassGates.join(', ')})`
+          : `gates: ${gateReport.verdict}`;
         const pendingStagedCount = listPendingOverrides(workspaceId).length;
         const stagedNote = !isAutoSaveEnabled(workspaceId) && pendingStagedCount > 0
           ? `\nNote: Auto-Save is OFF (${pendingStagedCount} staged file(s) not yet written to disk; TS diagnostics evaluated staged buffers).`

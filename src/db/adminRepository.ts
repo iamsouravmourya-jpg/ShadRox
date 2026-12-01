@@ -35,7 +35,7 @@ import {
   type OverviewAnalytics
 } from '../lib/adminMetrics.js';
 import { STARTER_HEAVY_OUTPUT, STARTER_MODELS, STARTER_PLAN } from '../lib/starterPlan.js';
-import { hashPassword, newId } from '../../api/_security.js';
+import { hashPassword, isBillingSandboxEnabled, newId } from '../../api/_security.js';
 
 export interface AdminActor {
   actorId: string;
@@ -760,7 +760,7 @@ export async function getFeatureFlagsSettings(): Promise<AdminSettingsPayload> {
     },
     billingStatus: {
       razorpayConfigured: rzpConfigured,
-      sandboxMode: process.env.RAZORPAY_SANDBOX_MODE === '1' || (!rzpConfigured && process.env.NODE_ENV !== 'production'),
+      sandboxMode: isBillingSandboxEnabled(),
       stripeEnabled: process.env.ENABLE_STRIPE === '1' && Boolean(process.env.STRIPE_SECRET_KEY)
     }
   };

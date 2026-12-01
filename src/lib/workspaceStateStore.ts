@@ -3,6 +3,7 @@ import {
   normalizeCheckpointPath,
   type PromptCheckpointSnapshot
 } from './chatCheckpoints';
+import { warnBridgeError } from './diagnostics';
 import { canUseIndexedDb } from './persistence';
 import type { SubagentActivityRecord } from './types';
 
@@ -16,6 +17,16 @@ const MAX_SINGLE_FILE_BYTES = 1_500_000;
 const MAX_WORKSPACE_CHECKPOINT_BYTES = 8_000_000;
 
 export type SubagentsByMessageMap = Record<string, SubagentActivityRecord[]>;
+
+export type PersistenceMode = 'indexeddb' | 'memory-fallback';
+
+export interface WorkspacePersistenceStatus {
+  mode: PersistenceMode;
+  degraded: boolean;
+  lastError: string | null;
+  lastFailedAt: number | null;
+  operation: 'open' | 'read' | 'write' | null;
+}
 
 export interface WorkspaceUiState {
   promptCheckpoints: PromptCheckpointSnapshot[];
@@ -36,13 +47,43 @@ export interface WorkspaceStateStore {
   clearCheckpoints(workspaceKey: string): Promise<void>;
   clearSubagents(workspaceKey: string): Promise<void>;
   clearAll(workspaceKey: string): Promise<void>;
+  getPersistenceStatus(): WorkspacePersistenceStatus;
+  getLastError(): string | null;
+  onPersistenceStatusChange(listener: (status: WorkspacePersistenceStatus) => void): () => void;
+}
+
+function formatIdbError(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message.trim()) {
+    return error.name && error.name !== 'Error' && !error.message.startsWith(error.name)
+      ? `${error.name}: ${error.message}`
+      : error.message;
+  }
+  if (error && typeof error === 'object') {
+    const maybeErr = error as { name?: unknown; message?: unknown };
+    if (typeof maybeErr.message === 'string' && maybeErr.message.trim()) {
+      return typeof maybeErr.name === 'string' && maybeErr.name && maybeErr.name !== 'Error'
+        ? `${maybeErr.name}: ${maybeErr.message}`
+        : maybeErr.message;
+    }
+    if (typeof maybeErr.name === 'string' && maybeErr.name) return maybeErr.name;
+  }
+  const text = typeof error === 'string' ? error.trim() : '';
+  return text || fallback;
 }
 
 function transactionDone(tx: IDBTransaction): Promise<void> {
-  return new Promise((resolve) => {
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => resolve();
-    tx.onabort = () => resolve();
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      fn();
+    };
+    tx.oncomplete = () => finish(resolve);
+    tx.onerror = () =>
+      finish(() => reject(tx.error ?? new Error('IndexedDB transaction failed.')));
+    tx.onabort = () =>
+      finish(() => reject(tx.error ?? new Error('IndexedDB transaction aborted.')));
   });
 }
 
@@ -50,6 +91,13 @@ function requestResult<T>(request: IDBRequest): Promise<T | null> {
   return new Promise((resolve) => {
     request.onsuccess = () => resolve((request.result as T) ?? null);
     request.onerror = () => resolve(null);
+  });
+}
+
+function requestResultOrThrow<T>(request: IDBRequest): Promise<T | null> {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve((request.result as T) ?? null);
+    request.onerror = () => reject(request.error ?? new Error('IndexedDB request failed.'));
   });
 }
 
@@ -191,10 +239,65 @@ export function sanitizePromptCheckpoints(
 
 export function createWorkspaceStateStore(options?: {
   indexedDb?: IDBFactory | null;
+  onDegraded?: (status: WorkspacePersistenceStatus) => void;
 }): WorkspaceStateStore {
   const memoryFallback = new Map<string, StoredWorkspaceStateRecord>();
   const pendingByKey = new Map<string, Promise<void>>();
+  const listeners = new Set<(status: WorkspacePersistenceStatus) => void>();
   let dbPromise: Promise<IDBDatabase | null> | null = null;
+  let status: WorkspacePersistenceStatus = {
+    mode: 'indexeddb',
+    degraded: false,
+    lastError: null,
+    lastFailedAt: null,
+    operation: null
+  };
+
+  const emitStatus = (next: WorkspacePersistenceStatus) => {
+    const changed =
+      status.mode !== next.mode ||
+      status.degraded !== next.degraded ||
+      status.lastError !== next.lastError ||
+      status.operation !== next.operation;
+    status = next;
+    if (!changed) return;
+    if (next.degraded) {
+      try {
+        options?.onDegraded?.({ ...next });
+      } catch {
+        /* listener isolation */
+      }
+    }
+    for (const listener of listeners) {
+      try {
+        listener({ ...next });
+      } catch {
+        /* listener isolation */
+      }
+    }
+  };
+
+  const markDegraded = (operation: 'open' | 'read' | 'write', error: unknown) => {
+    const message = formatIdbError(error, `IndexedDB ${operation} failed.`);
+    warnBridgeError(`workspace-state-idb-${operation}`, message);
+    emitStatus({
+      mode: 'memory-fallback',
+      degraded: true,
+      lastError: message,
+      lastFailedAt: Date.now(),
+      operation
+    });
+  };
+
+  const markHealthy = () => {
+    emitStatus({
+      mode: 'indexeddb',
+      degraded: false,
+      lastError: null,
+      lastFailedAt: null,
+      operation: null
+    });
+  };
 
   const resolveFactory = (): IDBFactory | null => {
     if (options && 'indexedDb' in options) {
@@ -206,7 +309,18 @@ export function createWorkspaceStateStore(options?: {
 
   const openDb = (): Promise<IDBDatabase | null> => {
     const factory = resolveFactory();
-    if (!factory) return Promise.resolve(null);
+    if (!factory) {
+      if (!status.degraded) {
+        emitStatus({
+          mode: 'memory-fallback',
+          degraded: false,
+          lastError: null,
+          lastFailedAt: null,
+          operation: null
+        });
+      }
+      return Promise.resolve(null);
+    }
     if (!dbPromise) {
       dbPromise = new Promise((resolve) => {
         try {
@@ -219,8 +333,14 @@ export function createWorkspaceStateStore(options?: {
             }
           };
           request.onsuccess = () => resolve(request.result);
-          request.onerror = () => resolve(null);
-        } catch {
+          request.onerror = () => {
+            dbPromise = null;
+            markDegraded('open', request.error ?? new Error('IndexedDB open failed.'));
+            resolve(null);
+          };
+        } catch (error) {
+          dbPromise = null;
+          markDegraded('open', error);
           resolve(null);
         }
       });
@@ -233,9 +353,12 @@ export function createWorkspaceStateStore(options?: {
     if (!db) return memoryFallback.get(workspaceKey) ?? null;
     try {
       const tx = db.transaction(STORE_NAME, 'readonly');
-      const row = await requestResult<StoredWorkspaceStateRecord>(tx.objectStore(STORE_NAME).get(workspaceKey));
-      return row ?? null;
-    } catch {
+      const row = await requestResultOrThrow<StoredWorkspaceStateRecord>(
+        tx.objectStore(STORE_NAME).get(workspaceKey)
+      );
+      return row ?? memoryFallback.get(workspaceKey) ?? null;
+    } catch (error) {
+      markDegraded('read', error);
       return memoryFallback.get(workspaceKey) ?? null;
     }
   };
@@ -263,10 +386,14 @@ export function createWorkspaceStateStore(options?: {
   const writeRecord = async (record: StoredWorkspaceStateRecord): Promise<void> => {
     const isEmpty =
       record.promptCheckpoints.length === 0 && Object.keys(record.subagentsByMessage).length === 0;
-    const db = await openDb();
-    if (!db) {
+    const saveFallback = () => {
       if (isEmpty) memoryFallback.delete(record.workspaceKey);
       else memoryFallback.set(record.workspaceKey, record);
+    };
+
+    const db = await openDb();
+    if (!db) {
+      saveFallback();
       return;
     }
     try {
@@ -275,10 +402,12 @@ export function createWorkspaceStateStore(options?: {
       if (isEmpty) store.delete(record.workspaceKey);
       else store.put(record);
       await transactionDone(tx);
+      memoryFallback.delete(record.workspaceKey);
+      markHealthy();
       if (!isEmpty) await pruneOldWorkspaces(db);
-    } catch {
-      if (isEmpty) memoryFallback.delete(record.workspaceKey);
-      else memoryFallback.set(record.workspaceKey, record);
+    } catch (error) {
+      saveFallback();
+      markDegraded('write', error);
     }
   };
 
@@ -366,6 +495,21 @@ export function createWorkspaceStateStore(options?: {
         subagentsByMessage: {},
         updatedAt: Date.now()
       }));
+    },
+
+    getPersistenceStatus(): WorkspacePersistenceStatus {
+      return { ...status };
+    },
+
+    getLastError(): string | null {
+      return status.lastError;
+    },
+
+    onPersistenceStatusChange(listener: (nextStatus: WorkspacePersistenceStatus) => void): () => void {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
     }
   };
 }
@@ -396,4 +540,18 @@ export function clearWorkspaceCheckpoints(workspaceKey: string): Promise<void> {
 
 export function clearWorkspaceSubagents(workspaceKey: string): Promise<void> {
   return defaultStore.clearSubagents(workspaceKey);
+}
+
+export function getWorkspaceStatePersistenceStatus(): WorkspacePersistenceStatus {
+  return defaultStore.getPersistenceStatus();
+}
+
+export function getWorkspaceStateLastError(): string | null {
+  return defaultStore.getLastError();
+}
+
+export function subscribeWorkspaceStatePersistence(
+  listener: (status: WorkspacePersistenceStatus) => void
+): () => void {
+  return defaultStore.onPersistenceStatusChange(listener);
 }

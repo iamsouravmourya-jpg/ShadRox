@@ -99,3 +99,25 @@ test('regression FAILs on a new error in a touched file, PASSes when clean', () 
   assert.equal(clean.gates.find((gate) => gate.id === 'regression')!.state, 'PASS');
   assert.equal(clean.verdict, 'PASS');
 });
+
+test('lint-only run without substantive checks stays NOT_RUN even when baseline and post are clean', () => {
+  const report = evaluateVerificationGates({
+    baseline: [],
+    post: [],
+    checks: { lint: { ran: true, ok: true } },
+    policySkips: ['typecheck', 'build', 'test', 'behavior']
+  });
+  assert.equal(report.verdict, 'NOT_RUN');
+});
+
+test('newErrorsVsBaseline matches absolute diagnostic paths against relative touchedFiles', () => {
+  const baseline = [diag('/repo/src/legacy.ts', 4, 'legacy')];
+  const post = [
+    diag('/repo/src/legacy.ts', 4, 'legacy'),
+    diag('/repo/src/legacy.ts', 9, 'untouched new'),
+    diag('/repo/src/app.ts', 12, 'broken')
+  ];
+  const fresh = newErrorsVsBaseline(baseline, post, ['src/app.ts']);
+  assert.equal(fresh.length, 1);
+  assert.equal(fresh[0].message, 'broken');
+});

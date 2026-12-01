@@ -14,7 +14,8 @@ import { toolErrorCode } from '../observability/failureTaxonomy';
 import { getDesktopBridge } from '../desktop';
 import {
   beginTurn, endTurn, hasMutations, isDocsOnlyTurn, changedPathList, noteRead, noteWrite, noteUnknownWrite,
-  noteVerification, needsVerification, satisfyingVerification, verificationDemand, type AgentTurnState
+  noteVerification, needsVerification, satisfyingVerification, verificationDemand,
+  noteBaselineDiagnostics, commitTurnBaselineToSession, type AgentTurnState
 } from './turnState';
 import { detectScaffoldIntent, detectAddPageIntent, scaffoldNudge, addPageNudge, previewNudge } from './scaffold';
 import { compactToolObservations, hardCapChatHistory, upsertWorkingMemory, type WorkingMemoryState } from './loopContext';
@@ -23,8 +24,9 @@ import {
   perFileFailureBlockMessage, perFileFailureNudge
 } from './stuck';
 import { isVerifyCommand } from './verifyProject';
+import { evaluateVerificationGates, type CheckId, type CheckOutcome, type GateId, type GateReport } from '../behavior/verificationGates';
 import { confinePatches, isInsideWorkspaceRoot } from '../autonomy/confinement';
-import type { ToolExecutionEvent } from '../autonomy/types';
+import type { DiagnosticLine, ToolExecutionEvent } from '../autonomy/types';
 
 /**
  * Runs the tool rounds of one assistant turn.
@@ -288,6 +290,37 @@ function parseExitCode(outcome: ToolOutcome): number | null {
   return match ? Number.parseInt(match[1], 10) : null;
 }
 
+function matchesCommandGate(id: CheckId, command: string): boolean {
+  if (id === 'typecheck') return /typecheck|type-check|\btsc\b|cargo\s+check/i.test(command);
+  if (id === 'build') return /\bbuild\b/i.test(command);
+  if (id === 'test') return /test|vitest|jest|pytest|cargo\s+test|go\s+test/i.test(command);
+  if (id === 'lint') return /\blint\b|eslint|ruff|flake8|mypy|clippy|go\s+vet/i.test(command);
+  return false;
+}
+
+function evaluateCommandGateReport(turn: AgentTurnState, command: string, ok: boolean): GateReport {
+  const checks: Partial<Record<CheckId, CheckOutcome>> = {};
+  for (const id of ['typecheck', 'build', 'test', 'lint'] as CheckId[]) {
+    if (matchesCommandGate(id, command)) {
+      checks[id] = { ran: true, ok };
+    }
+  }
+  const hasSubstantiveCheck = Boolean(checks.typecheck?.ran || checks.build?.ran || checks.test?.ran);
+  const policySkips: GateId[] = [];
+  if (hasSubstantiveCheck) {
+    for (const id of ['typecheck', 'build', 'test', 'lint', 'behavior'] as CheckId[]) {
+      if (!checks[id]) policySkips.push(id);
+    }
+  }
+  return evaluateVerificationGates({
+    baseline: turn.baselineDiagnostics,
+    post: turn.lastPostDiagnostics,
+    checks,
+    policySkips,
+    touchedFiles: changedPathList(turn)
+  });
+}
+
 interface ObservedCall {
   call: ToolCall;
   outcome: ToolOutcome;
@@ -413,12 +446,24 @@ function controlOutcome(call: ToolCall, plan: TaskPlan, guardUsed: boolean, turn
     const docsOnly = turn ? isDocsOnlyTurn(turn) : false;
     const mutated = turn ? hasMutations(turn) : false;
     const satisfying = turn ? satisfyingVerification(turn) : null;
-    // A mutating turn's "verified" is the real post-change check, never the
-    // model's own claim: a FAIL or NOT_RUN gate cannot be reported as verified.
-    // Only a non-mutating turn may take the model's word (details.verified).
-    const verified = docsOnly ? false : (mutated ? (satisfying?.ok ?? false) : (details.verified ?? true));
+    const gateVerdict = satisfying?.gateReport?.verdict ?? null;
+    // A mutating turn's "verified" requires both a passing post-change check
+    // AND an overall Gates 0–6 PASS verdict (a FAIL, NOT_RUN, lint-only, or
+    // missing-baseline check cannot be promoted to verified).
+    const verified = docsOnly ? false : (mutated ? Boolean(satisfying?.ok && gateVerdict === 'PASS') : (details.verified ?? true));
+    let verificationNote: string | null = null;
+    if (mutated && !docsOnly && !verified && satisfying?.ok) {
+      const nonPass = satisfying.gateReport
+        ? satisfying.gateReport.gates
+            .filter((gate) => gate.state === 'FAIL' || gate.state === 'NOT_RUN')
+            .map((gate) => `${gate.id}: ${gate.state}`)
+        : [];
+      verificationNote = nonPass.length > 0
+        ? `verification verdict is ${gateVerdict ?? 'NOT_RUN'} (${nonPass.join(', ')}). Treat the result as unconfirmed.`
+        : 'only partial or diagnostic checks ran after the last change (no full Gate 0–6 pass). Treat the result as unconfirmed.';
+    }
     const filesChanged = turn ? changedPathList(turn) : (details.filesChanged ?? []);
-    const summary = renderFinishSummary(details, { verified, filesChanged, docsOnly });
+    const summary = renderFinishSummary(details, { verified, filesChanged, docsOnly, verificationNote });
     return { outcome: { ok: true, content: summary }, plan, finish: { summary, blocked: details.blocked }, stop: true };
   }
   const result = applyTaskUpdates(plan, call.args.tasks ?? call.args);
@@ -568,6 +613,7 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
   // attached even on early exits and forceFinal.
   const stamp = (result: Omit<ToolLoopResult, 'changedFiles' | 'changedPaths' | 'createdPaths' | 'stopReason' | 'resume'> & { stopReason: ToolLoopStopReason }): ToolLoopResult => {
     if (input.workspaceId) {
+      commitTurnBaselineToSession(input.workspaceId);
       endTurn(input.workspaceId);
       resetToolTurnTracking(input.workspaceId);
     }
@@ -846,6 +892,29 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
     // The round's edits reach disk before its calls run: a run_command or
     // problems call must see the file the model just wrote, not the old one.
     if (input.applyRoundPatches) {
+      if (turn && !turn.baselineAttempted && turn.baselineDiagnostics === null && hasPendingPathFence(streamed.text)) {
+        const desktop = getDesktopBridge();
+        if (desktop && typeof desktop.diagnostics === 'function' && input.workspaceId) {
+          turn.baselineAttempted = true;
+          try {
+            const diagResult = await desktop.diagnostics(input.workspaceId, undefined, undefined);
+            const baselineLines: DiagnosticLine[] = [];
+            for (const entry of diagResult.diagnostics) {
+              if (entry.severity === 'info') continue;
+              baselineLines.push({
+                path: entry.file.replace(/\\/g, '/').replace(/^\.\//, ''),
+                line: entry.line + 1,
+                column: (entry.character ?? 0) + 1,
+                message: entry.message,
+                severity: entry.severity
+              });
+            }
+            noteBaselineDiagnostics(turn, baselineLines);
+          } catch {
+            /* baseline capture is best-effort; stays null so Gate 0/6 report NOT_RUN */
+          }
+        }
+      }
       await input.applyRoundPatches(streamed.text, round - 1);
       if (isAborted()) return stamp({ text: stripToolBlocks(streamed.text), rounds: round, activity, capped: false, error: null, plan, stopReason: 'aborted' });
     }
@@ -1280,20 +1349,30 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
       if (turn && !outcome.refused && !isControlTool(call.name)) {
         if (call.name === 'verify') {
           noteVerification(turn, {
-            kind: 'verify', ok: outcome.ok, paths: [],
-            detail: outcome.verifyReport ? `${outcome.verifyReport.commandsRun.length} command(s), ${outcome.verifyReport.errors.length} error(s)` : 'verify'
+            kind: 'verify',
+            ok: outcome.ok,
+            paths: [],
+            detail: outcome.verifyReport ? `${outcome.verifyReport.commandsRun.length} command(s), ${outcome.verifyReport.errors.length} error(s)` : 'verify',
+            gateReport: outcome.gateReport
           });
         } else if (call.name === 'problems' && outcome.ok) {
           const count = parseProblemsCount(outcome.content);
           if (count !== null) {
             const checkPaths = call.args.changed_only === true ? [...turn.changed] : pathsOf(call);
-            noteVerification(turn, { kind: 'problems', ok: count === 0, paths: checkPaths, detail: 'problems' });
+            const gateReport = evaluateVerificationGates({
+              baseline: turn.baselineDiagnostics,
+              post: turn.lastPostDiagnostics,
+              checks: { typecheck: { ran: true, ok: count === 0 } },
+              touchedFiles: changedPathList(turn)
+            });
+            noteVerification(turn, { kind: 'problems', ok: count === 0, paths: checkPaths, detail: 'problems', gateReport });
           }
         } else if (call.name === 'run_command') {
           const exit = parseExitCode(outcome);
           const command = typeof call.args.command === 'string' ? call.args.command : '';
           if (exit !== null && isVerifyCommand(command)) {
-            noteVerification(turn, { kind: 'command', ok: exit === 0, paths: [], detail: command });
+            const gateReport = evaluateCommandGateReport(turn, command, exit === 0);
+            noteVerification(turn, { kind: 'command', ok: exit === 0, paths: [], detail: command, gateReport });
           }
         }
       }

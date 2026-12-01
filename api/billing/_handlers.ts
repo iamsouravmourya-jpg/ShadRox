@@ -5,8 +5,12 @@ import { readJsonBody, sendError, sendIfRejected, sendJson } from '../_http.js';
 import { BODY_LIMITS } from '../_validate.js';
 import {
   checkRateLimit,
+  getBillingSandboxSecret,
   getClientIp,
+  isBillingSandboxEnabled,
+  isHostedProduction,
   logEvent,
+  timingSafeEqualStrings,
   verifyHmacSha256Hex
 } from '../_security.js';
 import {
@@ -28,14 +32,19 @@ const VerifyRazorpaySchema = z.object({
   razorpay_signature: z.string().trim().min(8).max(256)
 });
 
-function sandboxBillingAllowed(): boolean {
-  if (process.env.RAZORPAY_SANDBOX_MODE === '1') return true;
-  if (process.env.NODE_ENV !== 'production' && !process.env.RAZORPAY_KEY_ID) return true;
-  return false;
+function readSandboxSecretHeader(req: ApiRequest): string | null {
+  const raw = req.headers['x-billing-sandbox-secret'];
+  if (raw === undefined) return null;
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  return typeof value === 'string' ? value.trim() : '';
 }
 
-function getSandboxSecret(): string {
-  return process.env.SESSION_SECRET?.trim() || 'shadrox-dev-sandbox-secret';
+function isSandboxOrderId(orderId: string | undefined): boolean {
+  return typeof orderId === 'string' && orderId.startsWith('order_sandbox_');
+}
+
+function isSandboxPaymentId(paymentId: string | undefined): boolean {
+  return typeof paymentId === 'string' && paymentId.startsWith('pay_sandbox_');
 }
 
 export async function entitlementHandler(req: ApiRequest, res: ApiResponse): Promise<void> {
@@ -95,8 +104,22 @@ export async function createRazorpayOrderHandler(req: ApiRequest, res: ApiRespon
     const keyId = process.env.RAZORPAY_KEY_ID?.trim();
     const keySecret = process.env.RAZORPAY_KEY_SECRET?.trim();
     const amountPaise = STARTER_PLAN.priceInr * 100; // ₹649 -> 64900 paise
+    const headerSandboxSecret = readSandboxSecretHeader(req);
+    const sandboxFlagEnabled = process.env.RAZORPAY_SANDBOX_MODE === '1';
+    const sandboxRequested = headerSandboxSecret !== null || sandboxFlagEnabled || !(keyId && keySecret);
 
-    if (keyId && keySecret) {
+    if (isHostedProduction()) {
+      if (headerSandboxSecret !== null || sandboxFlagEnabled) {
+        sendError(res, 403, 'Sandbox billing is disabled in production.', 'SANDBOX_DISABLED');
+        return;
+      }
+      if (!keyId || !keySecret) {
+        sendError(res, 503, 'Razorpay billing is not configured on this server.', 'BILLING_UNCONFIGURED');
+        return;
+      }
+    }
+
+    if (keyId && keySecret && !sandboxFlagEnabled && headerSandboxSecret === null) {
       const auth = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
       const rzpResponse = await fetch('https://api.razorpay.com/v1/orders', {
         method: 'POST',
@@ -151,15 +174,31 @@ export async function createRazorpayOrderHandler(req: ApiRequest, res: ApiRespon
       return;
     }
 
-    if (!sandboxBillingAllowed()) {
+    if (!sandboxRequested) {
       sendError(res, 503, 'Razorpay billing is not configured on this server.', 'BILLING_UNCONFIGURED');
+      return;
+    }
+
+    const sandboxSecret = getBillingSandboxSecret();
+    if (!sandboxSecret) {
+      sendError(res, 403, 'BILLING_SANDBOX_SECRET is required for sandbox billing.', 'SANDBOX_SECRET_MISSING');
+      return;
+    }
+
+    if (headerSandboxSecret !== null && !timingSafeEqualStrings(headerSandboxSecret, sandboxSecret)) {
+      sendError(res, 403, 'Invalid billing sandbox secret.', 'INVALID_SANDBOX_SECRET');
+      return;
+    }
+
+    if (!isBillingSandboxEnabled() && headerSandboxSecret === null) {
+      sendError(res, 403, 'Sandbox billing is disabled.', 'SANDBOX_DISABLED');
       return;
     }
 
     const sandboxOrderId = `order_sandbox_${crypto.randomBytes(8).toString('hex')}`;
     const sandboxPaymentId = `pay_sandbox_${crypto.randomBytes(8).toString('hex')}`;
     const sandboxSignature = crypto
-      .createHmac('sha256', getSandboxSecret())
+      .createHmac('sha256', sandboxSecret)
       .update(`${sandboxOrderId}|${sandboxPaymentId}`)
       .digest('hex');
 
@@ -208,12 +247,32 @@ export async function verifyRazorpayPaymentHandler(req: ApiRequest, res: ApiResp
     }
 
     const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = parsed.data;
-    const isSandboxOrder = razorpay_order_id.startsWith('order_sandbox_');
-    const secret = isSandboxOrder
-      ? sandboxBillingAllowed()
-        ? getSandboxSecret()
-        : ''
-      : process.env.RAZORPAY_KEY_SECRET?.trim() || '';
+    const isSandboxOrder = isSandboxOrderId(razorpay_order_id) || isSandboxPaymentId(razorpay_payment_id);
+    const headerSandboxSecret = readSandboxSecretHeader(req);
+
+    let secret = '';
+    if (isSandboxOrder || headerSandboxSecret !== null) {
+      if (isHostedProduction()) {
+        sendError(res, 403, 'Sandbox billing verification is disabled in production.', 'SANDBOX_DISABLED');
+        return;
+      }
+      const sandboxSecret = getBillingSandboxSecret();
+      if (!sandboxSecret) {
+        sendError(res, 403, 'BILLING_SANDBOX_SECRET is required for sandbox billing.', 'SANDBOX_SECRET_MISSING');
+        return;
+      }
+      if (headerSandboxSecret !== null && !timingSafeEqualStrings(headerSandboxSecret, sandboxSecret)) {
+        sendError(res, 403, 'Invalid billing sandbox secret.', 'INVALID_SANDBOX_SECRET');
+        return;
+      }
+      if (!isBillingSandboxEnabled() && headerSandboxSecret === null) {
+        sendError(res, 403, 'Sandbox billing is disabled.', 'SANDBOX_DISABLED');
+        return;
+      }
+      secret = sandboxSecret;
+    } else {
+      secret = process.env.RAZORPAY_KEY_SECRET?.trim() || '';
+    }
 
     if (!secret) {
       sendError(res, 503, 'Payment verification secret is not configured.', 'BILLING_UNCONFIGURED');
@@ -260,8 +319,27 @@ export async function verifyRazorpayPaymentHandler(req: ApiRequest, res: ApiResp
 
 export async function razorpayWebhookHandler(req: ApiRequest, res: ApiResponse): Promise<void> {
   try {
-    const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET?.trim();
-    if (!webhookSecret) {
+    const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET?.trim() || '';
+    const headerSandboxSecret = readSandboxSecretHeader(req);
+    const sandboxSecret = getBillingSandboxSecret();
+
+    if (isHostedProduction() && headerSandboxSecret !== null) {
+      sendError(res, 403, 'Sandbox webhooks are disabled in production.', 'SANDBOX_DISABLED');
+      return;
+    }
+
+    if (!isHostedProduction() && headerSandboxSecret !== null) {
+      if (!sandboxSecret) {
+        sendError(res, 403, 'BILLING_SANDBOX_SECRET is required for sandbox webhooks.', 'SANDBOX_SECRET_MISSING');
+        return;
+      }
+      if (!timingSafeEqualStrings(headerSandboxSecret, sandboxSecret)) {
+        sendError(res, 403, 'Invalid billing sandbox secret.', 'INVALID_SANDBOX_SECRET');
+        return;
+      }
+    }
+
+    if (!webhookSecret && !sandboxSecret) {
       sendError(res, 503, 'Webhook secret not configured.', 'WEBHOOK_UNCONFIGURED');
       return;
     }
@@ -272,7 +350,10 @@ export async function razorpayWebhookHandler(req: ApiRequest, res: ApiResponse):
         ? (req as ApiRequest & { rawBody?: string }).rawBody!
         : JSON.stringify(await readJsonBody<Record<string, unknown>>(req, { maxBytes: BODY_LIMITS.refine }));
 
-    if (!verifyHmacSha256Hex(rawBody, webhookSecret, signature)) {
+    const matchesWebhookSecret = Boolean(webhookSecret && verifyHmacSha256Hex(rawBody, webhookSecret, signature));
+    const matchesSandboxSecret = Boolean(!isHostedProduction() && sandboxSecret && verifyHmacSha256Hex(rawBody, sandboxSecret, signature));
+
+    if (!matchesWebhookSecret && !matchesSandboxSecret) {
       logEvent('warn', 'razorpay_webhook_invalid_sig');
       sendError(res, 400, 'Invalid webhook signature.', 'INVALID_SIGNATURE');
       return;
@@ -292,6 +373,27 @@ export async function razorpayWebhookHandler(req: ApiRequest, res: ApiResponse):
         };
       };
     };
+
+    const entity = payload.payload?.payment?.entity;
+    const isSandboxPayload = isSandboxOrderId(entity?.order_id) || isSandboxPaymentId(entity?.id);
+
+    if (isSandboxPayload) {
+      if (isHostedProduction()) {
+        sendError(res, 403, 'Sandbox webhooks are disabled in production.', 'SANDBOX_DISABLED');
+        return;
+      }
+      if (!sandboxSecret) {
+        sendError(res, 403, 'BILLING_SANDBOX_SECRET is required for sandbox webhooks.', 'SANDBOX_SECRET_MISSING');
+        return;
+      }
+      if (!isBillingSandboxEnabled() && headerSandboxSecret === null) {
+        sendError(res, 403, 'Sandbox billing is disabled.', 'SANDBOX_DISABLED');
+        return;
+      }
+    } else if (!matchesWebhookSecret) {
+      sendError(res, 400, 'Invalid webhook signature.', 'INVALID_SIGNATURE');
+      return;
+    }
 
     if (payload.event === 'payment.captured' || payload.event === 'order.paid') {
       const entity = payload.payload?.payment?.entity;

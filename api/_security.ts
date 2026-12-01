@@ -234,3 +234,32 @@ export function verifyHmacSha256Hex(payload: string, secret: string, signatureHe
   if (a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
 }
+
+export function timingSafeEqualStrings(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+export function isHostedProduction(): boolean {
+  return (
+    process.env.NODE_ENV === 'production' ||
+    process.env.VERCEL_ENV === 'production' ||
+    process.env.SHADROX_HOSTED_PROD === '1'
+  );
+}
+
+export function getBillingSandboxSecret(): string {
+  if (isHostedProduction()) return '';
+  return process.env.BILLING_SANDBOX_SECRET?.trim() || '';
+}
+
+export function isBillingSandboxEnabled(): boolean {
+  if (isHostedProduction()) return false;
+  if (!getBillingSandboxSecret()) return false;
+  if (process.env.RAZORPAY_SANDBOX_MODE === '1') return true;
+  if (!process.env.RAZORPAY_KEY_ID?.trim()) return true;
+  return false;
+}

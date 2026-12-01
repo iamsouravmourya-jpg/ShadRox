@@ -11,6 +11,7 @@ delete process.env.SQL_USER;
 delete process.env.SQL_DB_NAME;
 process.env.SESSION_SECRET = 'test-session-secret-for-platform-tests';
 process.env.RAZORPAY_SANDBOX_MODE = '1';
+process.env.BILLING_SANDBOX_SECRET = 'test-billing-sandbox-secret-for-platform-tests';
 process.env.RAZORPAY_WEBHOOK_SECRET = 'test-webhook-secret';
 
 const { startServer } = await import('../server');

@@ -65,7 +65,16 @@ import {
 } from './chat/AssistantActivityView';
 import { appendMentionTrigger, computeComposerHeight, describeLivePhase, formatTurnElapsed, stripTrailingMention } from './chat/chatUx';
 import { SUBAGENT_EVENT, type SubagentProgress } from '../lib/agent/subagent';
-import { loadWorkspaceUiState, saveWorkspaceSubagents } from '../lib/workspaceStateStore';
+import {
+  getWorkspaceStatePersistenceStatus,
+  loadWorkspaceUiState,
+  saveWorkspaceSubagents,
+  subscribeWorkspaceStatePersistence
+} from '../lib/workspaceStateStore';
+import {
+  getIndexCachePersistenceStatus,
+  subscribeIndexCachePersistence
+} from '../lib/agent/indexPersistence';
 
 /** A symbol the user pinned with `@`, sent as an explicit context marker. */
 export interface PinnedSymbol {
@@ -624,6 +633,41 @@ export function ChatPanel({
   const prevWorkspaceKeyRef = useRef<string | null>(workspaceKey);
   const prevMessageIdsRef = useRef<string[]>([]);
   const [subagentsByMessage, setSubagentsByMessage] = useState<Record<string, SubagentActivityItem[]>>({});
+
+  const [persistenceNotice, setPersistenceNotice] = useState<string | null>(() => {
+    const ws = getWorkspaceStatePersistenceStatus();
+    if (ws.degraded && ws.lastError) {
+      return `Local storage fallback active (${ws.lastError}); session state is kept in memory.`;
+    }
+    const idx = getIndexCachePersistenceStatus();
+    if (idx.degraded && idx.lastError) {
+      return `Index cache storage failed (${idx.lastError}); cache is kept in memory for this session.`;
+    }
+    return null;
+  });
+
+  useEffect(() => {
+    const syncWorkspaceStatus = (status = getWorkspaceStatePersistenceStatus()) => {
+      if (status.degraded && status.lastError) {
+        setPersistenceNotice(`Local storage fallback active (${status.lastError}); session state is kept in memory.`);
+      } else if (!getIndexCachePersistenceStatus().degraded) {
+        setPersistenceNotice(null);
+      }
+    };
+    const syncIndexStatus = (status = getIndexCachePersistenceStatus()) => {
+      if (status.degraded && status.lastError) {
+        setPersistenceNotice(`Index cache storage failed (${status.lastError}); cache is kept in memory for this session.`);
+      } else if (!getWorkspaceStatePersistenceStatus().degraded) {
+        setPersistenceNotice(null);
+      }
+    };
+    const unsubWs = subscribeWorkspaceStatePersistence(syncWorkspaceStatus);
+    const unsubIdx = subscribeIndexCachePersistence(syncIndexStatus);
+    return () => {
+      unsubWs();
+      unsubIdx();
+    };
+  }, []);
 
   useEffect(() => {
     setSubagentsByMessage({});
@@ -1647,6 +1691,26 @@ export function ChatPanel({
         modal — the request still went through, the user just deserves to know
         what the model did not get to see.
       */}
+      {persistenceNotice && (
+        <div
+          role="status"
+          className="flex shrink-0 items-center gap-2 border-t border-warn/30 bg-warn/10 px-3 py-1.5 text-[10.5px] text-warn/90"
+        >
+          <AlertTriangle className="w-3 h-3 shrink-0" />
+          <span className="min-w-0 flex-1 truncate" title={persistenceNotice}>
+            {persistenceNotice}
+          </span>
+          <button
+            type="button"
+            onClick={() => setPersistenceNotice(null)}
+            aria-label="Dismiss storage notice"
+            className="rounded p-0.5 text-warn/60 transition-colors hover:text-ink cursor-pointer"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
+
       {contextNotice && (
         <div
           role="status"

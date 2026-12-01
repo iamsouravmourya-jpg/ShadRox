@@ -84,6 +84,17 @@ function isError(diag: DiagnosticLine): boolean {
   return diag.severity === 'error';
 }
 
+const SUBSTANTIVE_CHECK_IDS: readonly CheckId[] = ['typecheck', 'build', 'test'];
+
+function matchesTouchedPath(diagPath: string, touched: ReadonlySet<string>): boolean {
+  const clean = normalizePath(diagPath);
+  if (touched.has(clean)) return true;
+  for (const mod of touched) {
+    if (mod && clean.endsWith(`/${mod}`)) return true;
+  }
+  return false;
+}
+
 /** New errors in `post` that were not present in `baseline`, scoped to touched files. */
 export function newErrorsVsBaseline(
   baseline: readonly DiagnosticLine[],
@@ -99,7 +110,7 @@ export function newErrorsVsBaseline(
     if (!isError(diag)) continue;
     const key = errorKey(diag);
     if (seen.has(key)) continue;
-    if (touched && !touched.has(normalizePath(diag.path))) continue;
+    if (touched && !matchesTouchedPath(diag.path, touched)) continue;
     fresh.push(diag);
   }
   return fresh;
@@ -154,13 +165,17 @@ export function evaluateVerificationGates(input: GateInput): GateReport {
     });
   }
 
-  // A SKIPPED_BY_POLICY gate is never counted as a pass, so a report with no
-  // PASS at all (everything skipped) is NOT_RUN — unproven, not proven.
+  // A SKIPPED_BY_POLICY gate is never counted as a pass, and at least one
+  // substantive check (typecheck, build, or test) must PASS — lint-only or
+  // all-skipped reports stay NOT_RUN, never a false PASS.
+  const hasSubstantivePass = gates.some(
+    (gate) => (SUBSTANTIVE_CHECK_IDS as readonly string[]).includes(gate.id) && gate.state === 'PASS'
+  );
   const verdict = gates.some((gate) => gate.state === 'FAIL')
     ? 'FAIL'
     : gates.some((gate) => gate.state === 'NOT_RUN')
       ? 'NOT_RUN'
-      : gates.some((gate) => gate.state === 'PASS')
+      : hasSubstantivePass
         ? 'PASS'
         : 'NOT_RUN';
 

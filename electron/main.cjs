@@ -33,6 +33,7 @@ const { commandJobs, killProcessTree, registerTerminalAndJobHandlers } = require
 
 const APP_BACKGROUND = '#090a0d';
 const TITLE_BAR_HEIGHT = 48;
+const QUIT_CLEANUP_TIMEOUT_MS = 3_000;
 
 app.setAppUserModelId('com.shadrox.desktop');
 nativeTheme.themeSource = 'system';
@@ -528,15 +529,154 @@ app.whenReady().then(async () => {
   app.quit();
 });
 
-app.on('before-quit', () => {
-  void previewRuntime.stopAll();
-  mcpController?.closeAll();
-  workspaceService.stopAllWatchers();
-  if (backend) {
-    void backend.close().catch((error) => console.error('[desktop] backend shutdown failed', error));
-    backend = null;
+function createQuitCleanupHandler(options) {
+  const {
+    app,
+    previewRuntime,
+    getMcpController,
+    workspaceService,
+    terminalSessions,
+    commandJobs,
+    killProcessTree,
+    getUpdater,
+    getBackend,
+    clearBackend,
+    timeoutMs = QUIT_CLEANUP_TIMEOUT_MS,
+    logError = console.error,
+    setTimer = setTimeout,
+    clearTimer = clearTimeout
+  } = options;
+  let phase = 'idle';
+  let inFlightPromise = null;
+
+  function runCleanup() {
+    if (phase !== 'idle') return inFlightPromise;
+    phase = 'cleaning';
+    const asyncTasks = [];
+    const trackAsync = (label, fn) => {
+      try {
+        const result = fn();
+        if (result && typeof result.then === 'function') {
+          asyncTasks.push(
+            Promise.resolve(result).catch((error) => {
+              logError(`[desktop] ${label} failed during quit`, error);
+            })
+          );
+        }
+      } catch (error) {
+        logError(`[desktop] ${label} failed during quit`, error);
+      }
+    };
+
+    trackAsync('updater dispose', () => getUpdater()?.dispose?.());
+
+    if (terminalSessions) {
+      for (const [sessionId, sessionInfo] of [...terminalSessions]) {
+        terminalSessions.delete(sessionId);
+        trackAsync(`terminal forwarder dispose (${sessionId})`, () => sessionInfo?.forwarder?.dispose?.());
+        trackAsync(`terminal kill (${sessionId})`, () => sessionInfo?.terminal?.kill?.());
+      }
+    }
+
+    let runningJobs = [];
+    try {
+      runningJobs = typeof commandJobs?.list === 'function'
+        ? commandJobs.list().filter((job) => job && job.status === 'running')
+        : [];
+    } catch (error) {
+      logError('[desktop] commandJobs list failed during quit', error);
+    }
+    for (const job of runningJobs) {
+      trackAsync(`command job kill (${job.id || 'unknown'})`, () => {
+        const prevReason = job.killedReason;
+        if (!job.killedReason) job.killedReason = 'user';
+        try {
+          return Promise.resolve(killProcessTree(job.child)).then((killed) => {
+            if (!killed && job.status === 'running') job.killedReason = prevReason;
+            return killed;
+          }).catch((error) => {
+            if (job.status === 'running') job.killedReason = prevReason;
+            throw error;
+          });
+        } catch (error) {
+          if (job.status === 'running') job.killedReason = prevReason;
+          throw error;
+        }
+      });
+    }
+
+    trackAsync('preview runtime shutdown', () => previewRuntime?.stopAll?.());
+    trackAsync('mcp controller shutdown', () => getMcpController()?.closeAll?.());
+    trackAsync('workspace watcher shutdown', () => workspaceService?.stopAllWatchers?.());
+
+    const currentBackend = getBackend?.();
+    if (currentBackend) {
+      clearBackend?.();
+      trackAsync('backend shutdown', () => currentBackend.close());
+    }
+
+    if (asyncTasks.length === 0) {
+      phase = 'done';
+      return null;
+    }
+
+    let timer = null;
+    const timeoutPromise = new Promise((resolve) => {
+      timer = setTimer(() => {
+        logError(`[desktop] quit cleanup timed out after ${timeoutMs}ms`);
+        resolve('timeout');
+      }, timeoutMs);
+      timer?.unref?.();
+    });
+
+    inFlightPromise = Promise.race([
+      Promise.allSettled(asyncTasks).then(() => 'settled'),
+      timeoutPromise
+    ]).finally(() => {
+      if (timer !== null) {
+        clearTimer(timer);
+        timer = null;
+      }
+      phase = 'done';
+      inFlightPromise = null;
+    });
+
+    return inFlightPromise;
   }
+
+  return function handleBeforeQuit(event) {
+    if (phase === 'done') return null;
+    if (phase === 'cleaning') {
+      event?.preventDefault?.();
+      return inFlightPromise;
+    }
+    const pending = runCleanup();
+    if (!pending) return null;
+    event?.preventDefault?.();
+    return pending.then(() => {
+      try {
+        app?.quit?.();
+      } catch (error) {
+        logError('[desktop] app.quit after cleanup failed', error);
+      }
+    });
+  };
+}
+
+const handleBeforeQuit = createQuitCleanupHandler({
+  app,
+  previewRuntime,
+  getMcpController: () => mcpController,
+  workspaceService,
+  terminalSessions,
+  commandJobs,
+  killProcessTree,
+  getUpdater: () => updater,
+  getBackend: () => backend,
+  clearBackend: () => { backend = null; }
 });
+
+app.on('before-quit', handleBeforeQuit);
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
