@@ -19,6 +19,7 @@ import {
   type AdminModelItem,
   type AdminPaymentItem,
   type AdminPlanItem,
+  type AdminReviewerGrant,
   type AdminSettingsPayload,
   type AdminUserItem
 } from './adminApi';
@@ -1045,19 +1046,28 @@ export function SettingsSection({
   settings,
   totpEnabled,
   readOnly,
+  reviewers,
   onSaveSettings,
   onOpenTotpSetup,
-  onOpenReviewLinkModal
+  onOpenReviewLinkModal,
+  onGrantReviewer,
+  onRevokeReviewer
 }: {
   settings: AdminSettingsPayload | null;
   totpEnabled: boolean;
   readOnly: boolean;
+  reviewers: AdminReviewerGrant[];
   onSaveSettings: (patch: Partial<AdminSettingsPayload>) => Promise<void>;
   onOpenTotpSetup: () => void;
   onOpenReviewLinkModal: () => void;
+  onGrantReviewer: (email: string, label: string) => Promise<void>;
+  onRevokeReviewer: (grantId: string) => Promise<void>;
 }) {
   const [rateDraft, setRateDraft] = useState<string | null>(null);
   const [burnDraft, setBurnDraft] = useState<string | null>(null);
+  const [reviewerEmail, setReviewerEmail] = useState('');
+  const [reviewerLabel, setReviewerLabel] = useState('');
+  const [reviewerSubmitting, setReviewerSubmitting] = useState(false);
   if (!settings) return null;
 
   return (
@@ -1202,6 +1212,98 @@ export function SettingsSection({
                 <ExternalLink className="h-3.5 w-3.5" />
                 Create Review Link
               </button>
+            )}
+          </div>
+
+          <div className="rounded-lg border border-line bg-base p-3 space-y-2.5">
+            <div>
+              <div className="font-medium text-ink">Dynamic Read-Only Reviewers (`/adminreview`)</div>
+              <div className="text-ink-3">
+                Grant or revoke server-enforced read-only reviewer access by email or active review link
+              </div>
+            </div>
+
+            {!readOnly && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!reviewerEmail.trim()) return;
+                  setReviewerSubmitting(true);
+                  try {
+                    await onGrantReviewer(reviewerEmail.trim(), reviewerLabel.trim());
+                    setReviewerEmail('');
+                    setReviewerLabel('');
+                  } finally {
+                    setReviewerSubmitting(false);
+                  }
+                }}
+                className="flex flex-wrap gap-2"
+              >
+                <input
+                  type="email"
+                  required
+                  value={reviewerEmail}
+                  onChange={(e) => setReviewerEmail(e.target.value)}
+                  placeholder="reviewer@company.com"
+                  className="min-w-[170px] flex-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-ink"
+                />
+                <input
+                  type="text"
+                  value={reviewerLabel}
+                  onChange={(e) => setReviewerLabel(e.target.value)}
+                  placeholder="Label (optional)"
+                  className="w-36 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-ink"
+                />
+                <button
+                  type="submit"
+                  disabled={reviewerSubmitting}
+                  className="inline-flex items-center gap-1 rounded-lg bg-accent-strong px-3 py-1.5 font-semibold text-white disabled:opacity-60 cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  {reviewerSubmitting ? 'Granting…' : 'Grant Reviewer'}
+                </button>
+              </form>
+            )}
+
+            {reviewers.length === 0 ? (
+              <div className="text-[11px] text-ink-4">No dynamic reviewer grants or review links issued yet.</div>
+            ) : (
+              <div className="max-h-48 space-y-1.5 overflow-y-auto pr-1">
+                {reviewers.map((rev) => (
+                  <div
+                    key={rev.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-line bg-surface px-2.5 py-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate font-mono text-[11px] text-ink">{rev.email}</span>
+                        <span className="rounded border border-line bg-base-2 px-1.5 py-0.5 font-mono text-[10px] uppercase text-ink-3">
+                          {rev.kind}
+                        </span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 font-mono text-[10px] uppercase ${
+                            rev.active ? 'bg-ok/15 text-ok' : 'bg-danger/15 text-danger'
+                          }`}
+                        >
+                          {rev.active ? 'Active' : rev.revokedAt ? 'Revoked' : 'Expired'}
+                        </span>
+                      </div>
+                      <div className="truncate text-[10px] text-ink-4">
+                        {rev.label} · granted by {rev.grantedBy}
+                      </div>
+                    </div>
+                    {!readOnly && rev.active && (
+                      <button
+                        type="button"
+                        onClick={() => void onRevokeReviewer(rev.id)}
+                        className="shrink-0 rounded-lg border border-danger/40 bg-danger/10 px-2.5 py-1 text-[11px] font-medium text-danger hover:bg-danger/20 cursor-pointer"
+                      >
+                        Revoke
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         </div>

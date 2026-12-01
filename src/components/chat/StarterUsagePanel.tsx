@@ -1,6 +1,11 @@
 import { useMemo, useState } from 'react';
 import { AlertTriangle, BarChart3, ChevronDown, Gift, KeyRound, X } from 'lucide-react';
 import {
+  computeStackedBarSegments,
+  computeStarterRemainingSummary,
+  formatCompactTokens
+} from '../../lib/billingDisplay';
+import {
   STARTER_INPUT_MODELS,
   STARTER_OUTPUT_MODELS,
   STARTER_PLAN
@@ -29,16 +34,10 @@ interface StarterUsagePanelProps {
   onUpgradePlan?: () => void;
 }
 
-function formatTokens(value: number): string {
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
-  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`;
-  return String(Math.round(value));
-}
-
 /**
  * One usage row with a base + gift stacked bar. The bar fills against the base
  * allowance first (solid tone); usage beyond the base draws the gift segment in
- * green, so the user sees "base used, now dipping into the gift".
+ * semantic ok green, so the user sees "base used, now dipping into the gift".
  */
 function GiftBar({
   label,
@@ -55,21 +54,25 @@ function GiftBar({
   tone: string;
   giftTone: string;
 }) {
-  const total = Math.max(1, base + gift);
-  const basePct = base > 0 ? Math.min(100, (Math.min(used, base) / total) * 100) : 0;
-  const giftPct = used > base && total > 0 ? Math.min(100 - basePct, ((used - base) / total) * 100) : 0;
+  const seg = computeStackedBarSegments(used, base, gift);
   return (
     <div className="space-y-1">
-      <div className="flex items-center justify-between text-[11px]">
-        <span className="text-ink-2">{label}</span>
+      <div className="flex items-center justify-between gap-2 text-[11px]">
+        <span className="font-medium text-ink-2">{label}</span>
         <span className="font-mono tabular-nums text-ink-3">
-          {formatTokens(used)} / {formatTokens(total)}
-          <span className="ml-1 text-emerald-500">+{formatTokens(gift)} gift</span>
+          {formatCompactTokens(seg.clampedUsed)} / {formatCompactTokens(seg.total)}
+          <span className="ml-1 text-ok">+{formatCompactTokens(gift)} gift</span>
         </span>
       </div>
       <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
-        <div className={`h-full ${tone}`} style={{ width: `${basePct}%` }} />
-        <div className={`h-full ${giftTone}`} style={{ width: `${giftPct}%` }} />
+        <div
+          className={`h-full transition-all duration-300 ${tone}`}
+          style={{ width: `${seg.basePct}%` }}
+        />
+        <div
+          className={`h-full transition-all duration-300 ${giftTone}`}
+          style={{ width: `${seg.giftPct}%` }}
+        />
       </div>
     </div>
   );
@@ -88,30 +91,25 @@ export default function StarterUsagePanel({
 }: StarterUsagePanelProps) {
   const [collapsed, setCollapsed] = useState(false);
 
-  const isFreePlan = entitlement?.planId === 'free';
-  const effectiveTotals: StarterUsageTotals =
-    entitlement?.planId === 'starter'
-      ? {
-          input: entitlement.inputUsed,
-          output: entitlement.outputUsed,
-          reasoning: entitlement.reasoningTotal,
-          cacheRead: entitlement.cacheReadTotal,
-          cacheWrite: entitlement.cacheWriteTotal
-        }
-      : totals;
+  const summary = computeStarterRemainingSummary(entitlement);
+  const isStarter = summary.isStarter;
+  const effectiveTotals: StarterUsageTotals = isStarter && entitlement
+    ? {
+        input: entitlement.inputUsed,
+        output: entitlement.outputUsed,
+        reasoning: entitlement.reasoningTotal,
+        cacheRead: entitlement.cacheReadTotal,
+        cacheWrite: entitlement.cacheWriteTotal
+      }
+    : totals;
 
   const inputBase = entitlement?.inputBaseAllowance || STARTER_PLAN.baseInputTokens;
   const inputGift = entitlement?.inputGiftAllowance || STARTER_PLAN.giftInputTokens;
   const outputBase = entitlement?.outputBaseAllowance || STARTER_PLAN.baseOutputTokens;
   const outputGift = entitlement?.outputGiftAllowance || STARTER_PLAN.giftOutputTokens;
-  const totalInputAllowance = inputBase + inputGift;
-  const totalOutputAllowance = outputBase + outputGift;
-
-  const inputPct = Math.min(100, Math.round((effectiveTotals.input / totalInputAllowance) * 100));
-  const outputPct = Math.min(100, Math.round((effectiveTotals.output / totalOutputAllowance) * 100));
 
   const effectivePerModel =
-    entitlement?.planId === 'starter' && entitlement.perModel.length > 0
+    isStarter && entitlement && entitlement.perModel.length > 0
       ? entitlement.perModel
       : perModel;
 
@@ -129,26 +127,33 @@ export default function StarterUsagePanel({
         <div className="flex items-center gap-1.5 text-[12px] font-semibold text-ink">
           <BarChart3 size={13} className="text-accent" />
           Token usage
-          <span className="ml-1 rounded-md border border-line bg-surface-2 px-1.5 py-px font-mono text-[9.5px] uppercase tracking-wide text-ink-4">
-            {isFreePlan ? 'Free · BYOK' : STARTER_PLAN.name}
+          <span className="ml-1 rounded-md border border-line bg-surface-2 px-1.5 py-px font-mono text-[9.5px] uppercase tracking-wide text-ink-3">
+            {isStarter ? STARTER_PLAN.name : 'Free · BYOK'}
           </span>
         </div>
         <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={() => setCollapsed((value) => !value)}
-            className="rounded p-0.5 text-ink-4 hover:text-ink cursor-pointer"
+            aria-label={collapsed ? 'Expand token usage panel' : 'Collapse token usage panel'}
+            className="rounded p-0.5 text-ink-3 hover:text-ink cursor-pointer"
             title={collapsed ? 'Expand' : 'Collapse'}
           >
             <ChevronDown size={13} className={collapsed ? '' : 'rotate-180'} />
           </button>
-          <button type="button" onClick={onClose} className="rounded p-0.5 text-ink-4 hover:text-ink cursor-pointer" title="Close">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close token usage panel"
+            className="rounded p-0.5 text-ink-3 hover:text-ink cursor-pointer"
+            title="Close"
+          >
             <X size={13} />
           </button>
         </div>
       </div>
 
-      {!collapsed && isFreePlan && (
+      {!collapsed && !isStarter && (
         <div className="space-y-3 px-3 py-3">
           <div className="rounded-lg border border-line bg-surface-2/60 p-2.5">
             <div className="flex items-center gap-1.5 text-[11px] font-semibold text-ink">
@@ -156,11 +161,12 @@ export default function StarterUsagePanel({
               Unlimited local turns via BYOK
             </div>
             <p className="mt-1 text-[11px] leading-relaxed text-ink-3">
-              Your Free account uses your own provider keys with <span className="font-mono text-ink">0</span> managed Starter tokens.
+              Your Free account uses your own provider keys with{' '}
+              <span className="font-mono tabular-nums text-ink">0</span> managed Starter tokens.
             </p>
           </div>
-          <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 p-2.5 text-[11px]">
-            <div className="font-semibold text-emerald-500">Starter · ₹649 One-Time</div>
+          <div className="rounded-lg border border-ok/35 bg-ok/10 p-2.5 text-[11px]">
+            <div className="font-semibold text-ok">Starter · ₹649 One-Time</div>
             <div className="mt-0.5 text-ink-2">
               10M input (6M + 4M GIFT) &amp; 3M output (2M + 1M GIFT). Never expires.
             </div>
@@ -177,20 +183,23 @@ export default function StarterUsagePanel({
         </div>
       )}
 
-      {!collapsed && !isFreePlan && (
+      {!collapsed && isStarter && (
         <div className="space-y-3 px-3 py-2.5">
-          {entitlement?.limitReached && (
-            <div className="flex items-center gap-2 rounded-lg border border-warn/40 bg-warn/10 px-2.5 py-1.5 text-[11px] text-warn">
+          {summary.limitReached && (
+            <div
+              role="alert"
+              className="flex items-center gap-2 rounded-lg border border-warn/40 bg-warn/10 px-2.5 py-1.5 text-[11px] text-warn"
+            >
               <AlertTriangle size={13} className="shrink-0" />
               <span>Starter limit reached — BYOK remains active.</span>
             </div>
           )}
 
           {/* Gift banner */}
-          <div className="flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5">
-            <Gift size={13} className="shrink-0 text-emerald-500" />
-            <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-              Gift included: +{formatTokens(inputGift)} input · +{formatTokens(outputGift)} output
+          <div className="flex items-center gap-2 rounded-lg border border-ok/35 bg-ok/10 px-2.5 py-1.5">
+            <Gift size={13} className="shrink-0 text-ok" />
+            <span className="text-[11px] font-medium tabular-nums text-ok">
+              Gift included: +{formatCompactTokens(inputGift)} input · +{formatCompactTokens(outputGift)} output
             </span>
           </div>
 
@@ -200,7 +209,7 @@ export default function StarterUsagePanel({
             base={inputBase}
             gift={inputGift}
             tone="bg-chart-1"
-            giftTone="bg-emerald-500"
+            giftTone="bg-ok"
           />
           <GiftBar
             label="Output"
@@ -208,26 +217,32 @@ export default function StarterUsagePanel({
             base={outputBase}
             gift={outputGift}
             tone="bg-chart-2"
-            giftTone="bg-emerald-500"
+            giftTone="bg-ok"
           />
 
           <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
             <div className="flex items-center justify-between">
               <span className="text-ink-3">Reasoning</span>
-              <span className="font-mono tabular-nums text-ink-2">{formatTokens(effectiveTotals.reasoning)}</span>
+              <span className="font-mono tabular-nums text-ink-2">
+                {formatCompactTokens(effectiveTotals.reasoning)}
+              </span>
             </div>
             <div className="flex items-center justify-between">
               <span className="text-ink-3">Cache read</span>
-              <span className="font-mono tabular-nums text-ink-2">{formatTokens(effectiveTotals.cacheRead)}</span>
+              <span className="font-mono tabular-nums text-ink-2">
+                {formatCompactTokens(effectiveTotals.cacheRead)}
+              </span>
             </div>
             <div className="flex items-center justify-between">
               <span className="text-ink-3">Cache write</span>
-              <span className="font-mono tabular-nums text-ink-2">{formatTokens(effectiveTotals.cacheWrite)}</span>
+              <span className="font-mono tabular-nums text-ink-2">
+                {formatCompactTokens(effectiveTotals.cacheWrite)}
+              </span>
             </div>
             <div className="flex items-center justify-between">
               <span className="text-ink-3">Remaining</span>
               <span className="font-mono tabular-nums text-ink-2">
-                {Math.max(0, 100 - Math.max(inputPct, outputPct))}%
+                {summary.overallRemainingPct}%
               </span>
             </div>
           </div>
@@ -242,7 +257,7 @@ export default function StarterUsagePanel({
                   <span className="truncate text-ink-2">{model.name}</span>
                 </span>
                 <span className="shrink-0 font-mono tabular-nums text-ink-3">
-                  {formatTokens(usage.input)} in · {formatTokens(usage.output)} out
+                  {formatCompactTokens(usage.input)} in · {formatCompactTokens(usage.output)} out
                 </span>
               </div>
             ))}

@@ -6,8 +6,10 @@ import { BODY_LIMITS } from '../_validate.js';
 import { sendTransactionalEmail } from '../_mailer.js';
 import {
   checkRateLimit,
+  clearAdminSecretCookie,
   getClientIp,
   logEvent,
+  setAdminSecretCookie,
   setSessionCookie,
   verifyMutationOrigin
 } from '../_security.js';
@@ -23,15 +25,19 @@ import {
   getAdminUserDetail,
   getFeatureFlagsSettings,
   getUserTotpRecord,
+  grantEmailReviewerAccess,
   grantUserTokens,
   listAdminUsers,
   listAuditLogs,
   listModels,
   listPayments,
   listPlans,
+  listReviewerGrants,
   listTokenLedger,
+  recordReviewTokenGrant,
   refundPayment,
   resetUserUsage,
+  revokeReviewerAccess,
   savePendingTotpSecret,
   setUserBlockStatus,
   softDeleteUser,
@@ -43,8 +49,12 @@ import {
 import {
   buildTotpUri,
   generateTotpSecret,
+  getConfiguredAdminEmails,
+  getConfiguredAdminSecret,
+  signAdminSecretSessionToken,
   signReadOnlyReviewToken,
   signTwoFactorChallenge,
+  verifyAdminSecret,
   verifyTotpCode
 } from '../../src/lib/adminSecurity.js';
 import { requireAdmin, resolveAuthenticatedUser, verifyAdminTwoFactor } from '../../src/middleware/auth.js';
@@ -61,7 +71,25 @@ const ClaimAdminSchema = z.object({
   email: z.string().trim().email().max(254).optional(),
   name: z.string().trim().min(1).max(120).optional(),
   password: z.string().min(8).max(128).optional(),
-  passcode: z.string().trim().max(128).optional()
+  passcode: z.string().trim().max(128).optional(),
+  secret: z.string().trim().max(256).optional()
+});
+
+const AdminSecretAuthSchema = z.object({
+  secret: z.string().trim().min(1, 'Admin secret is required.').max(256)
+});
+
+const GrantReviewerSchema = z.object({
+  email: z.string().trim().email('Valid reviewer email required.').max(254),
+  label: z.string().trim().max(120).optional(),
+  ttlHours: z.number().int().min(1).max(8760).nullable().optional()
+});
+
+const RevokeReviewerSchema = z.object({
+  grantId: z.string().trim().max(128).optional(),
+  email: z.string().trim().email().max(254).optional(),
+  jti: z.string().trim().max(128).optional(),
+  reason: z.string().trim().max(240).optional()
 });
 
 const TwoFactorFields = {
@@ -147,6 +175,7 @@ const UpdateSettingsSchema = z.object({
 
 const ReviewTokenSchema = z.object({
   ttlSeconds: z.number().int().min(300).max(86_400).optional().default(7200),
+  label: z.string().trim().max(120).optional(),
   ...TwoFactorFields
 });
 
@@ -200,17 +229,110 @@ export async function adminClaimHandler(req: ApiRequest, res: ApiResponse): Prom
   }
 }
 
+export async function adminSecretAuthHandler(req: ApiRequest, res: ApiResponse): Promise<void> {
+  try {
+    if (!verifyMutationOrigin(req)) {
+      sendError(res, 403, 'CSRF origin rejected.', 'CSRF_REJECTED');
+      return;
+    }
+    const ip = getClientIp(req);
+    const rate = checkRateLimit(`admin-secret-auth:${ip}`, 10, 15 * 60_000);
+    if (!rate.allowed) {
+      sendError(res, 429, 'Too many admin authentication attempts.', 'RATE_LIMITED');
+      return;
+    }
+
+    if (!getConfiguredAdminSecret()) {
+      sendError(res, 403, 'ADMIN_SECRET is not configured on this server.', 'ADMIN_SECRET_UNCONFIGURED');
+      return;
+    }
+
+    const raw = await readJsonBody<Record<string, unknown>>(req, { maxBytes: BODY_LIMITS.byokValidate });
+    const parsed = AdminSecretAuthSchema.safeParse(raw);
+    if (!parsed.success) {
+      sendError(res, 400, parsed.error.issues[0]?.message || 'Admin secret is required.', 'INVALID_INPUT');
+      return;
+    }
+
+    if (!verifyAdminSecret(parsed.data.secret)) {
+      sendError(res, 403, 'Invalid admin secret.', 'INVALID_ADMIN_SECRET');
+      return;
+    }
+
+    const currentUser = await resolveAuthenticatedUser(req);
+    if (currentUser && currentUser.status !== 'active') {
+      sendError(res, 403, 'Account is suspended.', 'ACCOUNT_SUSPENDED');
+      return;
+    }
+
+    const allowlist = getConfiguredAdminEmails();
+    const userAllowlisted = Boolean(currentUser && (allowlist.size === 0 || allowlist.has(currentUser.email.toLowerCase())));
+    const actorId = userAllowlisted && currentUser ? currentUser.id : 'admin_secret';
+    const actorEmail =
+      userAllowlisted && currentUser
+        ? currentUser.email
+        : [...allowlist][0] || 'primary-admin@shadrox.local';
+
+    const issued = signAdminSecretSessionToken({ subjectId: actorId, email: actorEmail });
+    setAdminSecretCookie(req, res, issued.token, 8 * 3600);
+
+    const actor = {
+      actorId,
+      actorEmail,
+      actorRole: 'admin' as const,
+      mode: 'admin' as const,
+      authMethod: 'admin_secret' as const,
+      isPrimaryAdmin: true,
+      canWrite: true,
+      ipAddress: ip,
+      userAgent: String(req.headers['user-agent'] ?? '')
+    };
+
+    await writeAuditLog(actor, {
+      targetType: 'session',
+      targetId: actorId,
+      targetLabel: actorEmail,
+      action: 'admin.secret_login',
+      after: { expiresAt: issued.expiresAt }
+    }).catch(() => {});
+
+    sendJson(res, 200, {
+      ok: true,
+      actor,
+      canWrite: true,
+      readOnly: false,
+      expiresAt: issued.expiresAt
+    });
+  } catch (error) {
+    if (sendIfRejected(res, error)) return;
+    logEvent('error', 'admin_secret_auth_error', { error });
+    sendError(res, 500, 'Admin authentication failed.');
+  }
+}
+
+export async function adminSignoutHandler(req: ApiRequest, res: ApiResponse): Promise<void> {
+  if (!verifyMutationOrigin(req)) {
+    sendError(res, 403, 'CSRF origin rejected.', 'CSRF_REJECTED');
+    return;
+  }
+  clearAdminSecretCookie(req, res);
+  sendJson(res, 200, { ok: true });
+}
+
 export async function adminSessionHandler(req: ApiRequest, res: ApiResponse): Promise<void> {
   const admin = await requireAdmin(false)(req, res);
   if (!admin) return;
 
-  const totp = admin.canWrite ? await getUserTotpRecord(admin.actorId) : { enabled: false };
+  const totp =
+    admin.canWrite && admin.actorId !== 'admin_secret'
+      ? await getUserTotpRecord(admin.actorId)
+      : { enabled: false };
   await writeAuditLog(admin, {
     targetType: 'session',
     targetId: admin.actorId,
     targetLabel: admin.actorEmail,
     action: admin.canWrite ? 'admin.console_viewed' : 'admin.review_viewed',
-    after: { mode: admin.mode }
+    after: { mode: admin.mode, authMethod: admin.authMethod }
   }).catch(() => {});
 
   sendJson(res, 200, {
@@ -225,8 +347,79 @@ export async function adminSessionHandler(req: ApiRequest, res: ApiResponse): Pr
   });
 }
 
+export async function adminListReviewersHandler(req: ApiRequest, res: ApiResponse): Promise<void> {
+  const admin = await requireAdmin(false)(req, res);
+  if (!admin) return;
+  try {
+    const reviewers = await listReviewerGrants();
+    sendJson(res, 200, { ok: true, reviewers });
+  } catch (error) {
+    logEvent('error', 'admin_list_reviewers_error', { error });
+    sendError(res, 500, 'Failed to list reviewer access records.');
+  }
+}
+
+export async function adminGrantReviewerHandler(req: ApiRequest, res: ApiResponse): Promise<void> {
+  const admin = await requireAdmin(true, { requirePrimaryAdmin: true })(req, res);
+  if (!admin) return;
+  try {
+    const raw = await readJsonBody<Record<string, unknown>>(req, { maxBytes: BODY_LIMITS.byokValidate });
+    const parsed = GrantReviewerSchema.safeParse(raw);
+    if (!parsed.success) {
+      sendError(res, 400, parsed.error.issues[0]?.message || 'Invalid reviewer grant payload.', 'INVALID_INPUT');
+      return;
+    }
+    const reviewer = await grantEmailReviewerAccess({
+      email: parsed.data.email,
+      label: parsed.data.label,
+      ttlHours: parsed.data.ttlHours ?? null,
+      actor: admin
+    });
+    const reviewers = await listReviewerGrants();
+    sendJson(res, 201, { ok: true, reviewer, reviewers });
+  } catch (error) {
+    if (sendIfRejected(res, error)) return;
+    logEvent('error', 'admin_grant_reviewer_error', { error });
+    sendError(res, 500, 'Failed to grant reviewer access.');
+  }
+}
+
+export async function adminRevokeReviewerHandler(
+  req: ApiRequest,
+  res: ApiResponse,
+  routeGrantId?: string
+): Promise<void> {
+  const admin = await requireAdmin(true, { requirePrimaryAdmin: true })(req, res);
+  if (!admin) return;
+  try {
+    const raw = await readJsonBody<Record<string, unknown>>(req, { maxBytes: BODY_LIMITS.byokValidate }).catch(() => ({}));
+    const parsed = RevokeReviewerSchema.safeParse(raw);
+    if (!parsed.success) {
+      sendError(res, 400, parsed.error.issues[0]?.message || 'Invalid revoke payload.', 'INVALID_INPUT');
+      return;
+    }
+    const grantId = routeGrantId?.trim() || parsed.data.grantId;
+    if (!grantId && !parsed.data.email && !parsed.data.jti) {
+      sendError(res, 400, 'Specify grantId, email, or jti to revoke.', 'INVALID_INPUT');
+      return;
+    }
+    const outcome = await revokeReviewerAccess({
+      grantId,
+      email: parsed.data.email,
+      jti: parsed.data.jti,
+      reason: parsed.data.reason,
+      actor: admin
+    });
+    sendJson(res, 200, { ok: true, ...outcome });
+  } catch (error) {
+    if (sendIfRejected(res, error)) return;
+    logEvent('error', 'admin_revoke_reviewer_error', { error });
+    sendError(res, 500, 'Failed to revoke reviewer access.');
+  }
+}
+
 export async function adminCreateReviewTokenHandler(req: ApiRequest, res: ApiResponse): Promise<void> {
-  const admin = await requireAdmin(true)(req, res);
+  const admin = await requireAdmin(true, { requirePrimaryAdmin: true })(req, res);
   if (!admin) return;
   try {
     const raw = await readJsonBody<Record<string, unknown>>(req, { maxBytes: BODY_LIMITS.byokValidate });
@@ -253,17 +446,26 @@ export async function adminCreateReviewTokenHandler(req: ApiRequest, res: ApiRes
       ttlSeconds: parsed.data.ttlSeconds
     });
 
+    await recordReviewTokenGrant({
+      jti: issued.jti,
+      issuedByEmail: admin.actorEmail,
+      label: parsed.data.label,
+      expiresAt: issued.expiresAt,
+      actor: admin
+    });
+
     await writeAuditLog(admin, {
       targetType: 'admin',
-      targetId: admin.actorId,
+      targetId: issued.jti,
       targetLabel: admin.actorEmail,
       action: 'admin.review_link_issued',
-      after: { expiresAt: issued.expiresAt, scope: 'read' }
+      after: { expiresAt: issued.expiresAt, jti: issued.jti, scope: 'read' }
     });
 
     sendJson(res, 201, {
       ok: true,
       reviewToken: issued.token,
+      jti: issued.jti,
       expiresAt: issued.expiresAt,
       reviewPath: `/adminreview?review_token=${encodeURIComponent(issued.token)}`
     });
@@ -502,7 +704,7 @@ export async function adminBlockUserHandler(req: ApiRequest, res: ApiResponse, u
 }
 
 export async function adminChangeRoleHandler(req: ApiRequest, res: ApiResponse, userId: string): Promise<void> {
-  const admin = await requireAdmin(true)(req, res);
+  const admin = await requireAdmin(true, { requirePrimaryAdmin: true })(req, res);
   if (!admin) return;
   try {
     const raw = await readJsonBody<Record<string, unknown>>(req, { maxBytes: BODY_LIMITS.byokValidate });

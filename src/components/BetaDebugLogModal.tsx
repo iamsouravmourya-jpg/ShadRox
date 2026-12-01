@@ -9,9 +9,9 @@ export interface BetaDebugLogModalProps {
 type LevelFilter = 'all' | BetaLogLevel;
 
 const LEVEL_BADGE_CLASSES: Record<BetaLogLevel, string> = {
-  info: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300',
-  warn: 'border-amber-500/30 bg-amber-500/10 text-amber-300',
-  error: 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+  info: 'border-ok/30 bg-ok/10 text-ok',
+  warn: 'border-warn/30 bg-warn/10 text-warn',
+  error: 'border-danger/30 bg-danger/10 text-danger'
 };
 
 function formatTime(timestamp: number): string {
@@ -114,7 +114,7 @@ export function BetaDebugLogModal({ isOpen, onClose }: BetaDebugLogModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--scrim)] p-4 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-labelledby="beta-debug-logs-title"

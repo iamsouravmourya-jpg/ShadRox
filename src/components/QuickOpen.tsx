@@ -713,7 +713,7 @@ export function QuickOpen({
                     type="button"
                     onClick={() => void runReplaceAll()}
                     disabled={isReplacing}
-                    className="rounded bg-warn/90 px-2 py-1 text-[10px] font-medium text-ink-950 transition-colors hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                    className="rounded bg-accent-strong px-2 py-1 text-[10px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
                   >
                     {isReplacing ? 'Replacing…' : 'Replace'}
                   </button>

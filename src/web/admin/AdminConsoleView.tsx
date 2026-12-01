@@ -34,6 +34,7 @@ import {
   type AdminModelItem,
   type AdminPaymentItem,
   type AdminPlanItem,
+  type AdminReviewerGrant,
   type AdminSectionKey,
   type AdminSessionInfo,
   type AdminSettingsPayload,
@@ -127,13 +128,19 @@ export function AdminConsoleView({
   const [session, setSession] = useState<AdminSessionInfo | null>(null);
   const [sessionLoading, setSessionLoading] = useState(true);
   const [sessionError, setSessionError] = useState<string | null>(null);
-  const [bootstrapStatus, setBootstrapStatus] = useState<{ hasAdmin: boolean; passcodeRequired: boolean } | null>(null);
+  const [bootstrapStatus, setBootstrapStatus] = useState<{
+    hasAdmin: boolean;
+    passcodeRequired: boolean;
+    secretLoginEnabled?: boolean;
+    allowlistConfigured?: boolean;
+  } | null>(null);
 
   // Auth / bootstrap form state when denied
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [authName, setAuthName] = useState('ShadRox Owner');
   const [claimPasscode, setClaimPasscode] = useState('');
+  const [adminSecretInput, setAdminSecretInput] = useState('');
   const [reviewTokenInput, setReviewTokenInput] = useState('');
   const [gateSubmitting, setGateSubmitting] = useState(false);
 
@@ -185,6 +192,7 @@ export function AdminConsoleView({
   const [auditTarget, setAuditTarget] = useState('all');
 
   const [settings, setSettings] = useState<AdminSettingsPayload | null>(null);
+  const [reviewers, setReviewers] = useState<AdminReviewerGrant[]>([]);
 
   // Modals & toast
   const [grantTarget, setGrantTarget] = useState<{ id: string; email: string } | null>(null);
@@ -288,8 +296,12 @@ export function AdminConsoleView({
       );
       setAuditItems(res.items);
     } else if (section === 'settings') {
-      const res = await adminApi.getSettings(revTok);
-      setSettings(res.settings);
+      const [setRes, revRes] = await Promise.all([
+        adminApi.getSettings(revTok),
+        adminApi.listReviewers(revTok).catch(() => ({ ok: true, reviewers: [] as AdminReviewerGrant[] }))
+      ]);
+      setSettings(setRes.settings);
+      setReviewers(revRes.reviewers);
     }
   }, [
     session,
@@ -472,6 +484,46 @@ export function AdminConsoleView({
             </form>
           )}
 
+          {!routeReadOnly && bootstrapStatus?.secretLoginEnabled && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!adminSecretInput.trim()) return;
+                setGateSubmitting(true);
+                setSessionError(null);
+                try {
+                  await adminApi.loginWithSecret(adminSecretInput.trim());
+                  setAdminSecretInput('');
+                  await loadSession();
+                } catch (err) {
+                  setSessionError(err instanceof Error ? err.message : 'Admin secret verification failed.');
+                } finally {
+                  setGateSubmitting(false);
+                }
+              }}
+              className="space-y-2 rounded-xl border border-line bg-base-2 p-3.5 text-xs"
+            >
+              <label className="block font-medium text-ink">Primary Admin Secret Unlock</label>
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  required
+                  value={adminSecretInput}
+                  onChange={(e) => setAdminSecretInput(e.target.value)}
+                  placeholder="Enter ADMIN_SECRET"
+                  className="flex-1 rounded-lg border border-line bg-base px-2.5 py-1.5 font-mono text-ink"
+                />
+                <button
+                  type="submit"
+                  disabled={gateSubmitting}
+                  className="rounded-lg bg-accent-strong px-3 py-1.5 font-semibold text-white disabled:opacity-60 cursor-pointer"
+                >
+                  Unlock
+                </button>
+              </div>
+            </form>
+          )}
+
           {!currentUser ? (
             <form
               onSubmit={async (e) => {
@@ -496,7 +548,7 @@ export function AdminConsoleView({
                 required
                 value={authEmail}
                 onChange={(e) => setAuthEmail(e.target.value)}
-                placeholder="iamsouravmaurya@gmail.com"
+                placeholder="admin@shadrox.cyou"
                 className="w-full rounded-xl border border-line bg-base px-3 py-2 text-ink"
               />
               <input
@@ -620,6 +672,7 @@ export function AdminConsoleView({
               type="button"
               onClick={async () => {
                 clearStoredReviewToken();
+                await adminApi.signout().catch(() => {});
                 await webApi.signout().catch(() => {});
                 await onAuthRefresh();
                 onNavigate('/');
@@ -926,6 +979,7 @@ export function AdminConsoleView({
               settings={settings}
               totpEnabled={session.twoFactor.totpEnabled}
               readOnly={readOnly}
+              reviewers={reviewers}
               onSaveSettings={async (patch) => {
                 setPending2fa({ type: 'settings', patch });
               }}
@@ -933,6 +987,24 @@ export function AdminConsoleView({
               onOpenReviewLinkModal={() => {
                 setReviewIssued(null);
                 setReviewLinkModalOpen(true);
+              }}
+              onGrantReviewer={async (email, label) => {
+                try {
+                  const res = await adminApi.grantReviewer({ email, label });
+                  setReviewers(res.reviewers);
+                  showToast('ok', `Granted read-only /adminreview access to ${email}`);
+                } catch (err) {
+                  showToast('err', err instanceof Error ? err.message : 'Failed to grant reviewer access.');
+                }
+              }}
+              onRevokeReviewer={async (grantId) => {
+                try {
+                  const res = await adminApi.revokeReviewer({ grantId });
+                  setReviewers(res.reviewers);
+                  showToast('ok', 'Revoked read-only reviewer access');
+                } catch (err) {
+                  showToast('err', err instanceof Error ? err.message : 'Failed to revoke reviewer access.');
+                }
               }}
             />
           )}

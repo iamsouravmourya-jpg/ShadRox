@@ -364,7 +364,7 @@ const PLACES: {
     icon: UserRound,
     tag: 'sign-in',
     title: 'ShadRox account',
-    lead: 'Google sign-in is required to enter the web workspace and desktop app.',
+    lead: 'Google sign-in connects your web dashboard and desktop app.',
     rows: [
       { label: 'Profile fields', text: 'The account record holds these five fields:', specs: ['email', 'name', 'avatar URL', 'app version', 'platform'] },
       { label: 'No password', text: 'Google handles the sign-in, so there is no ShadRox password to create.' },

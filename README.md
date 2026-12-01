@@ -14,7 +14,7 @@
 
 </div>
 
-ShadRox is a native Electron desktop IDE that brings a CodeMirror 6 editor, BYOK AI chat and autonomous engineering agent, live project preview, Git source control, and an integrated terminal into one window. Open a local folder, edit files, ask your own AI provider for help, preview the running app, and commit — without leaving the workspace. Project files stay on your disk; only the prompt and selected context are sent to the provider you configure. ShadRox is free, bring-your-own-key only, and has no billing.
+ShadRox is a native Electron desktop IDE that brings a CodeMirror 6 editor, BYOK AI chat and autonomous engineering agent, live project preview, Git source control, and an integrated terminal into one window. Open a local folder, edit files, ask your own AI provider for help, preview the running app, and commit — without leaving the workspace. Project files stay on your disk; only the prompt and selected context are sent to the provider you configure. ShadRox is free with Bring Your Own Key (BYOK), and offers an optional one-time **Starter** token pool (`₹649`, no subscription or auto-renew; BYOK always remains unlocked).
 
 > **Beta software (v0.1.4).** Model output and generated edits can be incorrect. Review changes, keep backups or use Git, and never approve shell commands you do not understand. See [Beta terms](#beta-terms).
 
@@ -25,7 +25,7 @@ ShadRox is a native Electron desktop IDE that brings a CodeMirror 6 editor, BYOK
 - [Workspace Architecture & Execution Flow](#workspace-architecture--execution-flow)
 - [Core Capabilities](#core-capabilities)
 - [Quick Start](#quick-start)
-- [35 Native Agent Tools](#35-native-agent-tools)
+- [37 Native Agent Tools](#37-native-agent-tools)
 - [Command Approval: Risk Tiers](#command-approval-risk-tiers)
 - [AI Chat, Providers & Key Storage](#ai-chat-providers--key-storage)
 - [Privacy & Data Boundary](#privacy--data-boundary)
@@ -46,20 +46,21 @@ ShadRox is a native Electron desktop IDE that brings a CodeMirror 6 editor, BYOK
 
 ```text
 +---------------------------------------------------------------------------------------------------+
-| [<-] ShadRox  workspace (N files)  v0.1.4        [o Auto-save] [>_ Terminal] [Theme] [Bug] [Gear] |
+| [<-] ShadRox  workspace (N files)  v0.1.4   [o Auto-save] [>_ Terminal] [Theme] [Feedback] [Gear] |
 +----+-------------------+---------------------------------------+----------------------------------+
 |    | EXPLORER       +  | page.tsx  layout.tsx  globals.css     | [Sparkles] Model Selector  [BYOK]|
 | [] | [Search files...] | src / app / page.tsx                  +----------------------------------+
 |    | > src             |---------------------------------------|                                  |
-| Q  |   > components    |  1  export default function Home() {  |  You · 10:42   [✓ Accept] [✗ Skip] |
+| Q  |   > components    |  1  export default function Home() {  |  You · 10:42                     |
 |    |   > lib           |  2    return <main>...</main>;        |  Build the feature end-to-end    |
 | Y  |   .env (masked)   |  3  }                                 |                                  |
 |    |   package.json    +---------------------------------------+  ShadRox · Thinking & Progress   |
-| |> |                   | Ready · N lines · UTF-8 · TypeScript  |  |- [Scout 1] Reading API...     |
-|    +-------------------+---------------------------------------+  |- [Scout 2] Reading UI...      |
-|                        | TERMINAL [Shell 1] [+]   Clear  Reset |  `- Verified: 0 type errors      |
+| |> |                   | Ready · N lines · UTF-8 · TypeScript  |  |- read_files (OryTree context) |
+|    +-------------------+---------------------------------------+  |- edit_file / patch_lines       |
+|                        | TERMINAL [Shell 1] [+]   Clear  Reset |  `- verify: 0 type errors        |
 |                        | $ npm test                            +----------------------------------+
-| (U)|                   | 2537 passed (0 failed)                | [@] [Clip] [Img] [Wand]  [Send]  |
+| (U)|                   | 2537 passed (0 failed)                | [Accept All / Reject] (Auto OFF) |
+|    |                   |                                       | [@] [Clip] [Img] [Wand]  [Send]  |
 +----+-------------------+---------------------------------------+----------------------------------+
   ^          ^                              ^                                     ^
   |          |                              |                                     |
@@ -89,10 +90,10 @@ Account
          |
          v
   [toolLoop: Up to 16 Parallel Calls/Round]
-   |- Read-Only Parallel Scouts: spawn_subagent (max 2 concurrent) -> compact summary returned
+   |- Parallel Read & Code Intel: read_files (<=12), find_by_glob, semantic_search, get_dependents
    |- Resilient Editing: strips accidental "N| " line prefixes; 2-fail -> unlocks clean write_file
    |- Output Guardrails: 24k char balanced head+tail clip, .env* secret masking, 90-msg trim
-   '- On-Demand Tool Bundles: unlock_tools activates preview, git, checkpoints, delete, web, etc.
+   '- On-Demand Tool Bundles: unlock_tools activates preview, git, code_intel, delete, memory, web
          |
          v
   [Electron Main-Process Safety & Audit Boundary]
@@ -106,9 +107,9 @@ Account
 
 ## Core Capabilities
 
-- **Unified Autonomous Agent (Zero Mode-Switching Friction)** — No manual `Ask / Plan / Agent` switcher in chat. `classifyTurnIntent` automatically scales each turn: pure greetings run on a `<250`-token conversational path with zero tool schemas, read-only questions run in safe inspection mode, and build/fix requests enter the 60-round bounded agent loop.
-- **Parallel Read-Only Scout Swarm** — Complex codebase exploration delegates read-only searches via `spawn_subagent` (capped at `2` concurrent scouts) so main conversation context stays compact.
-- **Accept/Reject Bar with Auto-Save** — Every file change the agent proposes appears in a hoverable Accept/Reject bar (Cursor-style). Toggle **Auto-Save ON** to apply instantly to disk, or **OFF** to review each diff before it lands. The bar only shows when there are pending changes and Auto-Save is OFF.
+- **Unified Autonomous Agent (Zero Mode-Switching Friction)** — `classifyTurnIntent` automatically scales each turn: pure greetings run on a lightweight conversational path with zero tool schemas, read-only questions run in safe inspection mode, and build/fix requests enter the bounded agent tool loop.
+- **37 Native Tools + On-Demand Bundle Gatekeeper** — Up to `16` parallel tool calls per round across filesystem (`read_files`, `find_by_glob`, `patch_lines`), compiler code-intel (`go_to_definition`, `find_references`, `rename_symbol`, `get_dependents`), local BM25 `semantic_search`, `test_changed`, `git_diff`, `preview_inspect`, and `diff_review`.
+- **Accept/Reject Bar with Auto-Save** — Toggle **Auto-Save ON** to write verified edits directly to disk, or **OFF** to stage diffs in the Pending Changes bar above the chat composer and click **Accept All / Reject** per file or hunk.
 - **CodeMirror 6 + TypeScript 5.9 + Auto-Save** — Split editor groups, pinned/reorderable tabs, color-coded Explorer tree, go-to-definition (`F12`), find references (`Shift+F12`), rename (`F2`), quick fixes (`Ctrl+.`), inline AI diff edits (`Ctrl+K`), ghost-text FIM completions, and a persistent top-bar **Auto-Save** toggle (1.2s debounce).
 - **Full Git Source Control (`ScmPanel`)** — Stage/unstage individual files, **Stage All**, **Unstage All**, **Discard** unstaged changes cleanly, generate AI commit messages, commit, switch local branches, resolve merge conflicts, and run **Push**, **Pull**, or **Sync** against upstream remotes alongside GitHub repository creation/push.
 - **2-Terminal Parallel Command Execution & Live Preview** — Agents can run up to `2` safe commands concurrently across managed terminal/job sessions while keeping interactive user shells isolated. Embedded Preview detects static, Vite, Next.js, Nuxt, Astro, SvelteKit, Remix, and Python/Go/PHP/Java/.NET apps, tagging runtime errors with their active route pathname (e.g., `[Route: /dashboard]`).
@@ -119,42 +120,55 @@ Account
 ## Quick Start
 
 1. **Download** `ShadRox-v0.1.4-Setup.exe` (Windows 10/11, 64-bit) from [shadrox.cyou/download](https://www.shadrox.cyou/download). Because beta builds are unsigned, verify the download URL if Windows SmartScreen warns, then choose **More info → Run anyway**.
-2. **Sign in** with Google (required; you must accept the Beta Terms and Privacy Policy first).
-3. **Add your API key** in **Settings → Models & Keys** (Gemini, Groq, or a custom OpenAI-compatible URL/local server such as Ollama or LM Studio).
+2. **Sign in** (Google, GitHub, or Email + Password; you must accept the Beta Terms and Privacy Policy first).
+3. **Add your API key** in **Settings → Models & Keys** (Gemini, Groq, or a custom OpenAI-compatible URL/local server such as Ollama or LM Studio), or connect a desktop session key for Starter hosted routing.
 4. **Open a project folder** from the Workspace Hub and start editing, running previews, and shipping changes.
 
 ---
 
-## 35 Native Agent Tools
+## 37 Native Agent Tools
 
-Base core tools load immediately for execution turns; specialized bundles unlock dynamically via `unlock_tools` so context overhead stays minimal on simple turns. Custom **MCP tools** configured in **Settings → MCP Tools** join the catalog dynamically after server consent.
+Base Tier-1 tools load immediately for execution turns; specialized bundles unlock dynamically via `unlock_tools` (and are pruned automatically on conversational/advisory turns) so prompt overhead stays minimal. Custom **MCP tools** configured in **Settings → MCP Tools** join the catalog dynamically after server consent.
 
-| Tool | Bundle | Purpose |
+| Tool | Bundle / Group | Purpose |
 |---|---|---|
 | `list_directory` | Core (FS) | List folder entries with sizes (depth <= 3, respects `.gitignore`) |
 | `read_file` | Core (FS) | Read files in 400-line recommended chunks (`start_line`/`end_line`; `.env*` secrets masked) |
+| `read_files` | Core (FS) | Batch-read up to 12 files or line ranges in a single call |
 | `find_files` | Core (FS) | Fast path substring search across workspace files |
+| `find_by_glob` | Core (FS) | Bounded workspace glob matching (e.g., `src/**/*.test.ts`), respecting `.gitignore` |
 | `search_text` | Core (FS) | Content search with automatic paraphrase-tolerant token ranking fallback |
-| `edit_file` | Core (FS) | Replace an exact unique snippet; strips accidental `N\| ` line prefixes; 2-fail unlocks `write_file` |
 | `write_file` | Core (FS) | Create new files or rewrite existing files (guarded against accidental large erasures) |
-| `verify` | Core (Quality) | Run detected project checks (`typecheck`/`build`/`test`) and return structured diagnostics |
+| `edit_file` | Core (FS) | Replace an exact unique snippet; strips accidental `N\| ` line prefixes; 2-fail unlocks `write_file` |
+| `patch_lines` | Core (FS) | Replace inclusive 1-based `[start_line, end_line]` lines with optional `expected_anchor` |
+| `apply_patch` | `apply_patch` | Atomically apply multi-file `{path, old, new}` hunks with rollback on error |
+| `verify` | Core (Quality) | Run detected project checks (`typecheck`/`build`/`test`) and evaluate verification gates |
+| `test_changed` | Quality / Testing | Run tests scoped to the files modified this turn |
 | `problems` | Core (Diagnostics) | Inspect compiler diagnostics project-wide or for touched files |
 | `outline` | Core (Code) | List classes, functions, and symbol line numbers in a file |
 | `update_tasks` | Core (Workflow) | Track structured multi-step turn tasks (`pending`, `doing`, `done`, `blocked`) |
-| `finish` | Core (Workflow) | Complete the turn with summary, touched files, and verification status |
+| `finish` | Core (Workflow) | Complete the turn with summary, touched files, and gate-enforced verification status |
 | `unlock_tools` | Core (Meta) | Dynamically unlock specialized tool categories on demand |
 | `run_command` | Core (Exec) | Run shell commands in workspace root under risk-tier rules; `>30s` becomes a background job |
-| `apply_patch` | `apply_patch` | Atomically apply multi-file `{path, old, new}` hunks with rollback on error |
 | `job_control` | `jobs` | List background jobs, inspect rolling 200 KB logs, or stop a process tree |
 | `terminal_state` | `terminal` | Inspect active shell cwd, exit code, silence timer, and waiting-for-input state |
 | `terminal_answer` | `terminal` | Send an approved single-line reply to an interactive prompt waiting for input |
-| `preview_control` | `preview` | `start`, `stop`, or `restart` the embedded preview and read route-tagged logs |
+| `preview_control` | `preview` | `start`, `stop`, `restart`, `reload`, or `status` for embedded preview and route-tagged logs |
+| `preview_inspect` | `preview` | Inspect/interact with localhost preview (`screenshot`, `console`, `network`, `dom`, `click`, `type`, `mobile` 375x812 check) |
 | `git_state` | `git` | Inspect working-tree `git status` plus staged/unstaged diffs |
-| `checkpoint` | `checkpoints` | Save a named workspace snapshot and Git baseline |
-| `list_checkpoints` | `checkpoints` | List saved workspace checkpoints, newest first |
-| `restore` | `checkpoints` | Roll back workspace files to a saved checkpoint (user confirmation required) |
+| `git_diff` | `git` | Inspect diff for a single path without loading the whole repo diff |
+| `diff_review` | `git` | Read-only audit of working-tree diffs for secrets, debug prints, TODOs, and scope |
 | `delete_file` | `delete` | Delete a file or folder recursively (`confirm: true` + native dialog + read-back verify) |
-| `memory_read` | `memory` | Read persisted project notes and architectural decisions from `.shadrox/memory.json` |
+| `memory_read` | `memory` | Read persisted project notes and architectural decisions from `.shadrox/PROJECT.md` |
+| `memory_note` | `memory` | Append a verified project note (secrets refused) |
+| `find_references` | `code_intel` | Find TS/JS symbol references via the compiler language service |
+| `go_to_definition` | `code_intel` | Resolve symbol declaration file:line and snippet |
+| `rename_symbol` | `code_intel` | Compute an atomic multi-file rename edit set for a TS/JS symbol |
+| `get_dependents` | `code_intel` | Compute downstream blast radius (`src -> dst` importers) via the OryTree graph |
+| `semantic_search` | `code_intel` | Search indexed workspace chunks with concept-synonym BM25 + optional embeddings |
+| `web_search` | `web` | Search public web documentation (results wrapped as untrusted data) |
+| `fetch_url` | `web` | Fetch an allowlisted public documentation URL as text (loopback blocked) |
+| `ask_user` | `interaction` | Pause and ask the user a structured multiple-choice question mid-turn |
 
 ---
 
@@ -211,12 +225,12 @@ Base core tools load immediately for execution turns; specialized bundles unlock
 | Layer | Technology |
 |---|---|
 | Desktop Shell | Electron 44 (`electron/main.cjs` + context-isolated `preload.cjs`) |
-| UI Renderer | React 19, Vite 8, Tailwind CSS 4 |
+| UI Renderer | React 19, Vite 8 (route & IDE code-split; lazy `esbuild-wasm`), Tailwind CSS 4 |
 | Languages & Diagnostics | TypeScript 5.9 (`typescript-legacy` compiler worker & semantic layer) |
 | Editor | CodeMirror 6 (split groups, inline Ctrl+K diff, FIM ghost text, lint gutter) |
 | Terminal | `xterm.js` 5.5 + `node-pty` 1.1 |
-| Local Server | Express 4 (`server.ts` + `api/ai`, `api/byok`, `api/github`, `api/prompt`) |
-| Auth | Supabase (Google OAuth) |
+| Local Server | Express 4 (`server.ts` + canonical `api/_routes.ts`: `ai`, `auth`, `billing`, `admin`, `usage`, `byok`, `github`, `prompt`) |
+| Auth | Email/Password, Firebase Google Sign-In & Supabase / GitHub OAuth |
 | Packaging & Updates | `electron-builder` (Windows NSIS / macOS DMG) & `electron-updater` |
 
 ### Requirements & Local Commands
@@ -292,10 +306,10 @@ Saves write to a temporary file, hard-link/rename (or copy+unlink across OneDriv
 
 ## FAQ
 
-- **Does ShadRox cost anything?** No. ShadRox is free and BYOK-only; your provider bills your own API key directly.
+- **Does ShadRox cost anything?** Core IDE + BYOK is free — your configured AI provider bills your own API key directly. An optional one-time **Starter** tier (`₹649`, 10M input + 3M output hosted tokens, no auto-renew) is available for hosted model routing.
 - **Does ShadRox upload my code to a cloud workspace?** No. Files open and save strictly on your local disk.
 - **Can the agent delete files or run dangerous commands silently?** No. `delete_file` and `DANGEROUS` commands always prompt via native confirmation dialogs; `read_file` masks `.env*` secrets.
-- **How do I undo agent edits quickly?** Use the **Accept/Reject bar** above any prompt in chat — click ✗ Skip to discard a change, or toggle **Auto-Save OFF** to review every diff before it hits disk. Git discard/restore in the Source Control panel also works.
+- **How do I undo agent edits quickly?** Toggle **Auto-Save OFF** to stage agent edits in the **Pending Changes Bar** above chat and click **Reject** before any change hits disk, or use Git discard/restore in the Source Control panel.
 - **Can I send follow-up prompts while the agent is still working?** Yes — up to 5 messages queue cleanly with the active model/workspace state.
 - **Who builds ShadRox?** Founder and developer **Sourav Maurya** ([shadrox.cyou](https://www.shadrox.cyou)).
 
@@ -355,5 +369,5 @@ The public landing page, user account dashboard, and admin console are separate.
 - **`/adminreview` (Read-Only Supervisor View)**: Accessible to `role === 'review'` (`review: true` claim) or time-limited HMAC-signed `shx_rev_*` links (`?review_token=...` or `X-Review-Token`). Displays the `"Review mode — read only"` banner/badge, disables/hides all mutation controls in the UI, and enforces `requireAdmin(requireWrite)` server-side so any non-`GET` or `requireWrite=true` request returns `403 Forbidden` (`REVIEW_READ_ONLY`).
 - **`/dashboard` (User Account & Billing)**: Separate from admin operations. After a successful Starter purchase it refreshes the account and displays the ₹649 one-time token pool, input/output allowances and usage, included models, BYOK status, and desktop session keys. Starter includes 10M input + 3M output tokens; it does not include agent or team seats.
 - **2FA on Sensitive Mutations & Immutable Audit**: Granting tokens, role changes, soft-deleting users, impersonation, and refunds require either an Authenticator TOTP code (`RFC 6238` Base32) or a one-time Email OTP challenge. Every mutation writes an append-only diff entry to `audit_logs`, while CSV exports sanitize formula-injection prefixes.
-- **Database Schema (`src/db/schema.ts`)**: Persisted in Cloud SQL PostgreSQL across `users`, `plans`, `entitlements`, `payment_orders`, `token_ledger`, `audit_logs`, `model_configs`, and `feature_flags`.
+- **Database Schema (`src/db/schema.ts`)**: Persisted in PostgreSQL via Drizzle ORM across `users`, `accounts`, `sessions`, `verification_tokens`, `plans`, `entitlements`, `payment_orders`, `token_usages`, `token_ledger`, `audit_logs`, `model_configs`, `feature_flags`, and `api_keys`.
 

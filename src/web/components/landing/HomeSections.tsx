@@ -27,8 +27,6 @@ import {
   Terminal,
   TerminalSquare
 } from 'lucide-react';
-import { signInWithPopup } from 'firebase/auth';
-import { auth, googleAuthProvider } from '../../../lib/firebase';
 import { STARTER_INPUT_MODELS, STARTER_OUTPUT_MODELS } from '../../../lib/starterPlan';
 import { webApi } from '../../apiClient';
 import { APP_VERSION, FAQS } from '../../lib/landingContent';
@@ -75,6 +73,10 @@ export function Hero({
     setInlineBusy(true);
     setInlineError(null);
     try {
+      const [{ signInWithPopup }, { auth, googleAuthProvider }] = await Promise.all([
+        import('firebase/auth'),
+        import('../../../lib/firebase')
+      ]);
       const cred = await signInWithPopup(auth, googleAuthProvider);
       const idToken = await cred.user.getIdToken();
       await webApi.firebaseAuth(idToken, 'web');
@@ -126,11 +128,11 @@ export function Hero({
               Download for Windows
             </a>
             <a
-              href="/ide"
-              onClick={(e) => go(e, '/ide')}
+              href="/features"
+              onClick={(e) => go(e, '/features')}
               className="inline-flex w-full shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-line-2 bg-surface px-6 py-3.5 text-sm font-semibold text-ink transition-colors hover:border-accent-line sm:w-auto cursor-pointer"
             >
-              Open Web Workspace
+              Explore Features
               <ArrowRight className="h-4 w-4 text-accent" />
             </a>
           </div>

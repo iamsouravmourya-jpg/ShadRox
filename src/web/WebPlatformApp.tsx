@@ -1,22 +1,35 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { useEntitlement } from '../hooks/useEntitlement';
 import { getAuthCallbackPath } from '../lib/authCore';
 import { webApi } from './apiClient';
 import { WebFooter } from './components/WebFooter';
 import { WebNavbar } from './components/WebNavbar';
-import { AuthView } from './pages/AuthView';
-import { DashboardBillingView } from './pages/DashboardBillingView';
-import { DownloadView } from './pages/DownloadView';
 import { LandingView, type LandingPage } from './pages/LandingView';
-import { AdminConsoleView } from './admin/AdminConsoleView';
 
-interface WebPlatformAppProps {
-  onOpenWebIde: () => void;
+const AuthView = lazy(() =>
+  import('./pages/AuthView').then((mod) => ({ default: mod.AuthView }))
+);
+const DashboardBillingView = lazy(() =>
+  import('./pages/DashboardBillingView').then((mod) => ({ default: mod.DashboardBillingView }))
+);
+const DownloadView = lazy(() =>
+  import('./pages/DownloadView').then((mod) => ({ default: mod.DownloadView }))
+);
+const AdminConsoleView = lazy(() =>
+  import('./admin/AdminConsoleView').then((mod) => ({ default: mod.AdminConsoleView }))
+);
+
+function RouteLoadingFallback() {
+  return (
+    <div className="flex min-h-[50vh] items-center justify-center bg-base text-xs text-ink-3">
+      Loading…
+    </div>
+  );
 }
 
 function normalizePath(pathname: string): string {
   const clean = pathname.replace(/\/+$/, '') || '/';
-  return clean;
+  return clean === '/ide' || clean.startsWith('/ide/') ? '/download' : clean;
 }
 
 const LANDING_ROUTES: Record<string, LandingPage> = {
@@ -30,8 +43,13 @@ const LANDING_ROUTES: Record<string, LandingPage> = {
   '/faq': 'home'
 };
 
-export function WebPlatformApp({ onOpenWebIde }: WebPlatformAppProps) {
+export function WebPlatformApp() {
   const [path, setPath] = useState<string>(() => {
+    const rawClean = window.location.pathname.replace(/\/+$/, '') || '/';
+    if (rawClean === '/ide' || rawClean.startsWith('/ide/')) {
+      window.history.replaceState({}, '', '/download');
+      return '/download';
+    }
     const pathname = normalizePath(window.location.pathname);
     return getAuthCallbackPath(pathname, window.location.search) ?? pathname;
   });
@@ -39,23 +57,18 @@ export function WebPlatformApp({ onOpenWebIde }: WebPlatformAppProps) {
 
   const navigate = useCallback(
     (target: string) => {
-      if (target === '/ide' || target.startsWith('/ide?')) {
-        window.history.pushState({}, '', target);
-        onOpenWebIde();
-        return;
-      }
-
       const hashIndex = target.indexOf('#');
       const rawPath = hashIndex >= 0 ? target.slice(0, hashIndex) || '/' : target;
       const hash = hashIndex >= 0 ? target.slice(hashIndex + 1) : '';
-      const nextUrl = target;
+      const [pathnameOnly] = rawPath.split('?');
+      const normalized = normalizePath(pathnameOnly || '/');
+      const nextUrl = normalized === '/download' && pathnameOnly.startsWith('/ide') ? '/download' : target;
 
       if (`${window.location.pathname}${window.location.search}${window.location.hash}` !== nextUrl) {
         window.history.pushState({}, '', nextUrl);
       }
 
-      const [pathnameOnly] = rawPath.split('?');
-      setPath(normalizePath(pathnameOnly || '/'));
+      setPath(normalized);
 
       if (hash) {
         requestAnimationFrame(() => {
@@ -65,7 +78,7 @@ export function WebPlatformApp({ onOpenWebIde }: WebPlatformAppProps) {
         window.scrollTo({ top: 0, behavior: 'auto' });
       }
     },
-    [onOpenWebIde]
+    []
   );
 
   const refreshAuthenticatedAccount = useCallback(async () => {
@@ -77,16 +90,11 @@ export function WebPlatformApp({ onOpenWebIde }: WebPlatformAppProps) {
 
   useEffect(() => {
     const onPopState = () => {
-      const next = normalizePath(window.location.pathname);
-      if (next === '/ide') {
-        onOpenWebIde();
-        return;
-      }
-      setPath(next);
+      setPath(normalizePath(window.location.pathname));
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [onOpenWebIde]);
+  }, []);
 
   useEffect(() => {
     if (path === '/dashboard' && !account.loading && !account.authenticated) {
@@ -109,14 +117,16 @@ export function WebPlatformApp({ onOpenWebIde }: WebPlatformAppProps) {
 
   if (isAdminPanel || isAdminReview) {
     return (
-      <AdminConsoleView
-        routeReadOnly={isAdminReview}
-        currentUser={account.user}
-        onNavigate={navigate}
-        onAuthRefresh={async () => {
-          await account.refresh();
-        }}
-      />
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <AdminConsoleView
+          routeReadOnly={isAdminReview}
+          currentUser={account.user}
+          onNavigate={navigate}
+          onAuthRefresh={async () => {
+            await account.refresh();
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -145,26 +155,32 @@ export function WebPlatformApp({ onOpenWebIde }: WebPlatformAppProps) {
 
       <main className="flex-1">
         {path === '/download' ? (
-          <DownloadView onNavigate={navigate} />
+          <Suspense fallback={<RouteLoadingFallback />}>
+            <DownloadView onNavigate={navigate} />
+          </Suspense>
         ) : isAuthRoute ? (
-          <AuthView
-            currentPath={path}
-            onNavigate={navigate}
-            onAuthSuccess={refreshAuthenticatedAccount}
-          />
+          <Suspense fallback={<RouteLoadingFallback />}>
+            <AuthView
+              currentPath={path}
+              onNavigate={navigate}
+              onAuthSuccess={refreshAuthenticatedAccount}
+            />
+          </Suspense>
         ) : path === '/dashboard' && !account.loading && !account.authenticated ? (
           <div className="flex min-h-[50vh] items-center justify-center text-sm text-ink-3">
             Redirecting to sign in…
           </div>
         ) : isDashboardRoute ? (
-          <DashboardBillingView
-            loading={account.loading}
-            user={account.user}
-            entitlement={account.entitlement}
-            apiKeys={account.apiKeys}
-            onRefresh={account.refresh}
-            onNavigate={navigate}
-          />
+          <Suspense fallback={<RouteLoadingFallback />}>
+            <DashboardBillingView
+              loading={account.loading}
+              user={account.user}
+              entitlement={account.entitlement}
+              apiKeys={account.apiKeys}
+              onRefresh={account.refresh}
+              onNavigate={navigate}
+            />
+          </Suspense>
         ) : landingPage ? (
           <LandingView
             page={landingPage}

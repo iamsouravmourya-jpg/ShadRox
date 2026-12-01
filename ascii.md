@@ -284,14 +284,14 @@ Legend:
     failureProof: FailureReceipt  (REDACTED via redactSecrets before persist)
     stopReason: complete|finish|step_cap|stuck|provider_error|aborted|no_workspace
 
-  Parallel scout subagents:
-    MAX_CONCURRENT_SUBAGENTS caps parallel read-only scouts
+  Parallel execution:
+    MAX_CALLS_PER_ROUND = 16 parallel tool calls per round (subagent swarm removed in WP-8)
 
 ================================================================================
  7. PHASE 7 — TOOL DISPATCH  (src/lib/agent/tools.ts :: runTool)
 ================================================================================
 
-  runTool(workspaceId, call, options)   (38 active tools)  switch(call.name):
+  runTool(workspaceId, call, options)   (37 active tools)  switch(call.name):
 
   READ
     list_directory           depth<=3, .gitignore, <=400 entries/60 dirs
@@ -310,17 +310,18 @@ Legend:
     apply_patch              atomic multi-file (<=50 hunks); stage+commit
 
   EXECUTE
-    run_command       (2033)  shell via desktop bridge, risk-tiered,
-                             background after 30s, failure receipts
-    verify            (1888)  typecheck/build/test; modified vs pre-existing
-    preview_control   (2175)  start/stop/restart/reload/status live preview
-    terminal_answer   (2319)  input to interactive terminal (approval)
-    job_control       (2108)  list/read_output/status/stop background jobs
+    run_command                shell via desktop bridge, risk-tiered,
+                               background after 30s, failure receipts
+    verify                     typecheck/build/test; modified vs pre-existing
+    test_changed               scoped test runner on modified files
+    preview_control            start/stop/restart/reload/status live preview
+    terminal_state / answer    read terminal state; send approved interactive reply
+    job_control                list/read_output/status/stop background jobs
 
   CONTROL (handled by loop, not disk)
     update_tasks               task plan
     finish                     end turn
-    unlock_tools      (1203)   unlock tool bundle categories
+    unlock_tools               unlock tool bundle categories
 
   MEMORY / CODE-INTEL / WEB / INTERACTION
     memory_read / memory_note
@@ -330,11 +331,11 @@ Legend:
     web_search / fetch_url
     preview_inspect
     ask_user                   prompt user mid-turn
-    spawn_subagent             read-only scout
     diff_review
 
-  Tool schemas: NATIVE_TOOL_SCHEMAS (342-562)
-  Effect class: classifyToolEffect (635) -> read|write|execute|control|external
+  Tool definitions: TOOL_DEFINITIONS (tools.ts, 37 active tools)
+  Tool schemas: nativeSchemaForTool() / buildNativeToolSchemas()
+  Effect class: classifyToolEffect() -> read|write|execute|control|external
                 (MCP/unknown fail closed to 'external')
 
 ================================================================================
@@ -368,8 +369,7 @@ Legend:
 ================================================================================
 
   src/lib/agent/subagent.ts
-    |-- spawn_subagent   read-only scout (can read, cannot write)
-    `-- ask_user         ASK_USER_EVENT (mid-turn user prompt)
+    `-- ask_user         ASK_USER_EVENT (mid-turn user prompt; spawn_subagent removed in WP-8)
 
   src/lib/agents/turnRunner.ts :: runAgentTurn(input)   (331-534)  [autonomous]
     1) buildMessages()            system context + instruction
@@ -417,11 +417,11 @@ Legend:
   isAutoSaveEnabled(workspaceId)
     |
     +-- ON  : saveFiles() -> version-pinned atomic save; bridge reads back
-    |          (tools.ts 1560-1568, 1837-1853)
+    |          (write_file / edit_file / patch_lines handlers in tools.ts)
     |          apply_patch -> stageFiles() + commitTransaction()
     |
     `-- OFF : stagePendingChange() -> pending review; user clicks Accept
-              (tools.ts 1570-1580, 1854-1866)
+              (staged in PendingChangesBar above chat composer)
 
 ================================================================================
 12. PHASE 12 — PERSISTENCE
@@ -452,7 +452,7 @@ Legend:
   Frontend -> Desktop   Electron IPC        electron/preload.cjs, main.cjs,
                                             electron/ipc/*.cjs
   Model    -> Tools     ```shadrox:tools   src/lib/agent/tools.ts, toolLoop.ts
-  Tools    -> Model     [[SHADROX_UNTRUSTED_DATA_BEGIN/END]]  tools.ts:657
+  Tools    -> Model     [[SHADROX_UNTRUSTED_DATA_BEGIN/END]]  untrusted tool fence
   Persistence           localStorage + JSONL ledger + safeStorage
 
 ================================================================================
@@ -480,8 +480,7 @@ Legend:
 
   7) Retry: upstream 429/5xx pe automatic retry, MAX_LOGICAL_CALL_ATTEMPTS = 6.
 
-  8) Tool loop parallel: ek round me max 16 calls; parallel scouts capped
-     (MAX_CONCURRENT_SUBAGENTS), scouts read-only hote hain.
+  8) Tool loop parallel: ek round me max 16 parallel tool calls chal sakti hain.
 
   9) Auto-Save OFF ho to changes stage hote hain (PendingChangesBar) — user
      Accept kare tabhi disk pe likhte hain. ON ho to atomic version-pinned save.
@@ -650,9 +649,9 @@ Legend:
      get_dependents tool (read-only)         VERIFIED   codeIntel.ts + tools.ts dispatch
 
 ================================================================================
- 17. DEEP CORE ENGINE AUDIT & 38-TOOL HARDENING (typecheck + 2632/2633 tests green)
+ 17. DEEP CORE ENGINE AUDIT & ACTIVE TOOL HARDENING (37 active tools after WP-8)
 ================================================================================
-  NEW HIGH-LEVERAGE TOOLS (36 -> 38 active tools, >=55% Tier-1 schema savings kept):
+  EXPANDED CORE ENGINE TOOLS (all 37 active tools in TOOL_DEFINITIONS):
     read_files       Batch-read <=12 paths/line slices via desktop.loadFiles (fallback
                      to staged PendingChanges, masks .env*, marks conflict markers,
                      250-line batch default cap, noteRead + workingMemory sync).
@@ -731,13 +730,10 @@ Legend:
       Inert leftovers kept to protect the base: agents/types.ts team type defs +
         a dead team-snapshot restore branch in autonomy/background.ts (never reached).
 
-  (B) SUBAGENTS (2 parallel scouts) — DEAD-CODED (kept for future re-wire)
-      subagent.ts + subagent.test.ts files KEPT. Unwired so never called:
-        tools.ts: spawn_subagent removed from TOOL_DEFINITIONS/SCHEMAS/effects/dispatch
-          (ask_user kept); toolGatekeeper.ts: spawn_subagent always disabled;
-        runPolicy.ts: multi-file auto-enable of interaction bundle removed;
-        promptDiscipline.ts: PARALLEL SCOUTS rule removed.
-      Parallel-cap loop test skipped until re-wired.
+  (B) SUBAGENTS (2 parallel scouts) — REMOVED (WP-8 cleanup; ask_user preserved)
+      subagent.ts + subagent.test.ts KEPT exclusively for ask_user IPC/prompt UI.
+      spawn_subagent / runSubagent / parseSubagentSteps removed cleanly in WP-8;
+      tools.ts TOOL_DEFINITIONS stands at 37 active tools.
 
   (C) BILLING / PLANS (UI only — no DB, no Razorpay, website-controlled)
       New Settings tab 'BILLING' (SettingsDrawer.tsx): Free·BYOK (current) +
@@ -862,5 +858,33 @@ Legend:
          POST /api/billing/razorpay/verify -> verify signature + activate Starter
        Production checkout was intentionally left paused on 2026-12-01
        (order endpoint returns CHECKOUT_PAUSED); no live purchase was made.
+
+================================================================================
+22. WP-6..WP-9 PRODUCTION HARDENING & CODE-SPLITTING (2026-12-01)
+================================================================================
+
+  WP-6 (P1-1 / P1-2 Admin & Review Enforcement):
+    /adminreview and ?review_token=... enforce read-only server-side via
+    requireAdmin(req, res, requireWrite) and token prefix validation.
+
+  WP-7 (P2-1 / P2-2 Light Mode & Responsive Overflow):
+    src/index.css restores clean high-contrast light-mode theme tokens;
+    HomeSections / AuthView / DownloadView avoid desktop-width overflow on 375px.
+
+  WP-8 (P2-3 Dead Code Removal):
+    Removed unreachable WebIdeDemo (/ide -> /download redirect in WebPlatformApp),
+    removed dead spawn_subagent scout runner (keeping ask_user in subagent.ts),
+    removed dead detectStuck/failureTracker symbols, and removed dead debug IPC
+    shadroxDesktop.debug / breakpoints.ts leftovers.
+
+  WP-9 (P3-1 / P3-2 Vite Code-Splitting & Docs Reconciliation):
+    src/App.tsx lazy-loads IdeWorkspace (src/IdeWorkspace.tsx) and WebPlatformApp;
+    EditorWorkspacePane + IdeWorkspace lazy-load CodeEditor, TerminalPanel,
+    PreviewPane, SettingsDrawer, QuickOpen, ScmPanel, FeedbackPanel, Stage2Hub.
+    WebPlatformApp lazy-loads AdminConsoleView, DashboardBillingView, AuthView,
+    DownloadView; HomeSections dynamically imports Firebase Auth on click.
+    vite.config.ts splits react-vendor, firebase-vendor, xterm-vendor,
+    icons-vendor, esbuild-vendor, codemirror-core, codemirror-langs, agent-engine.
+    esbuild-wasm (.wasm + wrapper) loads only on demand during local preview bundle.
 
   ── End of file ──

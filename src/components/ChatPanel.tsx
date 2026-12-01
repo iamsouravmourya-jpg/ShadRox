@@ -47,6 +47,7 @@ import { promptLooksMutating } from '../lib/agent/runPolicy';
 import type { ChatMessage, ExternalFileAttachment, PatchSet, RefineMode, SemanticStatus, SettingsTab, WorkspaceFile } from '../lib/types';
 import { ShadRoxLogo } from './Logo';
 import StarterUsagePanel from './chat/StarterUsagePanel';
+import { computeStarterRemainingSummary } from '../lib/billingDisplay';
 import type { EntitlementSummary } from '../web/types';
 import { ChatEmptyState } from './chat/ChatEmptyState';
 import { PendingChangesBar } from './chat/PendingChangesBar';
@@ -64,7 +65,6 @@ import {
   WorkingResponseSkeleton
 } from './chat/AssistantActivityView';
 import { appendMentionTrigger, computeComposerHeight, describeLivePhase, formatTurnElapsed, stripTrailingMention } from './chat/chatUx';
-import { SUBAGENT_EVENT, type SubagentProgress } from '../lib/agent/subagent';
 import {
   getWorkspaceStatePersistenceStatus,
   loadWorkspaceUiState,
@@ -554,6 +554,11 @@ export function ChatPanel({
     };
   }, [messages]);
 
+  const starterSummary = useMemo(
+    () => computeStarterRemainingSummary(entitlement),
+    [entitlement]
+  );
+
   const skillMatches = useMemo(() => {
     if (typedSlashName === null || slashDismissed || skills.length === 0) return [];
     const ordered = [...skills].sort((a, b) => skillKey(a.name).localeCompare(skillKey(b.name)));
@@ -624,10 +629,6 @@ export function ChatPanel({
     return () => window.clearInterval(id);
   }, [hasStreamingTimer]);
 
-  // Live subagent scouts (SUBAGENT_EVENT): persisted per assistant message in
-  // workspace-indexed storage so completed 2-agent parallel grids survive restarts.
-  const targetAssistantIdRef = useRef<string | null>(lastAssistantId);
-  targetAssistantIdRef.current = streamingAssistant?.id ?? lastAssistantId;
   const workspaceKeyRef = useRef<string | null>(workspaceKey);
   workspaceKeyRef.current = workspaceKey;
   const prevWorkspaceKeyRef = useRef<string | null>(workspaceKey);
@@ -737,43 +738,6 @@ export function ChatPanel({
       return next;
     });
   }, [messages, workspaceKey]);
-
-  useEffect(() => {
-    const onSubagent = (event: Event) => {
-      const detail = (event as CustomEvent<SubagentProgress>).detail;
-      if (!detail || typeof detail.id !== 'string') return;
-      const item: SubagentActivityItem = {
-        id: detail.id,
-        index: detail.index,
-        title: detail.title,
-        label: detail.label,
-        status: detail.status,
-        currentAction: detail.currentAction,
-        stepsCount: detail.stepsCount,
-        summary: detail.summary
-      };
-      setSubagentsByMessage((previous) => {
-        const existingMsgId = Object.keys(previous).find((msgId) =>
-          previous[msgId].some((entry) => entry.id === detail.id)
-        );
-        const targetId = existingMsgId ?? targetAssistantIdRef.current;
-        if (!targetId) return previous;
-        const currentList = previous[targetId] ?? [];
-        const existingIndex = currentList.findIndex((entry) => entry.id === detail.id);
-        const nextList =
-          existingIndex >= 0
-            ? currentList.map((entry, idx) => (idx === existingIndex ? item : entry))
-            : [...currentList, item];
-        const nextMap = { ...previous, [targetId]: nextList };
-        if (workspaceKeyRef.current) {
-          void saveWorkspaceSubagents(workspaceKeyRef.current, nextMap);
-        }
-        return nextMap;
-      });
-    };
-    window.addEventListener(SUBAGENT_EVENT, onSubagent);
-    return () => window.removeEventListener(SUBAGENT_EVENT, onSubagent);
-  }, []);
 
   /**
    * @-mention picker: files and the active file's symbols. A symbol is pinned
@@ -2322,31 +2286,28 @@ export function ChatPanel({
               <button
                 type="button"
                 onClick={() => setIsUsagePanelOpen((value) => !value)}
-                title={
-                  entitlement?.planId === 'free'
-                    ? 'Free · BYOK plan'
-                    : 'Token usage (Starter plan)'
+                aria-label={
+                  starterSummary.isStarter
+                    ? starterSummary.limitReached
+                      ? 'Starter token pool exhausted — open token usage details'
+                      : `Starter token pool ${starterSummary.composerLabel} remaining`
+                    : 'Free BYOK plan — open token usage details'
                 }
-                className="apple-btn mr-1 flex h-7 shrink-0 items-center gap-1 rounded-lg bg-surface-2/60 px-2 font-mono text-[10px] tabular-nums text-ink-3 hover:text-ink cursor-pointer"
+                title={
+                  starterSummary.isStarter
+                    ? starterSummary.limitReached
+                      ? 'Starter limit reached — BYOK remains active'
+                      : `Token usage (${starterSummary.composerLabel} remaining)`
+                    : 'Free · BYOK plan'
+                }
+                className={`apple-btn mr-1 flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 font-mono text-[10px] tabular-nums cursor-pointer ${
+                  starterSummary.isStarter && starterSummary.limitReached
+                    ? 'border border-warn/40 bg-warn/10 text-warn hover:bg-warn/15'
+                    : 'bg-surface-2/60 text-ink-3 hover:text-ink'
+                }`}
               >
                 <BarChart3 size={11} />
-                {entitlement?.planId === 'free'
-                  ? 'BYOK'
-                  : `${
-                      entitlement?.planId === 'starter'
-                        ? Math.max(
-                            0,
-                            Math.round(
-                              (entitlement.inputRemaining /
-                                Math.max(1, entitlement.inputTotalAllowance)) *
-                                100
-                            )
-                          )
-                        : Math.max(
-                            0,
-                            100 - Math.round((starterTotals.totals.input / 10_000_000) * 100)
-                          )
-                    }%`}
+                {starterSummary.composerLabel}
               </button>
 
               {/* Quick trigger for @ mentions */}

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Download, Menu, Moon, Sun, Terminal, User, X } from 'lucide-react';
+import { Download, Menu, Moon, Sun, User, X } from 'lucide-react';
 import { ShadRoxLogo } from '../../components/Logo';
 import { cycleThemeMode, getResolvedTheme, subscribeTheme, type ResolvedTheme } from '../../lib/theme';
 import type { EntitlementSummary, WebUser } from '../types';
@@ -78,14 +78,6 @@ export function WebNavbar({ currentPath, onNavigate, user, entitlement, onSignOu
               </a>
             );
           })}
-          <a
-            href="/ide"
-            onClick={(e) => handleLinkClick(e, '/ide')}
-            className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 text-sm font-medium text-ink-3 transition-colors hover:text-ink"
-          >
-            <Terminal className="h-3.5 w-3.5 text-accent" />
-            Web Workspace
-          </a>
         </nav>
 
         {/* Right: Actions */}
@@ -166,13 +158,6 @@ export function WebNavbar({ currentPath, onNavigate, user, entitlement, onSignOu
                 {item.label}
               </a>
             ))}
-            <a
-              href="/ide"
-              onClick={(e) => handleLinkClick(e, '/ide')}
-              className="rounded-xl px-3 py-2.5 text-sm font-medium text-ink-2 hover:bg-surface hover:text-ink"
-            >
-              Open Web Workspace
-            </a>
             <div className="mt-2 border-t border-line pt-3">
               {user ? (
                 <div className="flex items-center justify-between gap-2">

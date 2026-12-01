@@ -277,10 +277,10 @@ export function DashboardBillingView({
               <CreditCard className="h-4 w-4 text-accent" />
               Current plan
             </div>
-            <p className="mt-3 font-display text-xl font-bold text-ink">
+            <p className="mt-3 font-display text-xl font-bold tabular-nums text-ink">
               {isStarter ? 'Starter · ₹649' : 'Free · BYOK'}
             </p>
-            <p className="mt-1 text-xs text-ink-3">
+            <p className={`mt-1 text-xs ${entitlement?.limitReached ? 'font-medium text-warn' : 'text-ink-3'}`}>
               {isStarter
                 ? `${planStatus}${entitlement?.purchasedAt ? ` · Since ${formatDashboardDate(entitlement.purchasedAt)}` : ''}`
                 : 'Active · Bring your own provider key'}
@@ -292,10 +292,10 @@ export function DashboardBillingView({
               <Activity className="h-4 w-4 text-accent" />
               Input balance
             </div>
-            <p className="mt-3 font-display text-xl font-bold text-ink">
+            <p className="mt-3 font-display text-xl font-bold tabular-nums text-ink">
               {isStarter ? formatTokenAmount(entitlement.inputRemaining) : 'BYOK'}
             </p>
-            <p className="mt-1 text-xs text-ink-3">
+            <p className="mt-1 text-xs tabular-nums text-ink-3">
               {isStarter
                 ? `${formatTokenAmount(entitlement.inputUsed)} used of ${formatTokenAmount(entitlement.inputTotalAllowance)}`
                 : 'No platform token allowance on Free'}
@@ -307,10 +307,10 @@ export function DashboardBillingView({
               <Activity className="h-4 w-4 text-cool" />
               Output balance
             </div>
-            <p className="mt-3 font-display text-xl font-bold text-ink">
+            <p className="mt-3 font-display text-xl font-bold tabular-nums text-ink">
               {isStarter ? formatTokenAmount(entitlement.outputRemaining) : 'BYOK'}
             </p>
-            <p className="mt-1 text-xs text-ink-3">
+            <p className="mt-1 text-xs tabular-nums text-ink-3">
               {isStarter
                 ? `${formatTokenAmount(entitlement.outputUsed)} used of ${formatTokenAmount(entitlement.outputTotalAllowance)}`
                 : 'Use your own provider key for usage'}
@@ -322,8 +322,8 @@ export function DashboardBillingView({
               <KeyRound className="h-4 w-4 text-accent" />
               Desktop keys
             </div>
-            <p className="mt-3 font-display text-xl font-bold text-ink">{activeKeyCount} active</p>
-            <p className="mt-1 text-xs text-ink-3">
+            <p className="mt-3 font-display text-xl font-bold tabular-nums text-ink">{activeKeyCount} active</p>
+            <p className="mt-1 text-xs tabular-nums text-ink-3">
               {latestKeyUse
                 ? `Last used ${formatDashboardDate(latestKeyUse)}`
                 : `${apiKeys.length} total · none used yet`}

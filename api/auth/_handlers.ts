@@ -6,6 +6,7 @@ import { sendTransactionalEmail } from '../_mailer.js';
 import {
   SESSION_COOKIE_NAME,
   checkRateLimit,
+  clearAdminSecretCookie,
   clearSessionCookie,
   generateToken,
   getClientIp,
@@ -247,6 +248,7 @@ export async function signoutHandler(req: ApiRequest, res: ApiResponse): Promise
     const rawSid = cookies[SESSION_COOKIE_NAME];
     if (rawSid) await deleteSessionByToken(rawSid);
     clearSessionCookie(req, res);
+    clearAdminSecretCookie(req, res);
     sendJson(res, 200, { ok: true });
   } catch (error) {
     logEvent('error', 'auth_signout_error', { error });

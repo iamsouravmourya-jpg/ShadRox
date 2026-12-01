@@ -25,7 +25,6 @@ import {
 import type { ChatMessage, SubagentActivityRecord } from '../../lib/types';
 import { redactString } from '../../lib/betaLogger';
 import { dedupePaths } from '../../lib/paths';
-import { MAX_CONCURRENT_SUBAGENTS } from '../../lib/agent/subagent';
 import { findRecoveredToolIndices, formatToolDuration, formatTurnElapsed, summarizeToolActivity } from './chatUx';
 
 const ORCHESTRATION_STATUS: Record<string, { label: string; tone: string }> = {
@@ -722,7 +721,7 @@ export function SubagentActivityFeed({ items, streaming }: { items: SubagentActi
             {running > 0 ? <Loader2 className="h-3 w-3 animate-spin" /> : <Users className="h-3 w-3" />}
           </span>
           <span className="truncate font-medium text-ink">
-            Subagent Scouts ({running > 0 ? `${running}/${MAX_CONCURRENT_SUBAGENTS} active` : `${ordered.length}/${MAX_CONCURRENT_SUBAGENTS}`})
+            Subagent Scouts ({running > 0 ? `${running}/2 active` : `${ordered.length}/2`})
           </span>
           {done > 0 && (
             <span className="shrink-0 rounded-md border border-ok/30 bg-ok/10 px-1.5 py-px font-mono text-[9.5px] text-ok">

@@ -35,6 +35,12 @@ import {
   type OverviewAnalytics
 } from '../lib/adminMetrics.js';
 import { STARTER_HEAVY_OUTPUT, STARTER_MODELS, STARTER_PLAN } from '../lib/starterPlan.js';
+import {
+  getConfiguredAdminEmails,
+  getConfiguredAdminSecret,
+  isEmailInAdminAllowlist,
+  verifyAdminSecret
+} from '../lib/adminSecurity.js';
 import { hashPassword, isBillingSandboxEnabled, newId } from '../../api/_security.js';
 
 export interface AdminActor {
@@ -257,19 +263,23 @@ export async function writeAuditLog(
 export async function getAdminBootstrapStatus(): Promise<{
   hasAdmin: boolean;
   passcodeRequired: boolean;
+  secretLoginEnabled: boolean;
+  allowlistConfigured: boolean;
 }> {
   const passcodeRequired = Boolean(process.env.ADMIN_PASSCODE?.trim());
+  const secretLoginEnabled = Boolean(getConfiguredAdminSecret());
+  const allowlistConfigured = getConfiguredAdminEmails().size > 0;
   if (!isSqlConfigured()) {
     const mem = getInMemoryRepositoryStore();
     const hasAdmin = [...mem.users.values()].some((u) => u.role === 'admin' && u.status === 'active');
-    return { hasAdmin, passcodeRequired };
+    return { hasAdmin, passcodeRequired, secretLoginEnabled, allowlistConfigured };
   }
   const rows = await db
     .select({ id: users.id })
     .from(users)
     .where(and(eq(users.role, 'admin'), eq(users.status, 'active')))
     .limit(1);
-  return { hasAdmin: rows.length > 0, passcodeRequired };
+  return { hasAdmin: rows.length > 0, passcodeRequired, secretLoginEnabled, allowlistConfigured };
 }
 
 function safeEqualPasscode(provided: string, expected: string): boolean {
@@ -283,23 +293,48 @@ export async function claimInitialAdmin(input: {
   name?: string;
   password?: string;
   passcode?: string;
+  secret?: string;
   currentUser?: PublicUser | null;
   ipAddress: string;
   userAgent: string;
 }): Promise<{ ok: true; user: PublicUser } | { ok: false; status: number; error: string }> {
   const expectedPasscode = process.env.ADMIN_PASSCODE?.trim();
   const status = await getAdminBootstrapStatus();
+  const allowlist = getConfiguredAdminEmails();
+  const targetEmail = (input.currentUser?.email ?? input.email ?? '').trim().toLowerCase();
 
-  if (expectedPasscode) {
+  const secretProvided = Boolean(input.secret?.trim());
+  const validSecret = secretProvided && verifyAdminSecret(input.secret);
+  if (secretProvided && !validSecret) {
+    return { ok: false, status: 403, error: 'Invalid admin secret.' };
+  }
+
+  if (validSecret) {
+    if (allowlist.size > 0 && targetEmail && !allowlist.has(targetEmail)) {
+      return { ok: false, status: 403, error: 'Account email is not in the ADMIN_EMAILS allowlist.' };
+    }
+  } else if (expectedPasscode) {
     if (!input.passcode || !safeEqualPasscode(input.passcode, expectedPasscode)) {
       return { ok: false, status: 403, error: 'Invalid admin setup passcode.' };
     }
-  } else if (status.hasAdmin) {
-    return {
-      ok: false,
-      status: 403,
-      error: 'An active administrator already exists. Ask an existing admin to promote your account.'
-    };
+    if (allowlist.size > 0 && (!targetEmail || !allowlist.has(targetEmail))) {
+      return { ok: false, status: 403, error: 'Account email is not in the ADMIN_EMAILS allowlist.' };
+    }
+  } else {
+    if (status.hasAdmin) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'An active administrator already exists. Ask an existing admin to promote your account.'
+      };
+    }
+    if (!targetEmail || !isEmailInAdminAllowlist(targetEmail)) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Admin bootstrap requires ADMIN_SECRET, ADMIN_PASSCODE, or an email listed in ADMIN_EMAILS.'
+      };
+    }
   }
 
   let targetUser = input.currentUser ?? null;
@@ -356,6 +391,310 @@ export async function claimInitialAdmin(input: {
   );
 
   return { ok: true, user: targetUser };
+}
+
+const ADMIN_REVIEW_ACCESS_FLAG_KEY = 'admin_review_access';
+
+export interface ReviewerGrantRecord {
+  id: string;
+  kind: 'email' | 'token';
+  email: string;
+  label: string;
+  jti?: string;
+  grantedBy: string;
+  grantedAt: string;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  revokedBy: string | null;
+}
+
+export interface AdminReviewerGrantView extends ReviewerGrantRecord {
+  active: boolean;
+}
+
+function isReviewerRecordActive(record: ReviewerGrantRecord, nowMs = Date.now()): boolean {
+  if (record.revokedAt) return false;
+  if (record.expiresAt && Date.parse(record.expiresAt) <= nowMs) return false;
+  return true;
+}
+
+async function readReviewerAccessStore(): Promise<ReviewerGrantRecord[]> {
+  let raw = '';
+  if (!isSqlConfigured()) {
+    raw = getInMemoryRepositoryStore().featureFlags.get(ADMIN_REVIEW_ACCESS_FLAG_KEY)?.valueJson ?? '[]';
+  } else {
+    const [row] = await db
+      .select({ valueJson: featureFlags.valueJson })
+      .from(featureFlags)
+      .where(eq(featureFlags.key, ADMIN_REVIEW_ACCESS_FLAG_KEY))
+      .limit(1);
+    raw = row?.valueJson ?? '[]';
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as ReviewerGrantRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeReviewerAccessStore(records: ReviewerGrantRecord[], updatedBy: string): Promise<void> {
+  const now = new Date();
+  const valueJson = JSON.stringify(records);
+  if (!isSqlConfigured()) {
+    getInMemoryRepositoryStore().featureFlags.set(ADMIN_REVIEW_ACCESS_FLAG_KEY, {
+      key: ADMIN_REVIEW_ACCESS_FLAG_KEY,
+      valueJson,
+      description: 'Persisted dynamic read-only reviewer grants and revocations for /adminreview.',
+      updatedBy,
+      updatedAt: now
+    });
+    return;
+  }
+
+  await db
+    .insert(featureFlags)
+    .values({
+      key: ADMIN_REVIEW_ACCESS_FLAG_KEY,
+      valueJson,
+      description: 'Persisted dynamic read-only reviewer grants and revocations for /adminreview.',
+      updatedBy,
+      updatedAt: now
+    })
+    .onConflictDoUpdate({
+      target: featureFlags.key,
+      set: {
+        valueJson,
+        updatedBy,
+        updatedAt: now
+      }
+    });
+}
+
+async function setUserReviewRoleIfExists(email: string, nextRole: 'review' | 'user'): Promise<void> {
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) return;
+  const now = new Date();
+  if (!isSqlConfigured()) {
+    const mem = getInMemoryRepositoryStore();
+    for (const u of mem.users.values()) {
+      if (u.email === normalized && u.status !== 'deleted') {
+        if ((nextRole === 'review' && u.role === 'user') || (nextRole === 'user' && u.role === 'review')) {
+          u.role = nextRole;
+          u.updatedAt = now;
+        }
+      }
+    }
+    return;
+  }
+
+  const [existing] = await db.select().from(users).where(eq(users.email, normalized)).limit(1);
+  if (!existing || existing.status === 'deleted') return;
+  if ((nextRole === 'review' && existing.role === 'user') || (nextRole === 'user' && existing.role === 'review')) {
+    await db.update(users).set({ role: nextRole, updatedAt: now }).where(eq(users.id, existing.id));
+  }
+}
+
+async function syncEmailReviewerGrant(input: {
+  email: string;
+  active: boolean;
+  label?: string;
+  actor: AdminActor;
+}): Promise<void> {
+  const normalized = input.email.trim().toLowerCase();
+  if (!normalized) return;
+  const records = await readReviewerAccessStore();
+  const nowIso = new Date().toISOString();
+
+  if (input.active) {
+    for (const rec of records) {
+      if (rec.kind === 'email' && rec.email === normalized && !rec.revokedAt) {
+        rec.revokedAt = nowIso;
+        rec.revokedBy = `${input.actor.actorEmail} (superseded)`;
+      }
+    }
+    records.unshift({
+      id: newId('rev'),
+      kind: 'email',
+      email: normalized,
+      label: input.label?.trim() || 'Role promoted to review',
+      grantedBy: input.actor.actorEmail,
+      grantedAt: nowIso,
+      expiresAt: null,
+      revokedAt: null,
+      revokedBy: null
+    });
+  } else {
+    for (const rec of records) {
+      if (rec.kind === 'email' && rec.email === normalized && !rec.revokedAt) {
+        rec.revokedAt = nowIso;
+        rec.revokedBy = input.actor.actorEmail;
+      }
+    }
+  }
+
+  await writeReviewerAccessStore(records.slice(0, 500), input.actor.actorEmail);
+}
+
+export async function listReviewerGrants(): Promise<AdminReviewerGrantView[]> {
+  const records = await readReviewerAccessStore();
+  const nowMs = Date.now();
+  return records
+    .slice()
+    .sort((a, b) => Date.parse(b.grantedAt) - Date.parse(a.grantedAt))
+    .map((r) => ({ ...r, active: isReviewerRecordActive(r, nowMs) }));
+}
+
+export async function grantEmailReviewerAccess(input: {
+  email: string;
+  label?: string;
+  ttlHours?: number | null;
+  actor: AdminActor;
+}): Promise<AdminReviewerGrantView> {
+  const normalized = input.email.trim().toLowerCase();
+  const records = await readReviewerAccessStore();
+  const now = new Date();
+  const nowIso = now.toISOString();
+
+  for (const rec of records) {
+    if (rec.kind === 'email' && rec.email === normalized && !rec.revokedAt) {
+      rec.revokedAt = nowIso;
+      rec.revokedBy = `${input.actor.actorEmail} (superseded)`;
+    }
+  }
+
+  const expiresAt =
+    typeof input.ttlHours === 'number' && input.ttlHours > 0
+      ? new Date(now.getTime() + input.ttlHours * 3600_000).toISOString()
+      : null;
+
+  const created: ReviewerGrantRecord = {
+    id: newId('rev'),
+    kind: 'email',
+    email: normalized,
+    label: input.label?.trim() || 'Stakeholder Reviewer',
+    grantedBy: input.actor.actorEmail,
+    grantedAt: nowIso,
+    expiresAt,
+    revokedAt: null,
+    revokedBy: null
+  };
+  records.unshift(created);
+
+  await writeReviewerAccessStore(records.slice(0, 500), input.actor.actorEmail);
+  await setUserReviewRoleIfExists(normalized, 'review');
+
+  await writeAuditLog(input.actor, {
+    targetType: 'admin',
+    targetId: created.id,
+    targetLabel: normalized,
+    action: 'admin.reviewer_granted',
+    after: created
+  });
+
+  return { ...created, active: true };
+}
+
+export async function recordReviewTokenGrant(input: {
+  jti: string;
+  issuedByEmail: string;
+  label?: string;
+  expiresAt: string;
+  actor: AdminActor;
+}): Promise<AdminReviewerGrantView> {
+  const records = await readReviewerAccessStore();
+  const created: ReviewerGrantRecord = {
+    id: newId('rev'),
+    kind: 'token',
+    email: input.issuedByEmail.trim().toLowerCase(),
+    label: input.label?.trim() || 'Signed /adminreview link',
+    jti: input.jti,
+    grantedBy: input.actor.actorEmail,
+    grantedAt: new Date().toISOString(),
+    expiresAt: input.expiresAt,
+    revokedAt: null,
+    revokedBy: null
+  };
+  records.unshift(created);
+  await writeReviewerAccessStore(records.slice(0, 500), input.actor.actorEmail);
+  return { ...created, active: true };
+}
+
+export async function revokeReviewerAccess(input: {
+  grantId?: string;
+  email?: string;
+  jti?: string;
+  reason?: string;
+  actor: AdminActor;
+}): Promise<{ revokedCount: number; reviewers: AdminReviewerGrantView[] }> {
+  const records = await readReviewerAccessStore();
+  const nowIso = new Date().toISOString();
+  const normalizedEmail = input.email?.trim().toLowerCase() || '';
+  const affectedEmails = new Set<string>();
+  let revokedCount = 0;
+
+  for (const rec of records) {
+    const matchesGrant = Boolean(input.grantId && rec.id === input.grantId);
+    const matchesEmail = Boolean(normalizedEmail && rec.kind === 'email' && rec.email === normalizedEmail);
+    const matchesJti = Boolean(input.jti && rec.jti === input.jti);
+    if ((matchesGrant || matchesEmail || matchesJti) && !rec.revokedAt) {
+      rec.revokedAt = nowIso;
+      rec.revokedBy = input.actor.actorEmail;
+      revokedCount += 1;
+      if (rec.kind === 'email') affectedEmails.add(rec.email);
+    }
+  }
+
+  if (normalizedEmail) {
+    affectedEmails.add(normalizedEmail);
+  }
+
+  await writeReviewerAccessStore(records.slice(0, 500), input.actor.actorEmail);
+
+  for (const email of affectedEmails) {
+    await setUserReviewRoleIfExists(email, 'user');
+  }
+
+  if (revokedCount > 0 || normalizedEmail) {
+    await writeAuditLog(input.actor, {
+      targetType: 'admin',
+      targetId: input.grantId || input.jti || normalizedEmail || 'reviewer',
+      targetLabel: normalizedEmail || input.grantId || input.jti || 'reviewer',
+      action: 'admin.reviewer_revoked',
+      after: {
+        grantId: input.grantId ?? null,
+        email: normalizedEmail || null,
+        jti: input.jti ?? null,
+        reason: input.reason ?? '',
+        revokedCount
+      }
+    });
+  }
+
+  return {
+    revokedCount,
+    reviewers: await listReviewerGrants()
+  };
+}
+
+export async function getEmailReviewerGrantStatus(email: string): Promise<'active' | 'revoked' | 'none'> {
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) return 'none';
+  const records = await readReviewerAccessStore();
+  const matching = records
+    .filter((r) => r.kind === 'email' && r.email === normalized)
+    .sort((a, b) => Date.parse(b.grantedAt) - Date.parse(a.grantedAt));
+  if (matching.length === 0) return 'none';
+  const latest = matching[0];
+  return isReviewerRecordActive(latest) ? 'active' : 'revoked';
+}
+
+export async function isReviewTokenRevoked(jti: string): Promise<boolean> {
+  if (!jti) return false;
+  const records = await readReviewerAccessStore();
+  const match = records.find((r) => r.kind === 'token' && r.jti === jti);
+  if (!match) return false;
+  return !isReviewerRecordActive(match);
 }
 
 export async function getUserTotpRecord(userId: string): Promise<{ enabled: boolean; secret: string | null }> {
@@ -1578,6 +1917,11 @@ export async function changeUserRole(input: {
     const before = { role: u.role };
     u.role = input.role;
     u.updatedAt = now;
+    if (input.role === 'review') {
+      await syncEmailReviewerGrant({ email: u.email, active: true, actor: input.actor });
+    } else if (before.role === 'review') {
+      await syncEmailReviewerGrant({ email: u.email, active: false, actor: input.actor });
+    }
     await writeAuditLog(input.actor, {
       targetType: 'user',
       targetId: u.id,
@@ -1596,6 +1940,12 @@ export async function changeUserRole(input: {
     .set({ role: input.role, updatedAt: now })
     .where(eq(users.id, input.userId))
     .returning();
+
+  if (input.role === 'review') {
+    await syncEmailReviewerGrant({ email: existing.email, active: true, actor: input.actor });
+  } else if (existing.role === 'review') {
+    await syncEmailReviewerGrant({ email: existing.email, active: false, actor: input.actor });
+  }
 
   await writeAuditLog(input.actor, {
     targetType: 'user',

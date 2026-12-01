@@ -423,7 +423,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
   ...CODE_INTEL_TOOLS,
   ...SEMANTIC_SEARCH_TOOLS,
   ...WEB_TOOLS,
-  ...INTERACTION_TOOLS.filter((tool) => tool.name !== 'spawn_subagent'),
+  ...INTERACTION_TOOLS,
   ...DIFF_REVIEW_TOOLS
 ];
 
@@ -1543,8 +1543,6 @@ function handleUnlockTools(args: Record<string, unknown>): ToolOutcome {
 
 export interface RunToolOptions {
   signal?: AbortSignal;
-  subagentSlot?: 1 | 2;
-  nestedSubagent?: boolean;
 }
 
 export async function runTool(workspaceId: string, call: ToolCall, options?: RunToolOptions): Promise<ToolOutcome> {

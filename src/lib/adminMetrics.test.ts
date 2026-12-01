@@ -11,8 +11,13 @@ import {
   buildTotpUri,
   generateTotpCode,
   generateTotpSecret,
+  getConfiguredAdminEmails,
+  isEmailInAdminAllowlist,
+  signAdminSecretSessionToken,
   signReadOnlyReviewToken,
   signTwoFactorChallenge,
+  verifyAdminSecret,
+  verifyAdminSecretSessionToken,
   verifyReadOnlyReviewToken,
   verifyTotpCode,
   verifyTwoFactorChallenge
@@ -197,4 +202,45 @@ test('TOTP, email OTP challenge, and read-only review tokens sign and verify cle
   assert.equal(decoded?.scope, 'read');
   assert.equal(decoded?.typ, 'admin_review');
   assert.equal(verifyReadOnlyReviewToken(`${review.token}tampered`), null);
+});
+
+test('ADMIN_EMAILS allowlist and ADMIN_SECRET session tokens enforce env-only trust and secret rotation', () => {
+  const prevEmail = process.env.ADMIN_EMAIL;
+  const prevEmails = process.env.ADMIN_EMAILS;
+  const prevSecret = process.env.ADMIN_SECRET;
+
+  try {
+    delete process.env.ADMIN_EMAIL;
+    delete process.env.ADMIN_EMAILS;
+    delete process.env.ADMIN_SECRET;
+
+    assert.equal(getConfiguredAdminEmails().size, 0);
+    assert.equal(isEmailInAdminAllowlist('iamsouravmaurya@gmail.com'), false);
+    assert.equal(verifyAdminSecret('anything'), false);
+
+    process.env.ADMIN_EMAILS = 'One@Example.com, two@example.com;three@example.com';
+    assert.equal(isEmailInAdminAllowlist('one@example.com'), true);
+    assert.equal(isEmailInAdminAllowlist('two@example.com'), true);
+    assert.equal(isEmailInAdminAllowlist('three@example.com'), true);
+    assert.equal(isEmailInAdminAllowlist('four@example.com'), false);
+
+    process.env.ADMIN_SECRET = 'sec-alpha-123';
+    assert.equal(verifyAdminSecret('sec-alpha-123'), true);
+    assert.equal(verifyAdminSecret('sec-alpha-999'), false);
+
+    const session = signAdminSecretSessionToken({ subjectId: 'adm_sec', email: 'one@example.com' });
+    assert.ok(session.token.startsWith('shx_asec_'));
+    assert.ok(verifyAdminSecretSessionToken(session.token));
+
+    // Rotating ADMIN_SECRET invalidates previously issued cookie tokens
+    process.env.ADMIN_SECRET = 'sec-beta-456';
+    assert.equal(verifyAdminSecretSessionToken(session.token), null);
+  } finally {
+    if (prevEmail === undefined) delete process.env.ADMIN_EMAIL;
+    else process.env.ADMIN_EMAIL = prevEmail;
+    if (prevEmails === undefined) delete process.env.ADMIN_EMAILS;
+    else process.env.ADMIN_EMAILS = prevEmails;
+    if (prevSecret === undefined) delete process.env.ADMIN_SECRET;
+    else process.env.ADMIN_SECRET = prevSecret;
+  }
 });

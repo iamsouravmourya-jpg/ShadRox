@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   Check,
   CheckCircle,
   ExternalLink,
   Eye,
   EyeOff,
+  Gift,
   Github,
   Key,
   Layers,
@@ -20,6 +22,12 @@ import {
 import { PROVIDERS, ENDPOINT_PRESETS, findEndpointPreset, getProviderMeta, normalizeBaseUrl, type ProviderId } from '../lib/providers';
 import { usesEncryptedSecrets } from '../lib/secureStore';
 import { confirmAction } from '../lib/confirm';
+import {
+  computeStackedBarSegments,
+  computeStarterRemainingSummary,
+  formatCompactTokens
+} from '../lib/billingDisplay';
+import { STARTER_PLAN } from '../lib/starterPlan';
 import { McpToolsSection } from './settings/McpToolsSection';
 import type {
   GitHubRepo,
@@ -726,100 +734,161 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
 
           {activeTab === 'TOOLS' && <McpToolsSection workspaceId={workspaceId} />}
 
-          {activeTab === 'BILLING' && (
-            <div className="space-y-4">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h3 className="text-sm font-semibold text-ink">Plans &amp; Billing</h3>
-                  <p className="mt-1 text-[11.5px] text-ink-3">
-                    {userEmail
-                      ? `Signed in as ${userEmail}.`
-                      : 'Sign in on the ShadRox web portal to purchase Starter or sync your usage.'}
+          {activeTab === 'BILLING' && (() => {
+            const billingSummary = computeStarterRemainingSummary(entitlement);
+            const inputBase = entitlement?.inputBaseAllowance || STARTER_PLAN.baseInputTokens;
+            const inputGift = entitlement?.inputGiftAllowance || STARTER_PLAN.giftInputTokens;
+            const outputBase = entitlement?.outputBaseAllowance || STARTER_PLAN.baseOutputTokens;
+            const outputGift = entitlement?.outputGiftAllowance || STARTER_PLAN.giftOutputTokens;
+            const inputSeg = computeStackedBarSegments(entitlement?.inputUsed ?? 0, inputBase, inputGift);
+            const outputSeg = computeStackedBarSegments(entitlement?.outputUsed ?? 0, outputBase, outputGift);
+
+            return (
+              <div className="space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-ink">Plans &amp; Billing</h3>
+                    <p className="mt-1 text-[11.5px] text-ink-3">
+                      {userEmail
+                        ? `Signed in as ${userEmail}.`
+                        : 'Sign in on the ShadRox web portal to purchase Starter or sync your usage.'}
+                    </p>
+                  </div>
+                  {onRefreshEntitlement && (
+                    <button
+                      type="button"
+                      onClick={onRefreshEntitlement}
+                      className="rounded-lg border border-line bg-surface px-2.5 py-1 text-[11px] font-medium text-ink-2 hover:text-ink cursor-pointer"
+                    >
+                      Refresh
+                    </button>
+                  )}
+                </div>
+
+                <div
+                  className={`rounded-xl border p-3.5 ${
+                    !billingSummary.isStarter
+                      ? 'border-accent-line bg-accent-soft/40'
+                      : 'border-line bg-surface-2/40'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[13px] font-semibold text-ink">Free · BYOK</span>
+                    <span className="rounded-md border border-accent-line bg-surface px-1.5 py-px font-mono text-[9.5px] uppercase tracking-wide text-accent">
+                      {billingSummary.isStarter ? 'Always Allowed' : 'Current'}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11.5px] text-ink-2">
+                    Bring your own API key (Gemini, Groq, Anthropic, OpenAI, or Ollama). 0 managed
+                    token grant; unlimited local turns.
                   </p>
                 </div>
-                {onRefreshEntitlement && (
-                  <button
-                    type="button"
-                    onClick={onRefreshEntitlement}
-                    className="rounded-lg border border-line bg-surface px-2.5 py-1 text-[11px] font-medium text-ink-2 hover:text-ink cursor-pointer"
-                  >
-                    Refresh
-                  </button>
-                )}
-              </div>
 
-              <div
-                className={`rounded-xl border p-3.5 ${
-                  entitlement?.planId !== 'starter'
-                    ? 'border-accent-line bg-accent-soft/40'
-                    : 'border-line bg-surface-2/40'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[13px] font-semibold text-ink">Free · BYOK</span>
-                  <span className="rounded-md border border-accent-line bg-surface px-1.5 py-px font-mono text-[9.5px] uppercase tracking-wide text-accent">
-                    {entitlement?.planId === 'starter' ? 'Always Allowed' : 'Current'}
-                  </span>
-                </div>
-                <p className="mt-1 text-[11.5px] text-ink-2">
-                  Bring your own API key (Gemini, Groq, Anthropic, OpenAI, or Ollama). 0 managed
-                  token grant; unlimited local turns.
-                </p>
-              </div>
-
-              <div
-                className={`rounded-xl border p-3.5 ${
-                  entitlement?.planId === 'starter'
-                    ? 'border-accent-line bg-accent-soft/40'
-                    : 'border-line bg-surface-2/60'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[13px] font-semibold text-ink">Starter</span>
-                  <span className="rounded-md border border-line bg-surface px-1.5 py-px font-mono text-[9.5px] uppercase tracking-wide text-ink-3">
-                    {entitlement?.planId === 'starter' ? 'Active' : '₹649 One-Time'}
-                  </span>
-                </div>
-                <p className="mt-1 text-[11.5px] text-ink-2">
-                  10M input tokens (6M + 4M GIFT) + 3M output tokens (2M + 1M GIFT). Single-user
-                  pack — no agents, no team seats, never auto-renews.
-                </p>
-                <div className="mt-2 flex items-baseline gap-1.5">
-                  <span className="font-mono text-lg font-semibold tabular-nums text-ink">₹649</span>
-                  <span className="text-[11px] text-ink-4">one-time</span>
-                </div>
-                {entitlement?.planId === 'starter' ? (
-                  <div className="mt-3 space-y-1.5 rounded-lg border border-line bg-base p-2.5 font-mono text-[11px] tabular-nums text-ink-2">
-                    <div className="flex justify-between">
-                      <span>Input remaining</span>
-                      <span>
-                        {(entitlement.inputRemaining / 1_000_000).toFixed(2)}M / 10.0M
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>Output remaining</span>
-                      <span>
-                        {(entitlement.outputRemaining / 1_000_000).toFixed(2)}M / 3.0M
-                      </span>
-                    </div>
+                <div
+                  className={`rounded-xl border p-3.5 ${
+                    billingSummary.isStarter
+                      ? 'border-accent-line bg-accent-soft/40'
+                      : 'border-line bg-surface-2/60'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[13px] font-semibold text-ink">Starter</span>
+                    <span className="rounded-md border border-line bg-surface px-1.5 py-px font-mono text-[9.5px] uppercase tracking-wide text-ink-3 tabular-nums">
+                      {billingSummary.isStarter
+                        ? billingSummary.limitReached
+                          ? 'Exhausted'
+                          : `${billingSummary.overallRemainingPct}% left`
+                        : '₹649 One-Time'}
+                    </span>
                   </div>
-                ) : (
-                  <a
-                    href="/billing"
-                    className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-accent-strong px-3 py-2 text-[11.5px] font-semibold text-white transition-opacity hover:opacity-90"
-                  >
-                    Upgrade to Starter · ₹649
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </a>
-                )}
-              </div>
+                  <p className="mt-1 text-[11.5px] text-ink-2">
+                    {formatCompactTokens(inputSeg.total)} input ({formatCompactTokens(inputBase)} +{' '}
+                    {formatCompactTokens(inputGift)} GIFT) + {formatCompactTokens(outputSeg.total)} output (
+                    {formatCompactTokens(outputBase)} + {formatCompactTokens(outputGift)} GIFT). Single-user
+                    pack — no agents, no team seats, never auto-renews.
+                  </p>
+                  <div className="mt-2 flex items-baseline gap-1.5">
+                    <span className="font-mono text-lg font-semibold tabular-nums text-ink">₹649</span>
+                    <span className="text-[11px] text-ink-3">one-time</span>
+                  </div>
 
-              <p className="text-[10.5px] text-ink-4">
-                BYOK stays enabled even if Starter tokens reach zero. Manage desktop session tokens
-                under your web dashboard.
-              </p>
-            </div>
-          )}
+                  {billingSummary.isStarter && entitlement ? (
+                    <div className="mt-3 space-y-2.5 rounded-lg border border-line bg-base p-3">
+                      {billingSummary.limitReached && (
+                        <div
+                          role="alert"
+                          className="flex items-center gap-2 rounded-lg border border-warn/40 bg-warn/10 px-2.5 py-1.5 text-[11px] text-warn"
+                        >
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                          <span>Starter limit reached — switch to BYOK or top up another pack.</span>
+                        </div>
+                      )}
+
+                      <div className="flex items-center gap-1.5 text-[10.5px] font-medium tabular-nums text-ok">
+                        <Gift className="h-3 w-3 shrink-0" />
+                        <span>
+                          Gift included: +{formatCompactTokens(inputGift)} input · +{formatCompactTokens(outputGift)} output
+                        </span>
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex justify-between font-mono text-[11px] tabular-nums text-ink-2">
+                          <span>Input remaining</span>
+                          <span>
+                            {formatCompactTokens(billingSummary.inputRemaining)} / {formatCompactTokens(inputSeg.total)}
+                          </span>
+                        </div>
+                        <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
+                          <div className="h-full bg-chart-1" style={{ width: `${inputSeg.basePct}%` }} />
+                          <div className="h-full bg-ok" style={{ width: `${inputSeg.giftPct}%` }} />
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex justify-between font-mono text-[11px] tabular-nums text-ink-2">
+                          <span>Output remaining</span>
+                          <span>
+                            {formatCompactTokens(billingSummary.outputRemaining)} / {formatCompactTokens(outputSeg.total)}
+                          </span>
+                        </div>
+                        <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
+                          <div className="h-full bg-chart-2" style={{ width: `${outputSeg.basePct}%` }} />
+                          <div className="h-full bg-ok" style={{ width: `${outputSeg.giftPct}%` }} />
+                        </div>
+                      </div>
+
+                      {billingSummary.limitReached && (
+                        <a
+                          href="/billing"
+                          className="mt-1 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-accent-strong px-3 py-1.5 text-[11.5px] font-semibold text-white transition-opacity hover:opacity-90"
+                        >
+                          Top up Starter · ₹649
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      )}
+                    </div>
+                  ) : (
+                    <a
+                      href="/billing"
+                      className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-accent-strong px-3 py-2 text-[11.5px] font-semibold text-white transition-opacity hover:opacity-90"
+                    >
+                      Upgrade to Starter · ₹649
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                  )}
+                </div>
+
+                <p className="text-[10.5px] text-ink-3">
+                  BYOK stays enabled even if Starter tokens reach zero. Manage desktop session tokens
+                  under your{' '}
+                  <a href="/billing" className="text-accent underline-offset-2 hover:underline">
+                    web dashboard
+                  </a>
+                  .
+                </p>
+              </div>
+            );
+          })()}
         </div>
       </aside>
     </div>

@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *, .dark, .dark *));
 
 @theme static {
   /* Palette */
@@ -35,6 +36,8 @@
   --color-accent-line: var(--accent-line);
   --color-cool: var(--cool);
   --color-cool-soft: var(--cool-soft);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
   --color-ok: var(--ok);
   --color-warn: var(--warn);
   --color-danger: var(--danger);
@@ -86,6 +89,8 @@
   --accent-line: rgb(139 92 246 / 0.32);
   --cool: #7dd3fc;
   --cool-soft: rgb(14 165 233 / 0.12);
+  --chart-1: #8b5cf6;
+  --chart-2: #38bdf8;
   --ok: #34d399;
   --warn: #fbbf24;
   --danger: #f87171;
@@ -127,25 +132,27 @@
   --surface-2: #f1f5f9;
   --overlay: rgb(15 23 42 / 0.035);
   --overlay-2: rgb(15 23 42 / 0.065);
-  --line: rgb(15 23 42 / 0.08);
-  --line-2: rgb(15 23 42 / 0.16);
+  --line: rgb(15 23 42 / 0.1);
+  --line-2: rgb(15 23 42 / 0.18);
   --text: #0f172a;
   --text-2: #334155;
   --text-3: #475569;
-  --text-4: #64748b;
-  --text-5: #94a3b8;
+  --text-4: #526075;
+  --text-5: #64748b;
   --accent: #7c3aed;
   --accent-strong: #6d28d9;
   --accent-soft: rgb(124 58 237 / 0.09);
   --accent-line: rgb(124 58 237 / 0.28);
   --cool: #0284c7;
   --cool-soft: rgb(2 132 199 / 0.1);
-  --ok: #059669;
-  --warn: #d97706;
-  --danger: #dc2626;
+  --chart-1: #7c3aed;
+  --chart-2: #0284c7;
+  --ok: #047857;
+  --warn: #b45309;
+  --danger: #c81e1e;
   --editor-bg: #ffffff;
   --grid-line: rgb(15 23 42 / 0.04);
-  --scrim: rgb(15 23 42 / 0.35);
+  --scrim: rgb(15 23 42 / 0.42);
   /* Token-usage box: day mode -> black box, white text (high contrast). */
   --usage-bg: #000000;
   --usage-fg: #ffffff;

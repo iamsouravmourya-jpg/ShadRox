@@ -1,12 +1,17 @@
-import { Suspense, type ReactNode } from 'react';
+import { Suspense, lazy, type ReactNode } from 'react';
 import { AlertCircle, FolderOpen } from 'lucide-react';
-import {
-  CodeEditor,
-  type DefinitionNavigation,
-  type EditorQuickFixActions,
-  type EditorSymbolActions
+import type {
+  DefinitionNavigation,
+  EditorQuickFixActions,
+  EditorSymbolActions
 } from '../CodeEditor';
-import { TerminalPanel } from '../TerminalPanel';
+
+const CodeEditor = lazy(() =>
+  import('../CodeEditor').then((mod) => ({ default: mod.CodeEditor }))
+);
+const TerminalPanel = lazy(() =>
+  import('../TerminalPanel').then((mod) => ({ default: mod.TerminalPanel }))
+);
 import type { RevealTarget } from '../../hooks/useLanguageActions';
 import type { useOutline } from '../../hooks/useOutline';
 import type { useWorkspace } from '../../hooks/useWorkspace';
@@ -130,67 +135,69 @@ export function EditorWorkspacePane({
                 </div>
               )}
               <div className={`flex-1 min-w-0 min-h-0 ${workspace.editorGroups.length > 1 ? 'flex flex-row' : 'flex flex-col'}`}>
-                {workspace.editorGroups.map((group, groupIndex) => {
-                  const groupActiveIndex = group.activePath
-                    ? workspace.files.findIndex((file) => file.name === group.activePath)
-                    : -1;
-                  const tabIndices = group.tabs
-                    .map((path) => workspace.files.findIndex((file) => file.name === path))
-                    .filter((index) => index >= 0);
-                  return (
-                    <CodeEditor
-                      key={`editor-group-${groupIndex}`}
-                      files={workspace.files}
-                      activeFileIndex={groupActiveIndex}
-                      activeFilePath={group.activePath}
-                      visibleTabIndices={tabIndices}
-                      editorGroupIndex={groupIndex}
-                      editorGroupCount={workspace.editorGroups.length}
-                      pinnedTabs={group.pinnedTabs}
-                      hideSidebar={groupIndex > 0}
-                      dirtyFiles={workspace.dirtyFiles}
-                      canWriteToDisk={workspace.canWriteToDisk}
-                      isSaving={workspace.isSaving}
-                      onSelectFile={(index) => workspace.selectFile(index, groupIndex)}
-                      onFocusGroup={workspace.focusEditorGroup}
-                      onSplitEditor={workspace.splitEditor}
-                      onCloseEditorGroup={workspace.closeEditorGroup}
-                      onReorderTabs={workspace.reorderEditorTabs}
-                      onTogglePinnedTab={workspace.togglePinnedTab}
-                      onCloseFile={workspace.closeFile}
-                      onCloseTab={workspace.closeTab}
-                      onChangeContent={workspace.updateActiveContent}
-                      onDeleteFile={workspace.deleteFile}
-                      onNewFile={onNewFile}
-                      onCreateDirectory={workspace.createDirectory}
-                      onDeleteEntry={workspace.deleteWorkspaceEntry}
-                      onSaveAll={onSaveAll}
-                      onRenameFile={(from, to) => void workspace.renameFile(from, to)}
-                      onRevertFile={() => void workspace.revertActiveFile()}
-                      revealTarget={revealTarget}
-                      workspaceName={workspace.workspace?.name}
-                      workspaceKind={workspace.workspace?.kind}
-                      diskFileCount={workspace.workspace?.diskFileCount}
-                      diskFileCountTruncated={workspace.workspace?.diskFileCountTruncated}
-                      nativeDirectoryPages={workspace.workspace?.kind === 'folder' ? workspace.directoryPages : undefined}
-                      loadingDirectories={workspace.loadingDirectories}
-                      onLoadDirectory={(path, cursor) => void workspace.loadDirectory(path, cursor)}
-                      onOpenPath={(path) => void workspace.openFile(path, groupIndex)}
-                      editorAi={editorAi}
-                      diagnostics={workspace.activeEditorGroup === groupIndex ? activeDiagnostics : []}
-                      onDefinitionRequest={onDefinitionRequest}
-                      semanticTokens={workspace.activeEditorGroup === groupIndex ? activeSemanticTokens : []}
-                      outlineAvailable={outlineEnabled}
-                      outlineSymbols={outline.symbols}
-                      isOutlineLoading={outline.isLoading}
-                      outlineError={outline.error}
-                      onSelectOutlineSymbol={onSelectOutlineSymbol}
-                      symbols={editorSymbols}
-                      quickFixes={editorQuickFixes}
-                      sidebarPanel={groupIndex === 0 ? sidebarPanel : undefined}
-                    />
-                  );
-                })}
+                <Suspense fallback={<div className="flex-1 bg-base p-4 text-xs text-ink-4">Loading editor…</div>}>
+                  {workspace.editorGroups.map((group, groupIndex) => {
+                    const groupActiveIndex = group.activePath
+                      ? workspace.files.findIndex((file) => file.name === group.activePath)
+                      : -1;
+                    const tabIndices = group.tabs
+                      .map((path) => workspace.files.findIndex((file) => file.name === path))
+                      .filter((index) => index >= 0);
+                    return (
+                      <CodeEditor
+                        key={`editor-group-${groupIndex}`}
+                        files={workspace.files}
+                        activeFileIndex={groupActiveIndex}
+                        activeFilePath={group.activePath}
+                        visibleTabIndices={tabIndices}
+                        editorGroupIndex={groupIndex}
+                        editorGroupCount={workspace.editorGroups.length}
+                        pinnedTabs={group.pinnedTabs}
+                        hideSidebar={groupIndex > 0}
+                        dirtyFiles={workspace.dirtyFiles}
+                        canWriteToDisk={workspace.canWriteToDisk}
+                        isSaving={workspace.isSaving}
+                        onSelectFile={(index) => workspace.selectFile(index, groupIndex)}
+                        onFocusGroup={workspace.focusEditorGroup}
+                        onSplitEditor={workspace.splitEditor}
+                        onCloseEditorGroup={workspace.closeEditorGroup}
+                        onReorderTabs={workspace.reorderEditorTabs}
+                        onTogglePinnedTab={workspace.togglePinnedTab}
+                        onCloseFile={workspace.closeFile}
+                        onCloseTab={workspace.closeTab}
+                        onChangeContent={workspace.updateActiveContent}
+                        onDeleteFile={workspace.deleteFile}
+                        onNewFile={onNewFile}
+                        onCreateDirectory={workspace.createDirectory}
+                        onDeleteEntry={workspace.deleteWorkspaceEntry}
+                        onSaveAll={onSaveAll}
+                        onRenameFile={(from, to) => void workspace.renameFile(from, to)}
+                        onRevertFile={() => void workspace.revertActiveFile()}
+                        revealTarget={revealTarget}
+                        workspaceName={workspace.workspace?.name}
+                        workspaceKind={workspace.workspace?.kind}
+                        diskFileCount={workspace.workspace?.diskFileCount}
+                        diskFileCountTruncated={workspace.workspace?.diskFileCountTruncated}
+                        nativeDirectoryPages={workspace.workspace?.kind === 'folder' ? workspace.directoryPages : undefined}
+                        loadingDirectories={workspace.loadingDirectories}
+                        onLoadDirectory={(path, cursor) => void workspace.loadDirectory(path, cursor)}
+                        onOpenPath={(path) => void workspace.openFile(path, groupIndex)}
+                        editorAi={editorAi}
+                        diagnostics={workspace.activeEditorGroup === groupIndex ? activeDiagnostics : []}
+                        onDefinitionRequest={onDefinitionRequest}
+                        semanticTokens={workspace.activeEditorGroup === groupIndex ? activeSemanticTokens : []}
+                        outlineAvailable={outlineEnabled}
+                        outlineSymbols={outline.symbols}
+                        isOutlineLoading={outline.isLoading}
+                        outlineError={outline.error}
+                        onSelectOutlineSymbol={onSelectOutlineSymbol}
+                        symbols={editorSymbols}
+                        quickFixes={editorQuickFixes}
+                        sidebarPanel={groupIndex === 0 ? sidebarPanel : undefined}
+                      />
+                    );
+                  })}
+                </Suspense>
               </div>
             </>
           )}

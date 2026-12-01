@@ -159,15 +159,9 @@ test('Hinglish and English conversational meta follow-ups route to conversationa
   assert.notEqual(concrete.kind, 'conversational');
 });
 
-test('explicit subagent or scout cues unlock interaction bundle for spawn_subagent', () => {
-  for (const prompt of [
-    'use subagents to scan auth and billing',
-    'spawn_subagent on src/hooks',
-    'run 2 scouts in parallel to inspect routes'
-  ]) {
-    const intent = classifyTurnIntent({ prompt, workspaceOpen: true });
-    assert.ok(intent.enabledBundles.has('interaction'), `Expected interaction bundle for "${prompt}"`);
-  }
+test('explicit ask me cues unlock interaction bundle for ask_user', () => {
+  const intent = classifyTurnIntent({ prompt: 'ask me which option to use before updating src/hooks', workspaceOpen: true });
+  assert.ok(intent.enabledBundles.has('interaction'));
 });
 
 test('a no-edit clause does not cancel mutation requested outside its scope', () => {

@@ -1,19 +1,16 @@
 import { AlertTriangle, Gift, KeyRound, ShieldCheck } from 'lucide-react';
 import {
+  computeStackedBarSegments,
+  formatCompactTokens
+} from '../../lib/billingDisplay';
+import {
   STARTER_INPUT_MODELS,
   STARTER_OUTPUT_MODELS,
   STARTER_PLAN
 } from '../../lib/starterPlan';
 import type { EntitlementSummary } from '../types';
 
-export function formatTokenAmount(value: number): string {
-  if (value >= 1_000_000) {
-    const millions = value / 1_000_000;
-    return Number.isInteger(millions) ? `${millions}M` : `${millions.toFixed(1)}M`;
-  }
-  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`;
-  return String(Math.max(0, Math.round(value)));
-}
+export const formatTokenAmount = formatCompactTokens;
 
 function StackedTokenBar({
   label,
@@ -28,22 +25,16 @@ function StackedTokenBar({
   gift: number;
   baseTone: string;
 }) {
-  const total = Math.max(1, base + gift);
-  const clampedUsed = Math.max(0, Math.min(total, used));
-  const baseUsed = Math.min(clampedUsed, base);
-  const giftUsed = Math.max(0, clampedUsed - base);
-  const basePct = (baseUsed / total) * 100;
-  const giftPct = (giftUsed / total) * 100;
-  const remaining = Math.max(0, total - clampedUsed);
+  const seg = computeStackedBarSegments(used, base, gift);
 
   return (
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
         <span className="font-medium text-ink">{label}</span>
         <span className="font-mono text-[11px] tabular-nums text-ink-3">
-          {formatTokenAmount(clampedUsed)} used ·{' '}
-          <strong className="font-semibold text-ink">{formatTokenAmount(remaining)} left</strong> /{' '}
-          {formatTokenAmount(total)}{' '}
+          {formatTokenAmount(seg.clampedUsed)} used ·{' '}
+          <strong className="font-semibold text-ink">{formatTokenAmount(seg.remaining)} left</strong> /{' '}
+          {formatTokenAmount(seg.total)}{' '}
           <span className="text-ok">
             ({formatTokenAmount(base)} + {formatTokenAmount(gift)} GIFT)
           </span>
@@ -52,13 +43,13 @@ function StackedTokenBar({
       <div className="flex h-2.5 w-full overflow-hidden rounded-full border border-line bg-base-2">
         <div
           className={`h-full transition-all duration-300 ${baseTone}`}
-          style={{ width: `${basePct}%` }}
-          title={`Base used: ${formatTokenAmount(baseUsed)} / ${formatTokenAmount(base)}`}
+          style={{ width: `${seg.basePct}%` }}
+          title={`Base used: ${formatTokenAmount(seg.baseUsed)} / ${formatTokenAmount(base)}`}
         />
         <div
           className="h-full bg-ok transition-all duration-300"
-          style={{ width: `${giftPct}%` }}
-          title={`Gift used: ${formatTokenAmount(giftUsed)} / ${formatTokenAmount(gift)}`}
+          style={{ width: `${seg.giftPct}%` }}
+          title={`Gift used: ${formatTokenAmount(seg.giftUsed)} / ${formatTokenAmount(gift)}`}
         />
       </div>
     </div>
@@ -155,7 +146,8 @@ export function UsageTokenVisualizer({
         <div className="flex items-center gap-2 text-xs text-ink-3">
           <Gift className="h-3.5 w-3.5 text-ok" />
           <span className="font-mono tabular-nums">
-            6M + 4M GIFT input · 2M + 1M GIFT output
+            {formatTokenAmount(inputBase)} + {formatTokenAmount(inputGift)} GIFT input ·{' '}
+            {formatTokenAmount(outputBase)} + {formatTokenAmount(outputGift)} GIFT output
           </span>
         </div>
       </div>
@@ -173,7 +165,7 @@ export function UsageTokenVisualizer({
             <button
               type="button"
               onClick={onUpgradeClick}
-              className="rounded-lg bg-warn px-3 py-1.5 text-[11px] font-bold text-ink-950 cursor-pointer"
+              className="rounded-lg bg-accent-strong px-3 py-1.5 text-[11px] font-semibold text-white transition-opacity hover:opacity-90 cursor-pointer"
             >
               Buy Starter Pack · ₹649
             </button>
@@ -226,7 +218,7 @@ export function UsageTokenVisualizer({
       <div className="mt-5 border-t border-line pt-4">
         <div className="mb-2.5 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-ink-4">
           <span>Included Starter Models</span>
-          <span className="font-mono">90% default / 10% heavy</span>
+          <span className="font-mono tabular-nums">90% default / 10% heavy</span>
         </div>
         <div className="grid gap-2 sm:grid-cols-2">
           {[...STARTER_INPUT_MODELS, ...STARTER_OUTPUT_MODELS].map((model) => {

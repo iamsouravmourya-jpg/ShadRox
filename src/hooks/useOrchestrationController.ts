@@ -12,7 +12,6 @@ import {
   type TurnIntentResult
 } from '../lib/agent/runPolicy';
 import { DEFAULT_MAX_TOOL_ROUNDS, runToolRounds, type ToolLoopResumeState, type ToolLoopResult } from '../lib/agent/toolLoop';
-import { abortActiveSubagents } from '../lib/agent/subagent';
 import { invalidateSemanticIndexPaths } from '../lib/agent/semanticIndex';
 import { parseToolBlocks, repairAndParseNativeToolArgs, stripToolBlocks } from '../lib/agent/toolProtocol';
 import { buildWorkspaceToolContext, type WorkspaceToolContext } from '../lib/agent/toolGatekeeper';
@@ -348,7 +347,6 @@ export function useOrchestrationController({
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
-      abortActiveSubagents();
     };
   }, []);
 
@@ -2661,7 +2659,6 @@ export function useOrchestrationController({
   const handleStop = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
-    abortActiveSubagents();
     setIsGenerating(false);
     setMessages((previous) =>
       previous.map((message) => message.streaming

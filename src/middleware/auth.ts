@@ -1,6 +1,7 @@
 import type { ApiRequest, ApiResponse } from '../../api/_http.js';
 import { sendError } from '../../api/_http.js';
 import {
+  ADMIN_SECRET_COOKIE_NAME,
   SESSION_COOKIE_NAME,
   extractBearerToken,
   getClientIp,
@@ -14,8 +15,16 @@ import {
   type PublicUser,
   type UserRole
 } from '../db/repository.js';
-import { getUserTotpRecord } from '../db/adminRepository.js';
 import {
+  getEmailReviewerGrantStatus,
+  getUserTotpRecord,
+  isReviewTokenRevoked
+} from '../db/adminRepository.js';
+import {
+  getConfiguredAdminEmails,
+  isEmailInAdminAllowlist,
+  verifyAdminSecret,
+  verifyAdminSecretSessionToken,
   verifyReadOnlyReviewToken,
   verifyTotpCode,
   verifyTwoFactorChallenge
@@ -27,6 +36,8 @@ export interface AdminAuthContext {
   actorEmail: string;
   actorRole: 'admin' | 'review';
   mode: 'admin' | 'review_user' | 'review_token';
+  authMethod: 'admin_secret' | 'allowlist' | 'review_user' | 'review_token';
+  isPrimaryAdmin: boolean;
   canWrite: boolean;
   ipAddress: string;
   userAgent: string;
@@ -116,19 +127,73 @@ function extractReviewToken(req: ApiRequest): string | null {
 }
 
 /**
- * Single RBAC guard for /adminpanel (requireWrite=true) and /adminreview (requireWrite=false).
+ * Single RBAC guard for /admin (/adminpanel) (requireWrite=true) and /adminreview (requireWrite=false).
+ * Primary admins authenticate via ADMIN_SECRET (header or signed session cookie) or ADMIN_EMAILS allowlist.
+ * Read-only reviewers authenticate via dynamically granted/persisted review access or shx_rev_* token.
  * Defense-in-depth: any non-GET request or requireWrite=true with a review token/user ALWAYS returns 403.
  */
-export function requireAdmin(requireWrite: boolean) {
+export function requireAdmin(requireWrite: boolean, options: { requirePrimaryAdmin?: boolean } = {}) {
   return async (req: ApiRequest, res: ApiResponse): Promise<AdminAuthContext | null> => {
     const method = (req.method || 'GET').toUpperCase();
     const isWriteMethod = method !== 'GET' && method !== 'HEAD';
+    const mustRequireWrite = requireWrite || isWriteMethod;
     const ipAddress = getClientIp(req);
     const userAgent = String(req.headers['user-agent'] ?? '');
 
-    if ((requireWrite || isWriteMethod) && !verifyMutationOrigin(req)) {
+    if (mustRequireWrite && !verifyMutationOrigin(req)) {
       sendError(res, 403, 'CSRF origin check failed.', 'CSRF_REJECTED');
       return null;
+    }
+
+    const rawHeaderSecret = req.headers['x-admin-secret'];
+    if (rawHeaderSecret !== undefined) {
+      const secretCandidate = Array.isArray(rawHeaderSecret) ? rawHeaderSecret[0] : rawHeaderSecret;
+      if (!verifyAdminSecret(secretCandidate)) {
+        sendError(res, 403, 'Invalid or unconfigured admin secret.', 'INVALID_ADMIN_SECRET');
+        return null;
+      }
+      const user = await resolveAuthenticatedUser(req);
+      if (user && user.status !== 'active') {
+        sendError(res, 403, 'Account is suspended.', 'ACCOUNT_SUSPENDED');
+        return null;
+      }
+      const allowlist = getConfiguredAdminEmails();
+      const userAllowlisted = Boolean(user && (allowlist.size === 0 || allowlist.has(user.email.toLowerCase())));
+      return {
+        actorId: userAllowlisted && user ? user.id : 'admin_secret',
+        actorEmail: userAllowlisted && user ? user.email : [...allowlist][0] || 'primary-admin@shadrox.local',
+        actorRole: 'admin',
+        mode: 'admin',
+        authMethod: 'admin_secret',
+        isPrimaryAdmin: true,
+        canWrite: true,
+        ipAddress,
+        userAgent
+      };
+    }
+
+    const cookies = parseCookies(req);
+    const adminSecretCookie = cookies[ADMIN_SECRET_COOKIE_NAME];
+    if (adminSecretCookie) {
+      const secretSession = verifyAdminSecretSessionToken(adminSecretCookie);
+      if (secretSession) {
+        const user = await resolveAuthenticatedUser(req);
+        if (user && user.status !== 'active') {
+          sendError(res, 403, 'Account is suspended.', 'ACCOUNT_SUSPENDED');
+          return null;
+        }
+        return {
+          actorId: secretSession.sub,
+          actorEmail: secretSession.email,
+          actorRole: 'admin',
+          mode: 'admin',
+          authMethod: 'admin_secret',
+          isPrimaryAdmin: true,
+          canWrite: true,
+          ipAddress,
+          userAgent
+        };
+      }
     }
 
     const reviewToken = extractReviewToken(req);
@@ -138,7 +203,11 @@ export function requireAdmin(requireWrite: boolean) {
         sendError(res, 401, 'Review link is invalid or has expired.', 'INVALID_REVIEW_TOKEN');
         return null;
       }
-      if (requireWrite || isWriteMethod) {
+      if (await isReviewTokenRevoked(payload.jti)) {
+        sendError(res, 403, 'Review link has been revoked by an administrator.', 'REVIEW_ACCESS_REVOKED');
+        return null;
+      }
+      if (mustRequireWrite || options.requirePrimaryAdmin) {
         sendError(res, 403, 'Review mode is strictly read-only. Mutations are forbidden.', 'REVIEW_READ_ONLY');
         return null;
       }
@@ -147,6 +216,8 @@ export function requireAdmin(requireWrite: boolean) {
         actorEmail: `${payload.email} (review-link)`,
         actorRole: 'review',
         mode: 'review_token',
+        authMethod: 'review_token',
+        isPrimaryAdmin: false,
         canWrite: false,
         ipAddress,
         userAgent
@@ -162,25 +233,47 @@ export function requireAdmin(requireWrite: boolean) {
       sendError(res, 403, 'Account is suspended.', 'ACCOUNT_SUSPENDED');
       return null;
     }
-    if (user.role !== 'admin' && user.role !== 'review') {
-      sendError(res, 403, 'Administrator privileges required.', 'ADMIN_FORBIDDEN');
+
+    if (isEmailInAdminAllowlist(user.email)) {
+      return {
+        actorId: user.id,
+        actorEmail: user.email,
+        actorRole: 'admin',
+        mode: 'admin',
+        authMethod: 'allowlist',
+        isPrimaryAdmin: true,
+        canWrite: true,
+        ipAddress,
+        userAgent
+      };
+    }
+
+    const reviewerStatus = await getEmailReviewerGrantStatus(user.email);
+    if (reviewerStatus === 'revoked') {
+      sendError(res, 403, 'Read-only reviewer access has been revoked.', 'REVIEW_ACCESS_REVOKED');
       return null;
     }
 
-    if (user.role === 'review' && (requireWrite || isWriteMethod)) {
-      sendError(res, 403, 'Review role is strictly read-only. Write actions are disabled.', 'REVIEW_READ_ONLY');
-      return null;
+    if (reviewerStatus === 'active' || (reviewerStatus === 'none' && user.role === 'review')) {
+      if (mustRequireWrite || options.requirePrimaryAdmin) {
+        sendError(res, 403, 'Review role is strictly read-only. Write actions are disabled.', 'REVIEW_READ_ONLY');
+        return null;
+      }
+      return {
+        actorId: user.id,
+        actorEmail: user.email,
+        actorRole: 'review',
+        mode: 'review_user',
+        authMethod: 'review_user',
+        isPrimaryAdmin: false,
+        canWrite: false,
+        ipAddress,
+        userAgent
+      };
     }
 
-    return {
-      actorId: user.id,
-      actorEmail: user.email,
-      actorRole: user.role,
-      mode: user.role === 'admin' ? 'admin' : 'review_user',
-      canWrite: user.role === 'admin',
-      ipAddress,
-      userAgent
-    };
+    sendError(res, 403, 'Administrator privileges required.', 'ADMIN_FORBIDDEN');
+    return null;
   };
 }
 

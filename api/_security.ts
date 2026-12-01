@@ -81,6 +81,8 @@ function isHttpsRequest(req: ApiRequest): boolean {
   return false;
 }
 
+export const ADMIN_SECRET_COOKIE_NAME = 'shadrox_admin_sec';
+
 export function setSessionCookie(req: ApiRequest, res: ApiResponse, rawToken: string, maxAgeSeconds = Math.floor(SESSION_TTL_MS / 1000)): void {
   const secure = isHttpsRequest(req);
   const attrs = [
@@ -97,6 +99,30 @@ export function clearSessionCookie(req: ApiRequest, res: ApiResponse): void {
   const secure = isHttpsRequest(req);
   const attrs = [
     `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+    secure ? 'SameSite=None; Secure; Partitioned' : 'SameSite=Lax'
+  ];
+  appendSetCookie(res, attrs.join('; '));
+}
+
+export function setAdminSecretCookie(req: ApiRequest, res: ApiResponse, signedToken: string, maxAgeSeconds = 8 * 3600): void {
+  const secure = isHttpsRequest(req);
+  const attrs = [
+    `${ADMIN_SECRET_COOKIE_NAME}=${encodeURIComponent(signedToken)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${maxAgeSeconds}`,
+    secure ? 'SameSite=None; Secure; Partitioned' : 'SameSite=Lax'
+  ];
+  appendSetCookie(res, attrs.join('; '));
+}
+
+export function clearAdminSecretCookie(req: ApiRequest, res: ApiResponse): void {
+  const secure = isHttpsRequest(req);
+  const attrs = [
+    `${ADMIN_SECRET_COOKIE_NAME}=`,
     'Path=/',
     'HttpOnly',
     'Max-Age=0',

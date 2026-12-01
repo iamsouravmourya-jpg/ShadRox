@@ -18,6 +18,8 @@ export interface AdminSessionInfo {
     actorEmail: string;
     actorRole: 'admin' | 'review';
     mode: 'admin' | 'review_user' | 'review_token';
+    authMethod?: 'admin_secret' | 'allowlist' | 'review_user' | 'review_token';
+    isPrimaryAdmin?: boolean;
     canWrite: boolean;
   };
   canWrite: boolean;
@@ -26,6 +28,20 @@ export interface AdminSessionInfo {
     totpEnabled: boolean;
     emailOtpAvailable: boolean;
   };
+}
+
+export interface AdminReviewerGrant {
+  id: string;
+  kind: 'email' | 'token';
+  email: string;
+  label: string;
+  jti?: string;
+  grantedBy: string;
+  grantedAt: string;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  revokedBy: string | null;
+  active: boolean;
 }
 
 export interface AdminUserItem extends WebUser {
@@ -264,19 +280,52 @@ export async function downloadAdminCsv(path: string, filename: string, reviewTok
 
 export const adminApi = {
   getBootstrapStatus: () =>
-    adminFetch<{ ok: boolean; hasAdmin: boolean; passcodeRequired: boolean }>('/api/admin/bootstrap-status'),
+    adminFetch<{
+      ok: boolean;
+      hasAdmin: boolean;
+      passcodeRequired: boolean;
+      secretLoginEnabled: boolean;
+      allowlistConfigured: boolean;
+    }>('/api/admin/bootstrap-status'),
 
-  claimAdmin: (payload: { email?: string; name?: string; password?: string; passcode?: string }) =>
+  claimAdmin: (payload: { email?: string; name?: string; password?: string; passcode?: string; secret?: string }) =>
     adminFetch<{ ok: boolean; user: WebUser }>('/api/admin/claim', {
       method: 'POST',
       body: JSON.stringify(payload)
     }),
 
+  loginWithSecret: (secret: string) =>
+    adminFetch<{ ok: boolean; canWrite: boolean; readOnly: boolean; expiresAt: string }>('/api/admin/auth', {
+      method: 'POST',
+      body: JSON.stringify({ secret })
+    }),
+
+  signout: () =>
+    adminFetch<{ ok: boolean }>('/api/admin/signout', {
+      method: 'POST',
+      body: '{}'
+    }),
+
   getSession: (reviewToken?: string | null) =>
     adminFetch<AdminSessionInfo & { ok: boolean }>('/api/admin/session', { method: 'GET' }, reviewToken),
 
+  listReviewers: (reviewToken?: string | null) =>
+    adminFetch<{ ok: boolean; reviewers: AdminReviewerGrant[] }>('/api/admin/reviewers', { method: 'GET' }, reviewToken),
+
+  grantReviewer: (payload: { email: string; label?: string; ttlHours?: number | null }) =>
+    adminFetch<{ ok: boolean; reviewer: AdminReviewerGrant; reviewers: AdminReviewerGrant[] }>('/api/admin/reviewers', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+
+  revokeReviewer: (payload: { grantId?: string; email?: string; jti?: string; reason?: string }) =>
+    adminFetch<{ ok: boolean; revokedCount: number; reviewers: AdminReviewerGrant[] }>(
+      '/api/admin/reviewers/revoke',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
   createReviewToken: (ttlSeconds = 7200, twoFa: TwoFactorPayload = {}) =>
-    adminFetch<{ ok: boolean; reviewToken: string; expiresAt: string; reviewPath: string }>(
+    adminFetch<{ ok: boolean; reviewToken: string; jti: string; expiresAt: string; reviewPath: string }>(
       '/api/admin/review-token',
       { method: 'POST', body: JSON.stringify({ ttlSeconds, ...twoFa }) }
     ),

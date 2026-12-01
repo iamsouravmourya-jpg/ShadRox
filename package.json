@@ -137,10 +137,6 @@
       {
         "from": "electron/shell-integration",
         "to": "shell-integration"
-      },
-      {
-        "from": "electron/vendor/js-debug",
-        "to": "js-debug"
       }
     ],
     "win": {

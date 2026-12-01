@@ -17,6 +17,7 @@ import {
 } from './schema.js';
 import { STARTER_MODELS, STARTER_PLAN } from '../lib/starterPlan.js';
 import { calculateUsageCostInr } from '../lib/adminMetrics.js';
+import { isEmailInAdminAllowlist } from '../lib/adminSecurity.js';
 import { generateToken, hashToken, newId, sessionExpiryDate } from '../../api/_security.js';
 
 export type PlanId = 'free' | 'starter' | (string & {});
@@ -38,8 +39,7 @@ export interface PublicUser {
 }
 
 export function resolveDefaultRoleForEmail(email: string): UserRole {
-  const ownerEmail = (process.env.ADMIN_EMAIL?.trim() || 'iamsouravmaurya@gmail.com').toLowerCase();
-  if (email.trim().toLowerCase() === ownerEmail) {
+  if (isEmailInAdminAllowlist(email)) {
     return 'admin';
   }
   return 'user';

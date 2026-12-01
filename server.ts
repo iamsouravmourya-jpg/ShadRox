@@ -92,7 +92,7 @@ export async function startServer(options: {
     if (allowedCorsOrigin && requestOrigin && requestOrigin === allowedCorsOrigin) {
       res.setHeader('Access-Control-Allow-Origin', allowedCorsOrigin);
       res.setHeader('Access-Control-Allow-Credentials', 'true');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Review-Token');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Review-Token, X-Admin-Secret');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
       res.setHeader('Vary', 'Origin');
       if (req.method === 'OPTIONS') {

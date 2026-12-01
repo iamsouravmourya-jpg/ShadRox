@@ -134,7 +134,7 @@ export function listToolBundleCatalog(): Array<{ category: ToolBundleCategory; t
     { category: 'review', tools: TOOL_CATEGORY_MAP.review, summary: 'Pre-finish git diff review for secrets, TODOs, debug prints' },
     { category: 'jobs', tools: TOOL_CATEGORY_MAP.jobs, summary: 'List, read output, or stop background command jobs' },
     { category: 'terminal', tools: TOOL_CATEGORY_MAP.terminal, summary: 'Read interactive terminal state or submit approval-gated input' },
-    { category: 'interaction', tools: TOOL_CATEGORY_MAP.interaction, summary: 'Ask structured user questions or spawn bounded helper subagent' },
+    { category: 'interaction', tools: TOOL_CATEGORY_MAP.interaction, summary: 'Ask structured user questions' },
     { category: 'mcp', tools: [], summary: 'Discover and invoke user-configured external MCP tools' }
   ];
 }
@@ -231,9 +231,6 @@ export function isToolEnabledInContext(toolName: string, state: WorkspaceToolCon
     if (toolName === 'job_control') return state.activeJobCount > 0 || activeBundles.has('jobs');
     if (toolName === 'terminal_state') return state.hasActiveTerminal === true || state.terminalAwaitingInput || activeBundles.has('terminal');
     if (toolName === 'ask_user') return activeBundles.has('interaction');
-    // Helpers require an explicit interaction request and an execution turn;
-    // advisory/conversational turns and nested scouts stay read-only.
-    if (toolName === 'spawn_subagent') return false;
     return false;
   }
 
@@ -286,10 +283,6 @@ export function isToolEnabledInContext(toolName: string, state: WorkspaceToolCon
   }
   if (toolName === 'ask_user') {
     return activeBundles.has('interaction');
-  }
-  // spawn_subagent stays unwired (dead code): never enabled, even if asked.
-  if (toolName === 'spawn_subagent') {
-    return false;
   }
 
   return true;

@@ -37,7 +37,7 @@ export const FAQS: LandingFaq[] = [
   },
   {
     q: 'Do I need an account?',
-    a: 'A Google account is required to sign in to the web workspace and the desktop app. ShadRox stores only your email, name, avatar URL, app version, and platform. There is no password to create.'
+    a: 'A Google account connects your web dashboard and the desktop app. ShadRox stores only your email, name, avatar URL, app version, and platform. There is no password to create.'
   },
   {
     q: 'Does ShadRox store my project in the cloud?',

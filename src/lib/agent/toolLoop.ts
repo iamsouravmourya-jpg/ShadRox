@@ -6,7 +6,6 @@ import { applyTaskUpdates, completionGuard, renderTaskPlan, type TaskPlan } from
 import { FINISH_TOOL_NAME, parseFinishDetails, renderFinishSummary } from './finishTool';
 import { allowsEffect, type RunPolicy, type ToolBundleCategory, type ToolEffect } from './runPolicy';
 import { TOOL_CATEGORY_MAP } from './toolGatekeeper';
-import { MAX_CONCURRENT_SUBAGENTS } from './subagent';
 import type { AttemptRecord, AttemptState } from '../taskUsage';
 import type { FailureReceipt } from '../repairProof';
 import { flightRecorder } from '../observability/flightRecorder';
@@ -201,10 +200,6 @@ export interface ToolLoopInput {
   existingWorkspace?: boolean;
   /** Called immediately when unlock_tools activates specialized bundles for subsequent rounds. */
   onUnlockTools?: (unlocked: ReadonlySet<ToolBundleCategory>) => void;
-  /** When true (inside an isolated scout), spawn_subagent is strictly refused to prevent recursion. */
-  disallowSubagents?: boolean;
-  /** Live per-tool execution hook (used by subagents for real-time card step telemetry). */
-  onToolStep?: (event: { phase: 'start' | 'done'; call: ToolCall; outcome?: ToolOutcome }) => void;
 }
 
 /* ------------------------------------------------------------------ *
@@ -230,7 +225,6 @@ function effectForCall(call: ToolCall): ToolEffect {
   const action = typeof call.args.action === 'string' ? call.args.action.toLowerCase() : '';
   if (call.name === 'job_control') return action === 'stop' || action === 'kill' ? 'execute' : 'read';
   if (call.name === 'preview_inspect') return action === 'click' || action === 'type' || action === 'mobile' ? 'execute' : 'read';
-  if (call.name === 'spawn_subagent') return 'execute';
   return classifyToolEffect(call.name);
 }
 
@@ -932,12 +926,6 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
           problems.push(`"${call.name}" is not a tool. Available: ${availableToolNames(externalNames)}.`);
           continue;
         }
-        if (input.disallowSubagents && call.name === 'spawn_subagent') {
-          const effect = effectForCall(call);
-          denied.push({ call, effect });
-          problems.push(`${summarizeCall(call)} was refused: subagents cannot spawn nested subagents.`);
-          continue;
-        }
         if (policy) {
           const effect = effectForCall(call);
           if (!allowsEffect(policy.mode, effect)) {
@@ -1150,18 +1138,13 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
         }
       }
       const t0 = Date.now();
-      const executeTool = async (call: ToolCall, options?: RunToolOptions): Promise<ToolOutcome> => {
-        input.onToolStep?.({ phase: 'start', call });
-        const outcome = await runTool(input.workspaceId as string, call, {
+      const executeTool = async (call: ToolCall, options?: RunToolOptions): Promise<ToolOutcome> =>
+        runTool(input.workspaceId as string, call, {
           signal: input.signal,
-          nestedSubagent: input.disallowSubagents,
           ...options
         });
-        input.onToolStep?.({ phase: 'done', call, outcome });
-        return outcome;
-      };
       const hasSequentialStep = batch.some(
-        (call, position) => isExternal[position] || call.name === 'spawn_subagent' || effectForCall(call) !== 'read'
+        (call, position) => isExternal[position] || effectForCall(call) !== 'read'
       );
       let batchOutcomes: ToolOutcome[];
       if (hasSequentialStep) {
@@ -1181,43 +1164,6 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
 
         let position = 0;
         while (position < batch.length) {
-          const isParallelScout = !isExternal[position] && batch[position].name === 'spawn_subagent';
-          if (isParallelScout) {
-            // Qoder/Kilo-style 2-scout model: run the first MAX_CONCURRENT_SUBAGENTS
-            // spawn_subagent calls in parallel, and cleanly cap any excess in the
-            // same round with a notice instead of running them.
-            let groupEnd = position + 1;
-            while (
-              groupEnd < batch.length &&
-              !isExternal[groupEnd] &&
-              batch[groupEnd].name === 'spawn_subagent'
-            ) {
-              groupEnd += 1;
-            }
-            const indices: number[] = [];
-            for (let idx = position; idx < groupEnd; idx += 1) indices.push(idx);
-            const allowed = indices.slice(0, MAX_CONCURRENT_SUBAGENTS);
-            const excess = indices.slice(MAX_CONCURRENT_SUBAGENTS);
-            await Promise.all(
-              allowed.map(async (batchIndex, slotPosition) => {
-                batchOutcomes[batchIndex] = await executeTool(batch[batchIndex], {
-                  subagentSlot: ((slotPosition % MAX_CONCURRENT_SUBAGENTS) + 1) as 1 | 2
-                });
-              })
-            );
-            for (const batchIndex of excess) {
-              batchOutcomes[batchIndex] = {
-                ok: false,
-                content: '',
-                refused: true,
-                error: `Subagent cap: at most ${MAX_CONCURRENT_SUBAGENTS} subagents run per round. `
-                  + `The first ${MAX_CONCURRENT_SUBAGENTS} scouts are running in parallel; `
-                  + 're-spawn this scout in the next round once they finish.'
-              };
-            }
-            position = groupEnd;
-            continue;
-          }
           const isParallelTerminal = !isExternal[position] && batch[position].name === 'run_command';
           if (isParallelTerminal) {
             let groupEnd = position + 1;
@@ -1254,14 +1200,9 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
           }
 
           const call = batch[position];
-          if (isExternal[position] && external) {
-            input.onToolStep?.({ phase: 'start', call });
-            const outcome = await external.call(call);
-            input.onToolStep?.({ phase: 'done', call, outcome });
-            batchOutcomes[position] = outcome;
-          } else {
-            batchOutcomes[position] = await executeTool(call);
-          }
+          batchOutcomes[position] = isExternal[position] && external
+            ? await external.call(call)
+            : await executeTool(call);
           position += 1;
         }
       } else {
@@ -1397,8 +1338,7 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
       const paths = effect === 'write' ? writePathsOf(call) : pathsOf(call);
       // These calls may execute or inspect live state, but they do not mutate the
       // workspace and must not stale a verification that already succeeded.
-      const mutating = call.name !== 'spawn_subagent'
-        && call.name !== 'terminal_answer'
+      const mutating = call.name !== 'terminal_answer'
         && call.name !== 'verify'
         && call.name !== 'job_control'
         && call.name !== 'preview_inspect'

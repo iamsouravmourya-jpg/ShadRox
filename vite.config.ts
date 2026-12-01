@@ -4,7 +4,7 @@ import obfuscatorPlugin from 'vite-plugin-javascript-obfuscator';
 import { createRequire } from 'module';
 import path from 'path';
 import {defineConfig, loadEnv, type Plugin} from 'vite';
-import {encodeWebhook} from './src/lib/webhook-codec';
+import { encodeWebhook } from './src/lib/webhook-codec.ts';
 
 const rootDir = import.meta.dirname ?? path.resolve('.');
 const nodeRequire = createRequire(import.meta.url);
@@ -73,9 +73,20 @@ export default defineConfig(({ mode, command }) => {
         output: {
           manualChunks(id) {
             const normalized = id.replace(/\\/g, '/');
+            if (
+              normalized.includes('/src/lib/agent/') ||
+              normalized.includes('/src/lib/agents/') ||
+              normalized.includes('/node_modules/shell-quote/') ||
+              normalized.includes('/node_modules/zod/')
+            ) {
+              return 'agent-engine';
+            }
             if (!normalized.includes('/node_modules/')) return undefined;
             if (normalized.includes('/node_modules/react-dom/') || normalized.includes('/node_modules/react/') || normalized.includes('/node_modules/scheduler/')) {
               return 'react-vendor';
+            }
+            if (normalized.includes('/node_modules/firebase/') || normalized.includes('/node_modules/@firebase/')) {
+              return 'firebase-vendor';
             }
             if (normalized.includes('/node_modules/@xterm/')) {
               return 'xterm-vendor';
@@ -86,10 +97,13 @@ export default defineConfig(({ mode, command }) => {
             if (normalized.includes('/node_modules/esbuild-wasm/')) {
               return 'esbuild-vendor';
             }
+            if (normalized.includes('/node_modules/@codemirror/lang-')) {
+              return 'codemirror-langs';
+            }
             if (
               normalized.includes('/node_modules/@uiw/react-codemirror/') ||
               normalized.includes('/node_modules/@lezer/') ||
-              (normalized.includes('/node_modules/@codemirror/') && !normalized.includes('/node_modules/@codemirror/lang-'))
+              normalized.includes('/node_modules/@codemirror/')
             ) {
               return 'codemirror-core';
             }

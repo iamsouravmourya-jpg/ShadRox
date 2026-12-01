@@ -42,8 +42,9 @@ function apply() {
   resolved = mode;
   if (typeof document !== 'undefined') {
     document.documentElement.dataset.theme = resolved;
+    document.documentElement.classList.toggle('dark', resolved === 'dark');
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', resolved === 'light' ? '#f6f7fb' : '#090a0d');
+    if (meta) meta.setAttribute('content', resolved === 'light' ? '#f8fafc' : '#0a0b12');
   }
   // The native chrome (window buttons, dialogs) follows the same choice.
   getDesktopBridge()?.setTheme?.(mode);

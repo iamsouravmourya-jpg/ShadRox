@@ -165,8 +165,7 @@ const GENERAL_CONCEPTUAL_QA_RE =
 const META_FOLLOWUP_RE =
   /(?:\b(?:kyu|kyun|kyon)\s+(?:nhi|nahi|nai)\s+(?:kar|kiya|kr|hua|ho)|^(?:why\s+(?:didn'?t|did\s+not|aren'?t|are\s+not|haven'?t|wouldn'?t)\s+you|why\s+did\s+you\s+(?:just|stop|ignore|skip|reply|respond|wait)|what\s+were\s+you\s+doing)\b|\b(?:kya\s+kar\s+raha\s+(?:tha|hai)|kyu\s+bol\s+raha|pehle\s+(?:kyu|kyon)\s+(?:nhi|nahi)\s+kiya|tune\s+(?:kyu|kyon)\s+(?:nhi|nahi)|tumne\s+(?:kyu|kyon)\s+(?:nhi|nahi)|ab\s+(?:jakar|jaake)\s+hua|aise\s+kyu\s+kiya)\b)/i;
 
-const SUBAGENT_INTENT_RE = /\b(?:subagents?|spawn[_\s]+(?:sub)?agents?|spawn\s+agent|delegate|use\s+(?:sub)?agents?|(?:parallel|multiple|2|two|do)\s+(?:sub)?agents?|swarm|scouts?)\b/i;
-const INTERACTION_INTENT_RE = new RegExp(`(?:\\bask\\s+me\\b|${SUBAGENT_INTENT_RE.source})`, 'i');
+const INTERACTION_INTENT_RE = /\bask\s+me\b/i;
 
 const BUNDLE_RULES: Array<[ToolBundleCategory, RegExp]> = [
   ['preview', /\b(?:preview|ui|ux|css|tailwind|style|layout|blank|white\s*screen|screenshot|render|console|dom|viewport|responsive|navbar|sidebar|modal|button|logo|svg|icon|page|route|component|visual|animation|dark\s*mode|theme|frontend)\b/i],
@@ -343,15 +342,12 @@ export function classifyTurnIntent(input: TurnIntentInput): TurnIntentResult {
   }
 
   const enabledBundles = detectIntentToolBundles(input);
-  const requestsSubagents = SUBAGENT_INTENT_RE.test(prompt);
   const hasNoEditGuard = NO_EDIT_GUARD_RE.test(prompt);
   const hasScopedMutation = hasNoEditGuard && hasActionableMutationOutsideNoEditGuard(prompt);
 
   if (
-    !requestsSubagents && (
-      PLAN_ASK_RE.test(prompt) ||
-      (hasNoEditGuard && !hasScopedMutation)
-    )
+    PLAN_ASK_RE.test(prompt) ||
+    (hasNoEditGuard && !hasScopedMutation)
   ) {
     return {
       kind: 'advisory',
@@ -364,7 +360,7 @@ export function classifyTurnIntent(input: TurnIntentInput): TurnIntentResult {
   }
 
   if (
-    !requestsSubagents && !hasScopedMutation && (
+    !hasScopedMutation && (
       ((QUESTION_LEAD_RE.test(prompt) || EXPLORATION_VERB_RE.test(prompt)) && !EXECUTION_IMPERATIVE_RE.test(prompt)) ||
       (INTERROGATIVE_QA_LEAD_RE.test(prompt) && !POLITE_OR_ACTION_REQUEST_RE.test(prompt))
     )
@@ -399,5 +395,5 @@ export function promptLooksMutating(prompt: string): boolean {
   const text = prompt.trim();
   if (!text) return false;
   if (NO_EDIT_GUARD_RE.test(text) && !hasActionableMutationOutsideNoEditGuard(text)) return false;
-  return EXECUTION_IMPERATIVE_RE.test(text) || FILE_PATH_OR_EXT_RE.test(text) || SUBAGENT_INTENT_RE.test(text);
+  return EXECUTION_IMPERATIVE_RE.test(text) || FILE_PATH_OR_EXT_RE.test(text);
 }

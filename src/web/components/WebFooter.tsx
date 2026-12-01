@@ -52,11 +52,6 @@ export function WebFooter({ onNavigate }: WebFooterProps) {
                 </a>
               </li>
               <li>
-                <a href="/ide" onClick={(e) => go(e, '/ide')} className="hover:text-ink">
-                  Web Workspace
-                </a>
-              </li>
-              <li>
                 <a href="/privacy" onClick={(e) => go(e, '/privacy')} className="hover:text-ink">
                   Privacy
                 </a>
