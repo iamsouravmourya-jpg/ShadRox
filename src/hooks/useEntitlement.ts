@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { webApi } from '../web/apiClient';
 import type { EntitlementSummary, PublicApiKey, WebUser } from '../web/types';
 
@@ -20,10 +20,16 @@ export function useEntitlement() {
     apiKeys: [],
     error: null
   });
+  const refreshRequestId = useRef(0);
 
   const refresh = useCallback(async () => {
+    const requestId = ++refreshRequestId.current;
+    setState((prev) => (prev.authenticated ? prev : { ...prev, loading: true, error: null }));
+
     try {
       const data = await webApi.me();
+      if (requestId !== refreshRequestId.current) return data;
+
       setState({
         loading: false,
         authenticated: data.authenticated,
@@ -34,6 +40,8 @@ export function useEntitlement() {
       });
       return data;
     } catch (error) {
+      if (requestId !== refreshRequestId.current) return null;
+
       setState((prev) => ({
         ...prev,
         loading: false,
