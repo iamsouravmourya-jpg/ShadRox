@@ -2,7 +2,8 @@
 
 > Ye file ShadRox ke andar ek prompt submit karne se lekar streamed AI response + tool
 > execution + persistence tak ka **pura end-to-end flow** ASCII me dikhata hai.
-> Har phase ke saath real file paths, function names aur line numbers diye gaye hain.
+> Section 21 hosted website ke auth, user dashboard, Starter usage aur admin routes ka
+> current flow bhi map karta hai. Phases ke saath real file paths aur function names diye hain.
 
 Legend:
 ```
@@ -714,6 +715,9 @@ Legend:
 ================================================================================
  19. TEAM REMOVED, SUBAGENTS UNWIRED, BILLING/PLANS UI (2026-11-28)
 ================================================================================
+  Historical snapshot: this section describes the desktop UI state on 2026-11-28.
+  Hosted website auth and Razorpay billing are covered by the current Section 21.
+
   BIG-CHANGE PASS (typecheck + vite build + 2531 tests green, 1 skipped):
 
   (A) SPECIALIST TEAM (4 agents + coordinator) — FULLY DELETED
@@ -775,5 +779,88 @@ Legend:
         non-mutating -> details.verified. Full verify tool (Gates 0-6, tools.ts) runs only
         when a mutating, non-docs turn is unverified; read-only/docs rely on cached hashes
         + LSP problems. (Tiering pre-existed; confirmed intact, not duplicated.)
+
+================================================================================
+21. HOSTED WEBSITE AUTH, PERSONAL DASHBOARD & ADMIN ROUTES (2026-12-01)
+================================================================================
+
+  (A) ROUTE MAP
+
+       /                 public landing page
+       /auth             website sign-in / sign-up (Google PKCE or email)
+       /dashboard        user's account, plan, usage and desktop-key dashboard
+       /admin            full admin console; direct entry, role protected
+       /adminpanel       legacy alias for /admin
+       /adminreview      read-only supervisor console
+
+       src/web/WebPlatformApp.tsx
+         LANDING_ROUTES + isAuthRoute + isDashboardRoute
+         /admin and /adminpanel -> AdminConsoleView(routeReadOnly=false)
+         /adminreview          -> AdminConsoleView(routeReadOnly=true)
+       src/web/components/WebNavbar.tsx
+         User-facing navbar links to /dashboard; no Admin/Review shortcut.
+
+  (B) WEBSITE SIGN-IN -> SESSION -> USER DASHBOARD
+
+       Navbar "Sign in"
+         |
+         v
+       /auth -> AuthView (src/web/pages/AuthView.tsx)
+         |
+         +-- Google (PKCE)
+         |     random verifier -> SHA-256 challenge
+         |     redirect_to = window.location.origin
+         |     Supabase returns ?code=... at / or /auth
+         |     getAuthCallbackPath() maps the root callback to /auth
+         |     exchangeCode() -> POST /api/auth/supabase
+         |       supabaseSessionHandler() verifies Supabase token
+         |       -> upsertOAuthUser() -> createSession()
+         |       -> HttpOnly shadrox_sid cookie
+         |
+         +-- Email/password
+               POST /api/auth/signup or /api/auth/signin
+               -> create account/session -> HttpOnly shadrox_sid cookie
+         |
+         v
+       finish()
+         -> onAuthSuccess()
+         -> useEntitlement.refresh() -> GET /api/auth/me
+         -> onNavigate('/dashboard')
+
+       Landing-page Google CTA is a separate Firebase popup flow:
+       signInWithPopup() -> POST /api/auth/firebase -> refresh -> /dashboard.
+
+       Stale-response guard:
+         useEntitlement.ts assigns each refresh a request sequence ID; an older
+         /api/auth/me response cannot overwrite a newer authenticated response.
+         An unauthenticated account remains loading while a new refresh is pending,
+         preventing the dashboard guard from redirecting during sign-in.
+
+  (C) PERSONAL DASHBOARD
+
+       /dashboard -> DashboardBillingView (src/web/pages/DashboardBillingView.tsx)
+         GET /api/auth/me provides user + entitlement + desktop API keys.
+         Account summary cards show:
+           current plan/status | input balance | output balance | active desktop keys
+         Account email verification state is shown near the greeting.
+         Plan & usage section -> UsageTokenVisualizer:
+           Starter remaining/used input and output, base + GIFT allowance,
+           cache/reasoning totals, BYOK status, and included-model usage.
+         Desktop IDE Session Keys section:
+           create/list/revoke keys; show key prefix, creation date, last use.
+
+       Free · BYOK:
+         no hosted token grant; user supplies their own provider key.
+       Starter:
+         ₹649 one-time; 10M input + 3M output tokens (6M + 4M GIFT input,
+         2M + 1M GIFT output); no agents or team seats.
+         Successful payment verification refreshes the account entitlement,
+         so the dashboard changes to Starter and displays the token pool.
+
+       Payment endpoints:
+         POST /api/billing/razorpay/order  -> create order
+         POST /api/billing/razorpay/verify -> verify signature + activate Starter
+       Production checkout was intentionally left paused on 2026-12-01
+       (order endpoint returns CHECKOUT_PAUSED); no live purchase was made.
 
   ── End of file ──
