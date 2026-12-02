@@ -166,7 +166,7 @@ async function resolveMention(
       if (content === null || content === undefined) return null;
       return {
         phrase: `'${relPath}' (see below for file content)`,
-        block: `<file_content path="${escapeAttr(relPath)}">\n${markUntrustedData(clipBlock(scrubWorkspaceText(content.length > 0 ? content : '(empty file)'), maxCharsPerBlock))}\n</file_content>`
+        block: `<file_content path="${escapeAttr(relPath)}">\n${markUntrustedData(clipBlock(scrubWorkspaceText(content.length > 0 ? content : '(empty file)', relPath), maxCharsPerBlock), relPath)}\n</file_content>`
       };
     }
     return null;

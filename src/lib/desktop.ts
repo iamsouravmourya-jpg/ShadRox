@@ -10,7 +10,7 @@ export interface DesktopWorkspace {
   name: string;
   kind: 'folder' | 'file';
   files: Array<{ name: string; content: string; version?: string }>;
-  /** Explorer-visible file count for folder workspaces (capped at 5000). */
+  /** Explorer-visible file count for folder workspaces (capped at 25000). */
   fileCount?: number;
   fileCountTruncated?: boolean;
   /** Paths + sizes for every explorer-visible file; contents are not read. */
@@ -635,6 +635,7 @@ export interface ShadRoxDesktopAPI {
   /** Unlinks one file, or recursively removes a folder inside the workspace. */
   deletePath: (workspaceId: string, path: string) => Promise<{ path: string; kind: 'file' | 'directory' }>;
   searchFiles: (workspaceId: string, query: string, limit?: number) => Promise<WorkspaceSearchHit[]>;
+  globFiles?: (workspaceId: string, pattern: string, limit?: number) => Promise<{ files: string[]; truncated: boolean }>;
   searchContent: (workspaceId: string, options: ContentSearchOptions) => Promise<ContentSearchResult>;
   setDirty: (dirty: boolean) => Promise<void>;
   /** Syncs the native window chrome (title-bar overlay, dialogs) with the app theme. */

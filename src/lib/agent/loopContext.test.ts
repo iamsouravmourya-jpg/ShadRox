@@ -23,7 +23,7 @@ test('a short transcript is returned untouched, by reference', () => {
 
 test('the trigger is 70% of the budget', () => {
   assert.equal(COMPACT_TRIGGER_SHARE, 0.7);
-  assert.equal(LOOP_CONTEXT_BUDGET_CHARS, 160_000);
+  assert.equal(LOOP_CONTEXT_BUDGET_CHARS, 1_500_000);
   assert.equal(KEEP_RECENT_OBSERVATIONS, 4);
 });
 
@@ -93,11 +93,13 @@ test('isToolObservation only flags user turns carrying a results fence', () => {
 test('computeLoopContextBudgetChars scales safely with small and large context windows', () => {
   const small = computeLoopContextBudgetChars(8_192, 2_048, 8_000);
   assert.ok(small >= MIN_LOOP_CONTEXT_BUDGET_CHARS && small < LOOP_CONTEXT_BUDGET_CHARS);
-  const large = computeLoopContextBudgetChars(128_000, 8_192, 16_000);
-  assert.equal(large, LOOP_CONTEXT_BUDGET_CHARS);
+  const medium = computeLoopContextBudgetChars(128_000, 8_192, 16_000);
+  assert.ok(medium > small && medium < LOOP_CONTEXT_BUDGET_CHARS);
+  const huge = computeLoopContextBudgetChars(1_000_000, 8_192, 16_000);
+  assert.equal(huge, LOOP_CONTEXT_BUDGET_CHARS);
 });
 
-test('upsertWorkingMemory pins right after the first user turn and is never compacted', () => {
+test('upsertWorkingMemory pins before the volatile tail without breaking prefix cache or last observation and survives compaction', () => {
   const base: ChatTurn[] = [{ role: 'user', content: 'upgrade app' }];
   for (let i = 0; i < 6; i += 1) {
     base.push({ role: 'assistant', content: `round ${i}` });
@@ -109,7 +111,10 @@ test('upsertWorkingMemory pins right after the first user turn and is never comp
     pendingRequirements: ['Update landing page version'],
     latestDiagnostics: []
   });
-  assert.ok(withMemory[1].content.startsWith(WORKING_MEMORY_HEADER));
+  assert.equal(withMemory[0].content, base[0].content);
+  assert.equal(withMemory[1].content, base[1].content, 'earlier prefix turns stay byte-identical');
+  assert.ok(withMemory[withMemory.length - 2].content.startsWith(WORKING_MEMORY_HEADER));
+  assert.equal(withMemory[withMemory.length - 1].content, base[base.length - 1].content, 'latest observation stays at tail');
   const compacted = compactToolObservations(withMemory, 1_000);
   assert.ok(compacted.compacted > 0);
   const pinned = compacted.messages.find((m) => m.content.startsWith(WORKING_MEMORY_HEADER));
@@ -181,4 +186,22 @@ test('hardCapChatHistory pins the system/first-user/working-memory turns and the
   // A transcript already under the cap is returned by reference (cache-stable).
   const short = messages.slice(0, 5);
   assert.equal(hardCapChatHistory(short, 12), short);
+});
+
+test('hardCapChatHistory never leaves an orphaned shadrox:results without its shadrox:tools anchor', () => {
+  const messages: ChatTurn[] = [
+    { role: 'system', content: 'WORKSPACE TOOLS' },
+    { role: 'user', content: 'root ask' }
+  ];
+  for (let i = 0; i < 12; i += 1) {
+    messages.push({ role: 'assistant', content: `\`\`\`shadrox:tools\n[{"name":"read_file","args":{"path":"f${i}.ts"}}]\n\`\`\`` });
+    messages.push(observation(`content ${i}`));
+  }
+  // Ask for a cap whose raw arithmetic offset would land on an observation index.
+  const capped = hardCapChatHistory(messages, 11);
+  for (let i = 0; i < capped.length; i += 1) {
+    if (capped[i].content.includes('```shadrox:results')) {
+      assert.ok(i > 0 && capped[i - 1].content.includes('```shadrox:tools'), 'every kept tool result has its calling assistant turn immediately before it');
+    }
+  }
 });

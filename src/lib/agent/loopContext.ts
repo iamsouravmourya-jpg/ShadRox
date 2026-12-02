@@ -1,4 +1,5 @@
 import type { ChatTurn } from '../ai';
+import { pairAnchorIndices } from '../compaction/pairOrder';
 
 /**
  * Context compaction for long tool turns.
@@ -13,7 +14,7 @@ import type { ChatTurn } from '../ai';
  * returned one and records the event; nothing here touches the provider.
  */
 
-export const LOOP_CONTEXT_BUDGET_CHARS = 160_000;
+export const LOOP_CONTEXT_BUDGET_CHARS = 1_500_000;
 export const MIN_LOOP_CONTEXT_BUDGET_CHARS = 20_000;
 export const COMPACT_TRIGGER_SHARE = 0.7;
 /** The newest observations stay verbatim — they are the working evidence. */
@@ -265,13 +266,24 @@ export function formatWorkingMemoryMessage(state: WorkingMemoryState): string {
 export function upsertWorkingMemory(messages: ChatTurn[], state: WorkingMemoryState): ChatTurn[] {
   const content = formatWorkingMemoryMessage(state);
   const existingIndex = messages.findIndex((turn) => isWorkingMemoryMessage(turn));
-  if (existingIndex >= 0) {
-    if (messages[existingIndex].content === content) return messages;
-    return messages.map((turn, index) => (index === existingIndex ? { ...turn, content } : turn));
+  if (existingIndex >= 0 && messages[existingIndex].content === content) {
+    return messages;
   }
+  const withoutMemory = existingIndex >= 0
+    ? messages.filter((_, index) => index !== existingIndex)
+    : messages;
   const entry: ChatTurn = { role: 'user', content };
-  if (messages.length === 0) return [entry];
-  return [messages[0], entry, ...messages.slice(1)];
+  if (withoutMemory.length <= 1) {
+    return [...withoutMemory, entry];
+  }
+  const anchors = pairAnchorIndices(withoutMemory.map((turn) => turn.content));
+  const tailStart = anchors[withoutMemory.length - 1];
+  const insertAt = tailStart >= 0 && tailStart < withoutMemory.length ? tailStart : withoutMemory.length - 1;
+  return [
+    ...withoutMemory.slice(0, insertAt),
+    entry,
+    ...withoutMemory.slice(insertAt)
+  ];
 }
 
 /**
@@ -347,8 +359,12 @@ export function hardCapChatHistory(messages: ChatTurn[], maxMessages = 90): Chat
       pinnedIndices.add(i);
     }
   }
+  const anchors = pairAnchorIndices(messages.map((m) => m.content));
   const tailSlots = Math.max(10, maxMessages - pinnedIndices.size);
-  const tailStart = Math.max(0, messages.length - tailSlots);
+  let tailStart = Math.max(0, messages.length - tailSlots);
+  while (tailStart > 0 && anchors[tailStart] < tailStart && !pinnedIndices.has(anchors[tailStart])) {
+    tailStart = anchors[tailStart];
+  }
   const kept: ChatTurn[] = [];
   for (let i = 0; i < messages.length; i += 1) {
     if (pinnedIndices.has(i) || i >= tailStart) {

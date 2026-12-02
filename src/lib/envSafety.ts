@@ -39,7 +39,7 @@ const SENSITIVE_NAME_RE = new RegExp(
 );
 
 /** Value-based patterns — strip even innocuously named vars with cred-shaped values. */
-const SENSITIVE_VALUE_RE = /^(?:ghp_|gho_|ghs_|ghu_|github_pat_)[0-9A-Za-z_]{16,}$|^(?:AKIA|ASIA)[0-9A-Z]{16}$|^AIza[0-9A-Za-z_-]{20,}$|^gsk_[0-9A-Za-z_-]{20,}$|^sk-[0-9A-Za-z_-]{20,}$/;
+const SENSITIVE_VALUE_RE = /^(?:ghp_|gho_|ghs_|ghu_|github_pat_)[0-9A-Za-z_]{16,}$|^(?:AKIA|ASIA)[0-9A-Z]{16}$|^AIza[0-9A-Za-z_-]{20,}$|^gsk_[0-9A-Za-z_-]{20,}$|^sk-[0-9A-Za-z_-]{20,}$|^shx_[0-9A-Za-z_-]{16,}$/;
 
 const SECRET_TEXT_PATTERNS: readonly RegExp[] = [
   /\b(?:gh[pousr]_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,})\b/g,
@@ -48,6 +48,7 @@ const SECRET_TEXT_PATTERNS: readonly RegExp[] = [
   /\bAQ\.[0-9A-Za-z_-]{20,}\b/g,
   /\bgsk_[0-9A-Za-z_-]{20,}\b/g,
   /\bsk-[0-9A-Za-z_-]{20,}\b/g,
+  /\bshx_[0-9A-Za-z_-]{16,}\b/g,
   /\bBearer\s+[0-9A-Za-z._~+/-]{12,}={0,2}/gi,
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
   /-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/gi
@@ -56,18 +57,23 @@ const SECRET_TEXT_PATTERNS: readonly RegExp[] = [
 const SECRET_ASSIGNMENT_RE =
   /\b((?:[A-Za-z0-9.-]*_)?(?:API[_-]?KEY|ACCESS[_-]?KEY(?:[_-]?ID)?|SECRET(?:[_-]?(?:ACCESS[_-]?)?KEY)?|(?:(?:AUTH|ACCESS|REFRESH)[_-]?)?TOKEN|PASSWORD|PASSWD|PRIVATE[_-]?KEY|CLIENT[_-]?SECRET|CREDENTIALS?))\b(\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s,;}\]]+)/gi;
 
+const CODE_EXTENSION_RE =
+  /\.(?:[cm]?ts|tsx|[cm]?js|jsx|py|pyw|go|rs|java|kt|kts|cs|rb|php|swift|c|cc|cpp|h|hpp|scala|json|jsonc)$/i;
+
 /** Removes provider-bound credentials from automatically included workspace text.
  *
- * `filePath` is optional: when the text is TypeScript/JavaScript source
- * (.ts/.tsx/.js/.jsx), the assignment-pattern redaction (`SECRET_ASSIGNMENT_RE`)
- * is skipped so valid code syntax like `const apiKey = (...)` is never shredded
- * into `[REDACTED_SECRET]`. Only actual secret string literals (`sk-...`,
- * `AIza...`, `ghp_...`, PEM blocks, bearer tokens) are still masked in source.
+ * `filePath` is optional: when the text is source code (.ts/.tsx/.js/.jsx/.py/
+ * .go/.rs/.java/.cs/.rb/.php/.json, etc.), generic assignment redaction
+ * (`SECRET_ASSIGNMENT_RE`) is skipped so valid syntax like
+ * `const apiKey = readConfig()` is never shredded into `[REDACTED_SECRET]`.
+ * Config/env files (.env*, .ini, .yaml, .yml, .toml, .properties) and actual
+ * high-entropy secret tokens (`sk-...`, `AIza...`, `ghp_...`, `shx_...`, PEM
+ * blocks, bearer tokens) are still masked everywhere.
  */
 export function scrubWorkspaceText(text: string, filePath?: string): string {
-  const isSourceFile = filePath ? /\.(?:[cm]?ts|tsx|[cm]?js|jsx)$/i.test(filePath) : false;
+  const isCodeFile = filePath ? CODE_EXTENSION_RE.test(filePath.trim()) : false;
   let scrubbed = text;
-  if (!isSourceFile) {
+  if (!isCodeFile) {
     scrubbed = scrubbed.replace(
       SECRET_ASSIGNMENT_RE,
       (_match, name: string, separator: string) => `${name}${separator}[REDACTED_SECRET]`

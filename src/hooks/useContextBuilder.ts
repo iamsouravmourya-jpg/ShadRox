@@ -776,6 +776,7 @@ export function useContextBuilder({
         }
         files.push({
           label: `Active file (${workspace.activeFile.name}):`,
+          path: workspace.activeFile.name,
           language: workspace.activeFile.language,
           content: workspace.activeFile.content,
           maxChars: ACTIVE_FILE_EXCERPT_CHARS
@@ -792,6 +793,7 @@ export function useContextBuilder({
           }
           files.push({
             label: `Attached file (${attached.name}):`,
+            path: attached.name,
             language: attached.language,
             content: attached.content,
             maxChars: ATTACHED_FILE_EXCERPT_CHARS

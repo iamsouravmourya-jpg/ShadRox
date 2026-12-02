@@ -28,6 +28,12 @@ export interface InstantTweakInput {
   writesFiles: boolean;
   /** An editor file is open and its bytes are available. */
   hasActiveFile: boolean;
+  /** Prompt contains @file/@folder mentions or inline attachment tags. */
+  hasMentions?: boolean;
+  /** Composer has attached files, pinned symbols, pasted blocks, external files, or images. */
+  hasAttachments?: boolean;
+  /** Conversation already contains earlier turns. */
+  hasMultiTurnHistory?: boolean;
 }
 
 /**
@@ -35,12 +41,17 @@ export interface InstantTweakInput {
  *
  * Conservative on purpose: a tweak must be a SHORT, write-mode request against
  * an open file whose wording names a local edit. Anything with a code fence, a
- * question shape, or task-sized length falls through to the normal turn so a
- * cheap model is never trusted with work it cannot do in one pass.
+ * question shape, @mentions, external attachments, multi-turn references, or
+ * task-sized length falls through to the normal turn so a cheap model is never
+ * trusted with work it cannot do in one pass.
  */
 export function isInstantTweakCandidate(input: InstantTweakInput): boolean {
   const text = input.text.trim();
   if (!text || !input.writesFiles || !input.hasActiveFile) return false;
+  if (input.hasMentions || input.hasAttachments || input.hasMultiTurnHistory) return false;
+  if (/(^|\s)@[^\s]+/.test(text)) return false;
+  if (/<(?:pasted-text|attached-external-file)\b/i.test(text)) return false;
+  if (/\b(above|previous|earlier|last message|that function|from before)\b/i.test(text)) return false;
   if (text.length > MAX_TWEAK_CHARS) return false;
   if (text.split(/\s+/).length > MAX_TWEAK_WORDS) return false;
   if (text.includes('```')) return false;

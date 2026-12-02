@@ -22,6 +22,7 @@ const shadroxDesktop = Object.freeze({
   createDirectory: (id, path) => ipcRenderer.invoke('workspace:create-directory', id, path),
   deletePath: (id, path) => ipcRenderer.invoke('workspace:delete-path', id, path),
   searchFiles: (id, query, limit) => ipcRenderer.invoke('workspace:search-files', id, query, limit),
+  globFiles: (id, pattern, limit) => ipcRenderer.invoke('workspace:glob-files', id, pattern, limit),
   searchContent: (id, options) => ipcRenderer.invoke('workspace:search-content', id, options),
   setDirty: (dirty) => ipcRenderer.invoke('app:set-dirty', dirty),
   setTheme: (mode) => ipcRenderer.invoke('app:set-theme', mode),

@@ -37,3 +37,12 @@ test('buildInstantTweakSystemPrompt names the target and teaches the edit fences
   // No active file: falls back to a generic target and still forbids tools.
   assert.match(buildInstantTweakSystemPrompt(null).join('\n'), /the active file/);
 });
+
+test('isInstantTweakCandidate refuses @mentions, attachments, and multi-turn references', () => {
+  assert.equal(isInstantTweakCandidate({ ...base, text: 'update @src/other.ts to match' }), false);
+  assert.equal(isInstantTweakCandidate({ ...base, hasMentions: true, text: 'rename foo to bar' }), false);
+  assert.equal(isInstantTweakCandidate({ ...base, hasAttachments: true, text: 'rename foo to bar' }), false);
+  assert.equal(isInstantTweakCandidate({ ...base, hasMultiTurnHistory: true, text: 'rename foo to bar' }), false);
+  assert.equal(isInstantTweakCandidate({ ...base, text: 'fix that function from before' }), false);
+  assert.equal(isInstantTweakCandidate({ ...base, text: 'update <pasted-text>foo</pasted-text>' }), false);
+});

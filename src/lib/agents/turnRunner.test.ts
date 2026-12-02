@@ -537,13 +537,13 @@ test('a successful mutating command is counted as a workspace write by the real 
   await withBridge(
     {
       platform: 'win32',
-      runCommand: async () => ({ stdout: '10 tests passed', stderr: '', exitCode: 0 })
+      runCommand: async () => ({ stdout: 'generated 1 file', stderr: '', exitCode: 0 })
     },
     async () => {
       const { result } = await turn({
         responses: [
-          toolBlock([{ name: 'run_command', args: { command: 'npm test' } }]),
-          'The tests pass.'
+          toolBlock([{ name: 'run_command', args: { command: 'node scripts/codegen.mjs' } }]),
+          'Generated code.'
         ],
         expectedFiles: []
       });

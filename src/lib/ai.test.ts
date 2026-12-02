@@ -1394,3 +1394,45 @@ test('a stream inside an open tool-loop run joins that run and leaves the stop t
   assert.equal(flightRecorder.readEvents(runId).at(-1)!.type, 'stop');
   flightRecorder.reset();
 });
+
+test('a hung response header hits STREAM_HEADER timeout and replays as APIConnectionError without colliding with idle watchdog', async () => {
+  const clock = fakeClock();
+  let calls = 0;
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+    calls += 1;
+    if (calls === 1) {
+      return await new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(new DOMException('The operation was aborted', 'AbortError'));
+        }, { once: true });
+      });
+    }
+    return streamResponse([sseDelta('recovered'), sseDone]);
+  }) as unknown as typeof fetch;
+
+  try {
+    let text = '';
+    let error: string | null = null;
+    const notices: Array<{ reason: string }> = [];
+    await streamChat(
+      {
+        provider: 'groq',
+        model: 'openai/gpt-oss-120b',
+        messages: [{ role: 'user', content: 'hi' }],
+        retry: { ...clock.retry, headerTimeoutMs: 15, maxAttempts: 2 }
+      },
+      {
+        onDelta: (chunk) => { text += chunk; },
+        onError: (msg) => { error = msg; },
+        onRetry: (n) => { notices.push({ reason: n.reason }); }
+      }
+    );
+    assert.equal(calls, 2);
+    assert.equal(text, 'recovered');
+    assert.equal(error, null);
+    assert.deepEqual(notices.map((n) => n.reason), ['APIConnectionError']);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

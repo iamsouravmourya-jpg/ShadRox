@@ -1788,6 +1788,17 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
         const pattern = asString(call.args.pattern);
         if (!pattern) return refusal('find_by_glob needs a pattern: a glob matched against workspace-relative paths.');
         const limit = Math.min(Math.max(asNumber(call.args.limit) ?? MAX_SEARCH_RESULTS, 1), MAX_SEARCH_RESULTS);
+        if (typeof desktop.globFiles === 'function') {
+          try {
+            const direct = await desktop.globFiles(workspaceId, pattern, limit);
+            if (direct.files.length === 0) {
+              return { ok: true, content: clip(`No files match "${pattern}".${direct.truncated ? ' (the walk hit its scan cap before finishing — narrow the pattern with a directory prefix)' : ''}`) };
+            }
+            return { ok: true, content: clip(`${direct.files.join('\n')}${direct.truncated ? '\n(truncated — narrow the pattern or raise limit)' : ''}`) };
+          } catch {
+            /* fallback to paginated listDirectory walk */
+          }
+        }
         let rules: GitignoreRule[] = [];
         try {
           const ignoreFile = await desktop.readFile(workspaceId, '.gitignore');

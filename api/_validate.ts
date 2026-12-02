@@ -26,7 +26,7 @@ export class RequestRejectedError extends Error {
 
 /** Raw JSON body caps, per route. Deliberately far below Express' global 20mb cap. */
 export const BODY_LIMITS = {
-  chat: 1_600_000,
+  chat: 10_000_000,
   fim: 240_000,
   commitMessage: 240_000,
   refine: 64_000,
@@ -35,13 +35,13 @@ export const BODY_LIMITS = {
   githubPush: 3_000_000
 } as const;
 
-/** Per-field caps. Sized for real editor payloads, not for a denial-of-service. */
+/** Per-field caps. Sized for large-window coding prompts without removing DoS bounds. */
 export const FIELD_LIMITS = {
   chatMessages: 120,
-  chatMessageChars: 60_000,
+  chatMessageChars: 600_000,
   /** Pre-budget cap; the per-model budget in `ai/_budget.ts` trims this further. */
-  systemInstructionChars: 200_000,
-  resumePrefixChars: 60_000,
+  systemInstructionChars: 900_000,
+  resumePrefixChars: 120_000,
   modelChars: 120,
   /** A provider key is <100 chars; anything longer is not a key. */
   apiKeyChars: 512,
@@ -157,7 +157,7 @@ export function chatMessages(raw: Raw, key = 'messages'): ChatMessageInputShape[
       }
       if (!CHAT_ROLES.includes(role as (typeof CHAT_ROLES)[number])) return null;
       const imageData = entry.imageData;
-      if (imageData !== undefined && (typeof imageData !== 'string' || imageData.length > 1_200_000 || !/^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=\r\n]+$/i.test(imageData))) {
+      if (imageData !== undefined && (typeof imageData !== 'string' || imageData.length > 5_000_000 || !/^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=\r\n]+$/i.test(imageData))) {
         throw new RequestRejectedError(400, '`imageData` must be a valid base64 image data URL.', 'INVALID_IMAGE_DATA');
       }
       return {

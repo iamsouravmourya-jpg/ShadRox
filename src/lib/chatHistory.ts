@@ -18,7 +18,7 @@ import type { ChatMessage, PersistedWriteOutcome, SubagentActivityRecord } from 
 const HISTORY_KEY = 'shadrox.chat.history';
 const MAX_WORKSPACES = 12;
 const MAX_MESSAGES = 80;
-const MAX_MESSAGE_CHARS = 120_000;
+const MAX_MESSAGE_CHARS = 600_000;
 /** A base64 screenshot is display sugar; past a few hundred KB it is not worth the quota. */
 const MAX_ATTACHMENT_CHARS = 300_000;
 

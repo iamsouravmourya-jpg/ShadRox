@@ -234,3 +234,29 @@ test('an unrelated in-stream error is not resent', async () => {
   assert.ok(error instanceof UpstreamError);
   assert.match((error as UpstreamError).message, /Invalid API key/);
 });
+
+test('custom endpoint sends reasoning_effort when thinking is set and drops it cleanly on 400', async () => {
+  const { captured, result, error } = await outbound(
+    (attempt) => (attempt === 0 ? rejected(400, "Unknown parameter: 'reasoning_effort'") : okWithUsage()),
+    { thinking: 'high' }
+  );
+  assert.equal(error, null);
+  assert.equal(captured.length, 2);
+  assert.equal(captured[0].body.reasoning_effort, 'high');
+  assert.equal('reasoning_effort' in captured[1].body, false);
+  assert.deepEqual(result.droppedFeatures, ['reasoning_effort']);
+});
+
+test('custom endpoint swaps max_tokens to max_completion_tokens on newer OpenAI-compatible models', async () => {
+  const { captured, result, error } = await outbound(
+    (attempt) => (attempt === 0
+      ? rejected(400, "Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens' instead.")
+      : okWithUsage())
+  );
+  assert.equal(error, null);
+  assert.equal(captured.length, 2);
+  assert.ok(typeof captured[0].body.max_tokens === 'number');
+  assert.equal('max_tokens' in captured[1].body, false);
+  assert.ok(typeof captured[1].body.max_completion_tokens === 'number');
+  assert.deepEqual(result.droppedFeatures, ['max_tokens->max_completion_tokens']);
+});

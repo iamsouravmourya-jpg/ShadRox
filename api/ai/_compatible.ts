@@ -113,13 +113,16 @@ export async function streamCustomEndpoint(
     withTools: boolean,
     withMarkers: boolean,
     withStreamOptions: boolean,
-    withCacheKey: boolean
+    withCacheKey: boolean,
+    withReasoning: boolean,
+    tokenLimitField: 'max_tokens' | 'max_completion_tokens'
   ) =>
     JSON.stringify({
       model,
       messages: buildMessages(request, withMarkers),
       ...(withTemperature ? { temperature } : {}),
-      max_tokens: maxOutputTokens,
+      ...(withReasoning && request.thinking ? { reasoning_effort: request.thinking } : {}),
+      [tokenLimitField]: maxOutputTokens,
       ...(withCacheKey && baseCacheKey ? { prompt_cache_key: baseCacheKey } : {}),
       stream: true,
       ...(withStreamOptions ? { stream_options: { include_usage: true } } : {}),
@@ -140,7 +143,9 @@ export async function streamCustomEndpoint(
     withTools: boolean,
     withMarkers: boolean,
     withStreamOptions: boolean,
-    withCacheKey: boolean
+    withCacheKey: boolean,
+    withReasoning: boolean,
+    tokenLimitField: 'max_tokens' | 'max_completion_tokens'
   ) =>
     fetchUpstream(
       url,
@@ -150,7 +155,7 @@ export async function streamCustomEndpoint(
           Authorization: `Bearer ${apiKey}`,
           'Content-Type': 'application/json'
         },
-        body: body(withTemperature, withTools, withMarkers, withStreamOptions, withCacheKey)
+        body: body(withTemperature, withTools, withMarkers, withStreamOptions, withCacheKey, withReasoning, tokenLimitField)
       },
       signal,
       fetchAttempts,
@@ -162,14 +167,16 @@ export async function streamCustomEndpoint(
   let withTemperature = true;
   let withStreamOptions = true;
   let withCacheKey = Boolean(baseCacheKey);
-  let response = await send(withTemperature, 1, withTools, withMarkers, withStreamOptions, withCacheKey);
+  let withReasoning = Boolean(request.thinking);
+  let tokenLimitField: 'max_tokens' | 'max_completion_tokens' = 'max_tokens';
+  let response = await send(withTemperature, 1, withTools, withMarkers, withStreamOptions, withCacheKey, withReasoning, tokenLimitField);
   let payload = response.ok ? '' : await readErrorPayload(response);
 
   // Feature-drop ladder as a LOOP: gateways name one unsupported field per
   // rejection, and fixing the earlier one reveals the next one, so every
   // rejection re-checks all rungs against the new payload instead of walking a
   // one-pass chain (which left later rungs — tools especially — unreachable).
-  for (let round = 0; round < 5 && !response.ok; round += 1) {
+  for (let round = 0; round < 7 && !response.ok; round += 1) {
     // A gateway that forwards Claude but not Anthropic's content-part extension:
     // drop the markers, keep the request. One replay of a rejected body costs
     // nothing (it never reached a model), and the ordering discipline that
@@ -180,6 +187,15 @@ export async function streamCustomEndpoint(
     } else if (withCacheKey && /prompt_cache_key/i.test(payload)) {
       withCacheKey = false;
       droppedFeatures.push('prompt_cache_key');
+    } else if (withReasoning && /reasoning(?:_effort)?|unsupported.*reasoning|unrecognized.*reasoning/i.test(payload)) {
+      withReasoning = false;
+      droppedFeatures.push('reasoning_effort');
+    } else if (
+      tokenLimitField === 'max_tokens'
+      && /max_tokens.*(?:unsupported|not supported|deprecated|invalid|use\s+['"]?max_completion_tokens)|unsupported.*max_tokens/i.test(payload)
+    ) {
+      tokenLimitField = 'max_completion_tokens';
+      droppedFeatures.push('max_tokens->max_completion_tokens');
     } else if (withTools && (rejectsNativeTools(payload) || rejectsToolCall(payload))) {
       withTools = false;
       droppedFeatures.push('tools');
@@ -200,7 +216,7 @@ export async function streamCustomEndpoint(
     } else {
       break;
     }
-    response = await send(withTemperature, 1, withTools, withMarkers, withStreamOptions, withCacheKey);
+    response = await send(withTemperature, 1, withTools, withMarkers, withStreamOptions, withCacheKey, withReasoning, tokenLimitField);
     payload = response.ok ? '' : await readErrorPayload(response);
   }
 
@@ -256,12 +272,6 @@ export async function streamCustomEndpoint(
       if (typeof parsed?.model === 'string' && parsed.model.trim()) {
         servedModel = parsed.model.trim();
       }
-      if (parsed?.usage) {
-        // DEBUG: inspect the provider's real usage object. `prompt_tokens_details.
-        // cached_tokens > 0` means the upstream actually served a prompt-cache hit.
-        console.log('[prompt-cache] usage =', JSON.stringify(parsed.usage));
-        console.log('[prompt-cache] cached_tokens =', parsed.usage?.prompt_tokens_details?.cached_tokens ?? 0);
-      }
       usage = mergeOpenAiUsage(usage, parsed?.usage);
     });
 
@@ -297,7 +307,7 @@ export async function streamCustomEndpoint(
 
     withTools = false;
     droppedFeatures.push('tools');
-    response = await send(withTemperature, 1, withTools, withMarkers, withStreamOptions, withCacheKey);
+    response = await send(withTemperature, 1, withTools, withMarkers, withStreamOptions, withCacheKey, withReasoning, tokenLimitField);
     if (!response.ok) {
       throw new UpstreamError(
         sanitizeErrorMessage(await readErrorPayload(response), 'Custom endpoint rejected the request.'),

@@ -153,6 +153,6 @@ export function nativeToolDefinitions(value: unknown): NativeToolDefinition[] | 
       parameters: parameters as Record<string, unknown>
     };
   });
-  if (JSON.stringify(definitions).length > 24_000) throw new Error('Tool definitions are too large.');
+  if (JSON.stringify(definitions).length > 64_000) throw new Error('Tool definitions are too large.');
   return definitions;
 }

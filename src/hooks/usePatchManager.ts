@@ -299,8 +299,22 @@ export function usePatchManager({
         } else {
           outcome = await saveFilesAtomicWithHooks(applied);
         }
-        if (outcome.failed && outcome.written === 0) {
-          workspace.applyFilePatches(revertAtomicJobs(jobs));
+        if (outcome.failed) {
+          const revertPatches = revertAtomicJobs(jobs);
+          workspace.applyFilePatches(revertPatches);
+          if (outcome.written > 0 && desktop && nativeWorkspaceId) {
+            if (revertPatches.length > 0) {
+              await desktop.saveFiles(
+                nativeWorkspaceId,
+                revertPatches.map((patch) => ({ name: patch.path, content: patch.content }))
+              ).catch(() => {});
+            }
+            for (const job of jobs) {
+              if (job.created) {
+                await desktop.deletePath(nativeWorkspaceId, job.path).catch(() => {});
+              }
+            }
+          }
           const reverted = withLanded.map((patch) => {
             if (!patch.landed || !applied.includes(patch.landed)) return patch;
             const job = jobs.find((candidate) => candidate.path === patch.landed);

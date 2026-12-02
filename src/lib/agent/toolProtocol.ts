@@ -358,8 +358,8 @@ function payloadOf(entries: ResultEntry[], share: number | null): unknown[] {
     // file it read/edited — the agent never re-reads a file it already touched.
     const path = entry.path ? { path: entry.path } : {};
     return entry.ok
-      ? { tool: entry.name, ok: true, result: markUntrustedData(text), ...path }
-      : { tool: entry.name, ok: false, error: markUntrustedData(text), ...path };
+      ? { tool: entry.name, ok: true, result: markUntrustedData(text, entry.path), ...path }
+      : { tool: entry.name, ok: false, error: markUntrustedData(text, entry.path), ...path };
   });
 }
 
@@ -391,8 +391,8 @@ export function serializeResults(results: Array<{ name: string; ok: boolean; con
   return output;
 }
 
-export function markUntrustedData(content: string): string {
-  const escaped = scrubWorkspaceText(content)
+export function markUntrustedData(content: string, filePath?: string): string {
+  const escaped = scrubWorkspaceText(content, filePath)
     .replaceAll(UNTRUSTED_DATA_BEGIN, `\\${UNTRUSTED_DATA_BEGIN}`)
     .replaceAll(UNTRUSTED_DATA_END, `\\${UNTRUSTED_DATA_END}`);
   return `${UNTRUSTED_DATA_BEGIN}\n${escaped}\n${UNTRUSTED_DATA_END}`;

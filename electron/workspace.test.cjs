@@ -607,3 +607,28 @@ test('a single-file workspace has no project documents', async () => {
   const opened = await access.openFiles([file]);
   assert.deepEqual(await access.projectDocs(opened.workspaceId), []);
 });
+
+test('globFiles honours .gitignore, excludes traversal patterns, sorts matches lexicographically, and bounds results', async (context) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'shadrox-glob-'));
+  context.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.mkdir(path.join(root, 'src', 'components'), { recursive: true });
+  await fs.mkdir(path.join(root, 'coverage'), { recursive: true });
+  await fs.writeFile(path.join(root, '.gitignore'), 'coverage/\n');
+  await fs.writeFile(path.join(root, 'src', 'z.ts'), 'export const z = 1;\n');
+  await fs.writeFile(path.join(root, 'src', 'a.ts'), 'export const a = 1;\n');
+  await fs.writeFile(path.join(root, 'src', 'components', 'Button.tsx'), 'export const Button = () => null;\n');
+  await fs.writeFile(path.join(root, 'coverage', 'report.ts'), 'export const r = 1;\n');
+
+  const access = createWorkspaceAccess();
+  const opened = await access.openFolder(root);
+  const tsOnly = await access.globFiles(opened.workspaceId, '**/*.ts');
+  assert.equal(tsOnly.truncated, false);
+  assert.deepEqual(tsOnly.files, ['src/a.ts', 'src/z.ts']);
+
+  const limited = await access.globFiles(opened.workspaceId, 'src/**/*', 2);
+  assert.equal(limited.files.length, 2);
+  assert.equal(limited.truncated, true);
+
+  const traversal = await access.globFiles(opened.workspaceId, '../*.ts');
+  assert.deepEqual(traversal, { files: [], truncated: false });
+});

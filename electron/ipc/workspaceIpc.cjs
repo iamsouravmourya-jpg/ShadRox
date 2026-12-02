@@ -328,6 +328,11 @@ function createWorkspaceService({
       return workspaceAccess.searchFiles(workspaceId, query, limit);
     });
 
+    handleMachineSensitive('workspace:glob-files', async (event, workspaceId, pattern, limit) => {
+      assertTrustedRenderer(event);
+      return workspaceAccess.globFiles(workspaceId, pattern, limit);
+    });
+
     handleMachineSensitive('workspace:search-content', async (event, workspaceId, options) => {
       assertTrustedRenderer(event);
       return workspaceAccess.searchContent(workspaceId, options);

@@ -20,9 +20,9 @@ function verify(root, files) {
 
 test('limits are exported with the documented values', () => {
   assert.deepEqual({ ...CHANGE_VERIFY_LIMITS }, {
-    maxFiles: 50,
+    maxFiles: 400,
     maxFileBytes: 2 * 1024 * 1024,
-    maxTotalBytes: 8 * 1024 * 1024,
+    maxTotalBytes: 32 * 1024 * 1024,
     maxIssues: 200
   });
 });
@@ -209,7 +209,7 @@ test('more than the maximum number of files is rejected', (t) => {
   );
   assert.throws(
     () => verify(root, files),
-    /at most 50 files/
+    /at most 400 files/
   );
 });
 
@@ -218,17 +218,17 @@ test('the total byte budget is enforced', (t) => {
   const chunk = `.a {}\n/*${'y'.repeat(CHANGE_VERIFY_LIMITS.maxFileBytes - 10)}*/`;
   assert.equal(Buffer.byteLength(chunk, 'utf8'), CHANGE_VERIFY_LIMITS.maxFileBytes);
   const files = Array.from(
-    { length: 5 },
+    { length: 17 },
     (_, index) => ({ path: `src/style${index}.css`, content: chunk })
   );
 
   const result = verify(root, files);
   assert.equal(result.ok, false);
-  assert.equal(result.checked, 4);
-  assert.deepEqual(result.skipped, ['src/style4.css']);
+  assert.equal(result.checked, 16);
+  assert.deepEqual(result.skipped, ['src/style16.css']);
   assert.equal(result.issues.length, 1);
   assert.equal(result.issues[0].code, 'CHANGE_SET_TOO_LARGE');
-  assert.equal(result.issues[0].path, 'src/style4.css');
+  assert.equal(result.issues[0].path, 'src/style16.css');
 });
 
 test('empty and whitespace-only content is skipped', (t) => {

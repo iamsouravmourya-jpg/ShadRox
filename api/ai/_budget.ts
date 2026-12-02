@@ -59,10 +59,17 @@ export function budgetRequest(
   model: string,
   messages: BudgetedMessage[],
   rawSystemInstruction?: string,
-  framingChars = 0
+  framingChars = 0,
+  clientContextWindow?: number
 ): BudgetedRequest {
   const capabilities = resolveBudgetCapabilities(provider, model);
-  const contextWindow = capabilities.contextWindow;
+  const boundedClientWindow =
+    typeof clientContextWindow === 'number' && Number.isFinite(clientContextWindow) && clientContextWindow >= 4_096
+      ? Math.min(2_000_000, Math.floor(clientContextWindow))
+      : undefined;
+  const contextWindow = capabilities.source === 'default' && boundedClientWindow
+    ? boundedClientWindow
+    : capabilities.contextWindow;
   const maxOutput = capabilities.maxOutput;
   const capabilitySource = capabilities.source ?? 'default';
   const reservedFramingChars = Number.isFinite(framingChars) ? Math.max(0, Math.floor(framingChars)) : 0;
@@ -77,7 +84,8 @@ export function budgetRequest(
   );
   const systemCap = Math.min(
     MAX_SYSTEM_INSTRUCTION_CHARS,
-    Math.max(MIN_BUDGET_CHARS, Math.floor(inputBudgetChars * 0.6))
+    inputBudgetChars,
+    Math.max(Math.min(MIN_BUDGET_CHARS, inputBudgetChars), Math.floor(inputBudgetChars * 0.6))
   );
 
   const systemInstruction = rawSystemInstruction

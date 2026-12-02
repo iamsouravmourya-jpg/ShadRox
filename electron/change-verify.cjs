@@ -74,9 +74,9 @@ const path = require('node:path');
 const { isPathInsideDirectory } = require('./desktop-security.cjs');
 
 const CHANGE_VERIFY_LIMITS = Object.freeze({
-  maxFiles: 50,
+  maxFiles: 400,
   maxFileBytes: 2 * 1024 * 1024,
-  maxTotalBytes: 8 * 1024 * 1024,
+  maxTotalBytes: 32 * 1024 * 1024,
   maxIssues: 200
 });
 

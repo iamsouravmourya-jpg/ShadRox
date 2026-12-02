@@ -105,13 +105,17 @@ export interface StreamChatOptions {
   resumePrefix?: string;
   /** Optional provider-native function definitions; absent on ordinary chat requests. */
   toolDefinitions?: ChatToolDefinition[];
+  /** Optional model context window from client discovery (for custom gateway models). */
+  contextWindow?: number;
   /**
    * Retry/backoff overrides for this turn (aider's discipline, see
    * ./ai/backoff.ts). `now`/`sleep`/`rng`/`setTimer`/`clearTimer` are the test
    * seam — production never passes them.
    */
-  retry?: Partial<RetrySettings> & Partial<RetryClockDeps>;
+  retry?: Partial<RetrySettings> & Partial<RetryClockDeps> & { headerTimeoutMs?: number };
 }
+
+export const STREAM_HEADER_TIMEOUT_MS = 45_000;
 
 export interface StreamPromptCacheInfo {
   mode?: string;
@@ -488,28 +492,47 @@ async function runStreamAttemptCore(
   attempt: number,
   trace: AttemptTrace
 ): Promise<RetryableFailure | null> {
-  const {
-    provider,
-    model,
-    apiKey,
-    baseUrl,
-    messages,
-    systemInstruction,
-    temperature,
-    thinking,
-    signal,
-    resumePrefix,
-    toolDefinitions
-  } = options;
+    const {
+      provider,
+      model,
+      apiKey,
+      baseUrl,
+      messages,
+      systemInstruction,
+      temperature,
+      thinking,
+      signal,
+      resumePrefix,
+      toolDefinitions,
+      contextWindow
+    } = options;
 
   const resolvedTier = apiKey && apiKey.trim() ? 'byok' : 'shadrox';
+  const rawHeaderTimeout = (options.retry as { headerTimeoutMs?: number } | undefined)?.headerTimeoutMs;
+  const headerTimeoutMs = typeof rawHeaderTimeout === 'number' && Number.isFinite(rawHeaderTimeout) && rawHeaderTimeout >= 0
+    ? rawHeaderTimeout
+    : STREAM_HEADER_TIMEOUT_MS;
+
+  const requestController = new AbortController();
+  let headerTimedOut = false;
+  const onCallerAbort = () => requestController.abort();
+  signal?.addEventListener('abort', onCallerAbort, { once: true });
+  if (signal?.aborted) requestController.abort();
+  const headerTimer = globalThis.setTimeout(() => {
+    headerTimedOut = true;
+    requestController.abort();
+  }, headerTimeoutMs);
+
+  const cleanupAbortListener = () => {
+    signal?.removeEventListener('abort', onCallerAbort);
+  };
 
   let response: Response;
   try {
     response = await fetch('/api/ai/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      signal,
+      signal: requestController.signal,
       body: JSON.stringify({
         provider,
         model,
@@ -520,13 +543,23 @@ async function runStreamAttemptCore(
         temperature,
         thinking,
         resume: resumePrefix ? { prefix: resumePrefix } : undefined,
-        toolDefinitions
+        toolDefinitions,
+        contextWindow: typeof contextWindow === 'number' && Number.isFinite(contextWindow) ? contextWindow : undefined
       })
     });
   } catch (error) {
+    cleanupAbortListener();
     if (signal?.aborted) {
       trace.stopReason = 'aborted';
       return null;
+    }
+    if (headerTimedOut) {
+      flightRecorder.record('provider_error', { code: 'APIConnectionError', message: 'response header timeout', retryable: true, attempt });
+      return {
+        exInfo: EXCEPTION_INFO.APIConnectionError,
+        message: 'Timed out waiting for response headers from the AI provider (45s).',
+        retryAfterSeconds: null
+      };
     }
     if (error instanceof TypeError) {
       // aider: litellm APIConnectionError, retryable. Safe to replay — the body
@@ -551,6 +584,8 @@ async function runStreamAttemptCore(
         : error instanceof Error ? error.message : 'Network error.'
     );
     return null;
+  } finally {
+    globalThis.clearTimeout(headerTimer);
   }
 
   if (!response.ok) {
@@ -722,6 +757,7 @@ async function runStreamAttemptCore(
   }
 
   if (sawDone) await cancelQuietly(reader);
+  cleanupAbortListener();
 
   if (signal?.aborted) {
     trace.stopReason = 'aborted';

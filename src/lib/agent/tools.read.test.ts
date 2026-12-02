@@ -143,3 +143,25 @@ test('find_by_glob honours .gitignore rules and fails open when .gitignore is ab
   });
 });
 
+test('find_by_glob uses desktop.globFiles fast path when available and avoids BFS listDirectory calls', async () => {
+  let listDirectoryCalls = 0;
+  let globPatternSeen = '';
+  await withBridge({
+    globFiles: async (_id: string, pattern: string) => {
+      globPatternSeen = pattern;
+      return { files: ['src/App.tsx', 'src/lib/ai.ts'], truncated: false };
+    },
+    listDirectory: async () => {
+      listDirectoryCalls += 1;
+      return { entries: [], nextCursor: null };
+    }
+  }, async () => {
+    const outcome = await runTool('ws', { name: 'find_by_glob', args: { pattern: 'src/**/*.ts*' } });
+    assert.equal(outcome.ok, true);
+    assert.equal(globPatternSeen, 'src/**/*.ts*');
+    assert.equal(listDirectoryCalls, 0, 'fast path skips BFS directory listing');
+    assert.match(outcome.content, /src\/App\.tsx/);
+    assert.match(outcome.content, /src\/lib\/ai\.ts/);
+  });
+});
+

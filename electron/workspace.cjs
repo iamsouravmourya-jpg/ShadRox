@@ -33,7 +33,8 @@ const MAX_FILES = 400;
 const MAX_ASSETS = 200;
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
 const MAX_ASSET_BYTES = 4 * 1024 * 1024;
-const MAX_SEARCH_ENTRIES = 6000;
+const MAX_SEARCH_ENTRIES = 15000;
+const MAX_GLOB_ENTRIES = 50000;
 const MAX_PATH_BATCH = 4000;
 const MAX_SEARCH_BYTES = 32 * 1024 * 1024;
 const DIRECTORY_PAGE_SIZE = 200;
@@ -252,14 +253,14 @@ async function readAssetFile(absolutePath, relativePath, assets) {
   assets[relativePath] = `data:${ASSET_MIME_TYPES[extension]};base64,${encoded}`;
 }
 
-const MAX_TREE_FILES = 5000;
+const MAX_TREE_FILES = 25000;
 
 /**
  * Walks the files the explorer will actually show — hidden, generated, binary
  * and asset files are skipped exactly like `listDirectory` — and returns their
  * workspace-relative paths with byte sizes. No contents are read; this is what
  * lets a 219-file folder still tell the prompt which files exist. The walk
- * stops at `MAX_TREE_FILES`; `truncated` tells the UI to render "5000+".
+ * stops at `MAX_TREE_FILES`; `truncated` tells the UI to render "25000+".
  *
  * Paths are sorted so the repo map is byte-identical between requests, which
  * is what makes provider prompt caching possible.
@@ -395,6 +396,57 @@ function matchesInclude(relativePath, patterns) {
     if (!pattern.includes('*') && !pattern.includes('?')) return target.includes(pattern);
     return globToRegExp(pattern).test(target);
   });
+}
+
+function parseGitignoreRules(text) {
+  const rules = [];
+  for (const rawLine of String(text || '').split(/\r?\n/)) {
+    let line = rawLine;
+    if (!line.trim() || line.trimStart().startsWith('#')) continue;
+    line = line.replace(/(?<!\\)\s+$/, '');
+    if (!line) continue;
+    let negated = false;
+    if (line.startsWith('!')) {
+      negated = true;
+      line = line.slice(1);
+    } else if (line.startsWith('\\!') || line.startsWith('\\#')) {
+      line = line.slice(1);
+    }
+    let dirOnly = false;
+    if (line.endsWith('/')) {
+      dirOnly = true;
+      line = line.slice(0, -1);
+    }
+    if (!line) continue;
+    const anchored = line.startsWith('/') || line.includes('/');
+    if (line.startsWith('/')) line = line.slice(1);
+    if (!line) continue;
+    rules.push({ negated, dirOnly, anchored, regex: globToRegExp(line) });
+  }
+  return rules;
+}
+
+function isIgnoredByRules(rules, relativePath, isDir = false) {
+  if (!rules || rules.length === 0) return false;
+  const clean = relativePath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!clean) return false;
+  const segments = clean.split('/');
+  let ignored = false;
+  for (let depth = 1; depth <= segments.length; depth += 1) {
+    const prefix = segments.slice(0, depth).join('/');
+    const prefixIsDir = depth < segments.length ? true : isDir;
+    let decision = null;
+    for (const rule of rules) {
+      if (rule.dirOnly && !prefixIsDir) continue;
+      const matches = rule.anchored
+        ? rule.regex.test(prefix)
+        : (rule.regex.test(prefix.split('/').pop() || prefix) || rule.regex.test(prefix));
+      if (matches) decision = !rule.negated;
+    }
+    if (decision !== null) ignored = decision;
+    if (ignored && depth < segments.length) return true;
+  }
+  return ignored;
 }
 
 function createWorkspaceAccess() {
@@ -907,6 +959,84 @@ function createWorkspaceAccess() {
     };
   }
 
+  /**
+   * Main-process glob walk used by `find_by_glob` to avoid thousands of
+   * paginated `listDirectory` IPC round-trips on 10k+ file repositories.
+   */
+  async function globFiles(workspaceId, rawPattern, rawLimit) {
+    const workspace = workspaces.get(workspaceId);
+    if (!workspace) throw new Error('This desktop workspace is no longer open.');
+    const pattern = typeof rawPattern === 'string' ? rawPattern.trim().replace(/\\/g, '/') : '';
+    if (!pattern || pattern.startsWith('/') || /^[a-z]:/i.test(pattern) || pattern.split('/').some((part) => part === '..' || part === '.')) {
+      return { files: [], truncated: false };
+    }
+    const cleanPattern = pattern.replace(/^\.\//, '');
+    const limit = Math.min(Math.max(Number.isSafeInteger(rawLimit) ? rawLimit : 200, 1), 2000);
+    const matcher = globToRegExp(cleanPattern);
+
+    let rules = [];
+    if (workspace.mode === 'folder') {
+      try {
+        const ignoreRaw = await fs.readFile(path.join(workspace.root, '.gitignore'), 'utf8');
+        rules = parseGitignoreRules(ignoreRaw);
+      } catch {
+        /* no readable .gitignore — fail-open */
+      }
+    }
+
+    const matches = [];
+    let truncated = false;
+
+    if (workspace.mode !== 'folder') {
+      for (const childPath of workspace.fileMap.keys()) {
+        if (childPath.split('/').some((part) => part.startsWith('.') || IGNORED_DIRECTORIES.has(part) || isWindowsReservedName(part))) continue;
+        if (isIgnoredFile(path.posix.basename(childPath)) || isPreviewAsset(childPath)) continue;
+        if (matcher.test(childPath)) {
+          matches.push(childPath);
+          if (matches.length >= limit) { truncated = true; break; }
+        }
+      }
+      matches.sort((a, b) => a.localeCompare(b));
+      return { files: matches, truncated };
+    }
+
+    const pending = [''];
+    let cursor = 0;
+    let scanned = 0;
+    while (cursor < pending.length && matches.length < limit) {
+      const relative = pending[cursor++];
+      let entries;
+      try {
+        entries = await fs.readdir(relative ? path.join(workspace.root, relative) : workspace.root, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        scanned += 1;
+        if (scanned > MAX_GLOB_ENTRIES) { truncated = true; break; }
+        if (entry.name.startsWith('.') || entry.isSymbolicLink() || isWindowsReservedName(entry.name)) continue;
+        const childPath = relative ? `${relative}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) {
+          if (IGNORED_DIRECTORIES.has(entry.name)) continue;
+          if (isIgnoredByRules(rules, childPath, true)) continue;
+          pending.push(childPath);
+          continue;
+        }
+        if (!entry.isFile() || isIgnoredFile(entry.name) || isPreviewAsset(entry.name)) continue;
+        if (isIgnoredByRules(rules, childPath, false)) continue;
+        if (matcher.test(childPath)) {
+          matches.push(childPath);
+          if (matches.length >= limit) { truncated = true; break; }
+        }
+      }
+      if (scanned > MAX_GLOB_ENTRIES || matches.length >= limit) break;
+    }
+
+    matches.sort((a, b) => a.localeCompare(b));
+    return { files: matches, truncated };
+  }
+
   async function saveFiles(workspaceId, requestedFiles) {
     const workspace = workspaces.get(workspaceId);
     if (!workspace) throw new Error('This desktop workspace is no longer open. Reopen its folder before saving.');
@@ -1106,7 +1236,7 @@ function createWorkspaceAccess() {
     workspaces.delete(workspaceId);
   }
 
-  return { openFolder, openFiles, listDirectory, readFile, loadFiles, projectDocs, renameFile, createDirectory, deletePath, searchFiles, searchContent, saveFiles, stageFiles, commitTransaction, discardTransaction, getWorkspace, closeWorkspace };
+  return { openFolder, openFiles, listDirectory, readFile, loadFiles, projectDocs, renameFile, createDirectory, deletePath, searchFiles, globFiles, searchContent, saveFiles, stageFiles, commitTransaction, discardTransaction, getWorkspace, closeWorkspace };
 }
 
 module.exports = { createWorkspaceAccess, normalizeRelativePath, isWithinRoot };

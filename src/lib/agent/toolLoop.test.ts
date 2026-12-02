@@ -1897,6 +1897,88 @@ test('pre-edit baseline tolerates untouched legacy errors and fails Gate 6 on ne
   });
 });
 
+test('mixed [write_file, verify, finish] batch defers finish until edits and checks land cleanly', async () => {
+  const files = new Map<string, string>([
+    ['package.json', JSON.stringify({ name: 'app', scripts: { typecheck: 'tsc --noEmit' } })],
+    ['src/a.ts', 'export const a = 1;\n']
+  ]);
+  await withBridge({
+    readFile: async (_id: string, p: string) => {
+      if (!files.has(p)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return { name: p, content: files.get(p)!, version: 'v1' };
+    },
+    listDirectory: async () => ({ entries: [{ path: 'package.json', kind: 'file' }], nextCursor: null }),
+    diagnostics: async () => ({ diagnostics: [], truncated: false }),
+    runCommand: async () => ({ exitCode: 0, stdout: 'clean', stderr: '' }),
+    verifyChangeSet: async () => ({ ok: true, issues: [] }),
+    saveFiles: async (_id: string, entries: Array<{ name: string; content: string }>) => {
+      for (const entry of entries) files.set(entry.name, entry.content);
+      return { errors: [], saved: entries.map((entry) => ({ name: entry.name })) };
+    }
+  }, async () => {
+    const model = scripted([
+      toolBlock([
+        { name: 'write_file', args: { path: 'src/a.ts', content: 'export const a = 2;\n' } },
+        { name: 'verify', args: {} },
+        { name: 'finish', args: { summary: 'Updated and verified in one batch.', verified: true } }
+      ])
+    ]);
+    const result = await runToolRounds({ messages: baseMessages, workspaceId: 'ws-mixed-finish', aborted: () => false, stream: model.stream });
+    assert.equal(result.stopReason, 'finish');
+    assert.equal(files.get('src/a.ts'), 'export const a = 2;\n');
+    assert.doesNotMatch(result.finish?.summary ?? '', /NOT VERIFIED/);
+  });
+});
+
+test('read-only prompts are not trapped by prose file-work finish refusals and clean run_command verifies Gate 6 without self-invalidating', async () => {
+  const files = new Map<string, string>([
+    ['package.json', JSON.stringify({ name: 'app', scripts: { typecheck: 'tsc --noEmit' } })],
+    ['src/a.ts', 'export const a = 1;\n']
+  ]);
+  await withBridge({
+    readFile: async (_id: string, p: string) => {
+      if (!files.has(p)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return { name: p, content: files.get(p)!, version: 'v1' };
+    },
+    listDirectory: async () => ({ entries: [{ path: 'package.json', kind: 'file' }], nextCursor: null }),
+    diagnostics: async () => ({ diagnostics: [], truncated: false }),
+    runCommand: async () => ({ exitCode: 0, stdout: '0 errors', stderr: '' }),
+    verifyChangeSet: async () => ({ ok: true, issues: [] }),
+    saveFiles: async (_id: string, entries: Array<{ name: string; content: string }>) => {
+      for (const entry of entries) files.set(entry.name, entry.content);
+      return { errors: [], saved: entries.map((entry) => ({ name: entry.name })) };
+    }
+  }, async () => {
+    const readOnlyModel = scripted([
+      toolBlock([{ name: 'read_file', args: { path: 'src/a.ts' } }]),
+      toolBlock([{ name: 'finish', args: { summary: 'Reviewed src/a.ts cleanly.', verified: false } }])
+    ]);
+    const readOnlyResult = await runToolRounds({
+      messages: [{ role: 'user', content: 'Review src/a.ts without editing any files' }],
+      workspaceId: 'ws-readonly-finish',
+      aborted: () => false,
+      stream: readOnlyModel.stream
+    });
+    assert.equal(readOnlyResult.stopReason, 'finish');
+    assert.equal(readOnlyResult.activity.filter((entry) => entry.name === 'finish').length, 1);
+
+    const cmdVerifyModel = scripted([
+      toolBlock([{ name: 'edit_file', args: { path: 'src/a.ts', original: 'export const a = 1;', updated: 'export const a = 2;' } }]),
+      toolBlock([{ name: 'run_command', args: { command: 'npx tsc --noEmit' } }]),
+      toolBlock([{ name: 'finish', args: { summary: 'Updated a.ts and ran tsc.', verified: true } }])
+    ]);
+    const cmdVerifyResult = await runToolRounds({
+      messages: baseMessages,
+      workspaceId: 'ws-cmd-gate6',
+      aborted: () => false,
+      stream: cmdVerifyModel.stream
+    });
+    assert.equal(cmdVerifyResult.stopReason, 'finish');
+    assert.doesNotMatch(cmdVerifyResult.finish?.summary ?? '', /NOT VERIFIED/);
+  });
+});
+
+
 
 
 

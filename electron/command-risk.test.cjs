@@ -72,7 +72,7 @@ test('read-only commands classify READ', () => {
 });
 
 test('posix read-only commands classify READ', () => {
-  for (const command of ['ls -la', 'cat package.json', 'git status', 'rg foo', 'tsc --noEmit', 'wc -l src/*.ts', 'ps aux', 'env | sort']) {
+  for (const command of ['ls -la', 'cat package.json', 'git status', 'rg foo', 'tsc --noEmit', 'wc -l src/*.ts', 'ps aux']) {
     assert.equal(posixTier(command), 'READ', `${command} should be READ`);
   }
 });
@@ -404,9 +404,11 @@ test('Windows backslash paths, drive letters and quoted spaces parse sanely', ()
   const entries = tokenizeShell('node "my dir\\index.js" C:\\work\\project\\src\\a.ts', 'win32');
   assert.deepEqual(entries, ['node', 'my dir\\index.js', 'C:\\work\\project\\src\\a.ts']);
   assert.equal(tier('node src\\index.js'), 'MUTATE');
-  assert.equal(tier('type "C:\\Program Files\\app\\readme.txt"'), 'READ');
+  assert.equal(tier('type "my dir\\readme.txt"'), 'READ');
+  assert.equal(classifyCommand('type "C:\\work\\project\\my dir\\readme.txt"', { cwd: 'C:\\work\\project', platform: 'win32' }).tier, 'READ');
   assert.equal(tier('git -C C:\\work\\project status'), 'READ');
-  assert.equal(tier('dir "C:\\Program Files"'), 'READ');
+  assert.equal(classifyCommand('dir "C:\\work\\project\\my dir"', { cwd: 'C:\\work\\project', platform: 'win32' }).tier, 'READ');
+  assert.equal(tier('type "C:\\Program Files\\app\\readme.txt"'), 'DANGEROUS');
 });
 
 test('cmd ^ escapes and %VAR% expansion are handled', () => {
@@ -530,4 +532,17 @@ test('segments carry per-segment tiers and reasons for the dialog', () => {
 test('git read forms with file-writing flags are not silently read-only', () => {
   assert.equal(tier('git diff --output patch.txt'), 'MUTATE');
   assert.equal(tier('git status'), 'READ');
+});
+
+test('environment dumps and sensitive credential file reads require approval', () => {
+  for (const command of ['env', 'env | sort', 'printenv', 'set', 'cat .env', 'cat .env.local', 'cat .npmrc']) {
+    assert.equal(posixTier(command), 'MUTATE', `${command} should be MUTATE`);
+  }
+  assert.equal(posixTier('cat /etc/passwd'), 'DANGEROUS');
+  assert.equal(posixTier('cat ~/.ssh/id_rsa'), 'DANGEROUS');
+  assert.equal(posixTier('cat ~/.npmrc'), 'DANGEROUS');
+  assert.equal(tier('Get-ChildItem env:'), 'MUTATE');
+  for (const safe of ['cat .env.example', 'cat .env.sample', 'cat .env.template', "rg '/api/health' src/", "grep -rn 'foo/bar' src/"]) {
+    assert.equal(posixTier(safe), 'READ', `${safe} should remain READ`);
+  }
 });

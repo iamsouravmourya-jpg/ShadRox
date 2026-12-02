@@ -87,9 +87,9 @@ function makeSystem(overrides: Partial<SystemContext> = {}): SystemContext {
 }
 
 test('caps the instruction to 60% of the input budget, floored and globally capped', () => {
-  // 32k window -> 65536 input chars; 60% = 39321, under the 80k global ceiling.
+  // 32k window -> 65536 input chars; 60% = 39321, under the 800k global ceiling.
   assert.equal(systemInstructionBudgetChars(32_768), Math.floor(messageBudgetChars(32_768) * SYSTEM_INSTRUCTION_RATIO));
-  assert.equal(systemInstructionBudgetChars(4_000_000), MAX_SYSTEM_INSTRUCTION_CHARS, 'huge windows keep the 80k ceiling');
+  assert.equal(systemInstructionBudgetChars(4_000_000), MAX_SYSTEM_INSTRUCTION_CHARS, 'huge windows keep the 800k ceiling');
 });
 
 test('floors clamp to the actual window instead of over-promising on tiny windows', () => {
@@ -443,7 +443,7 @@ test('a truncated system instruction still balances its wrappers', () => {
  * ------------------------------------------------------------------ */
 
 test('a message over the server per-message cap is trimmed even when the window fits', () => {
-  const content = 'H'.repeat(30_000) + 'M'.repeat(40_000) + 'TAIL_MARKER';
+  const content = 'H'.repeat(300_000) + 'M'.repeat(320_000) + 'TAIL_MARKER';
   const result = trimMessagesToBudget([{ role: 'assistant', content }], 4_000_000);
   const capped = result.messages[0].content;
   assert.ok(capped.length <= MAX_MESSAGE_CHARS, `capped to ${capped.length}`);
@@ -457,8 +457,8 @@ test('a message over the server per-message cap is trimmed even when the window 
 
 test('every oversized message is capped, not just the heaviest', () => {
   const result = trimMessagesToBudget([
-    { role: 'assistant', content: 'a'.repeat(70_000) },
-    { role: 'user', content: 'b'.repeat(70_000) }
+    { role: 'assistant', content: 'a'.repeat(600_000) },
+    { role: 'user', content: 'b'.repeat(600_000) }
   ], 4_000_000);
   for (const message of result.messages) {
     assert.ok(message.content.length <= MAX_MESSAGE_CHARS);
@@ -467,7 +467,7 @@ test('every oversized message is capped, not just the heaviest', () => {
 });
 
 test('the per-message cap keeps untrusted wrappers balanced', () => {
-  const wrapped = markUntrustedData('x'.repeat(70_000), 'workspace chunk');
+  const wrapped = markUntrustedData('x'.repeat(600_000), 'workspace chunk');
   const capped = capMessageContent(wrapped, MAX_MESSAGE_CHARS);
   assert.ok(capped.length <= MAX_MESSAGE_CHARS);
   const begins = (capped.match(/\[\[SHADROX_UNTRUSTED_DATA_BEGIN\]\]/g) ?? []).length;
@@ -480,7 +480,7 @@ test('fitChatRequest never ships a message the server would 413', () => {
   const fit = fitChatRequest({
     contextWindow: 1_000_000,
     messages: [
-      { role: 'assistant', content: 'e'.repeat(80_000) },
+      { role: 'assistant', content: 'e'.repeat(600_000) },
       { role: 'user', content: 'continue' }
     ]
   });
@@ -489,4 +489,27 @@ test('fitChatRequest never ships a message the server would 413', () => {
   }
   assert.equal(fit.overflow, false);
   assert.equal(fit.messages[1].content, 'continue');
+});
+
+test('fitChatRequest preserves 100k+ token prompts on high-window models without premature truncation', () => {
+  const largePrompt = 'Refactor module dependency injection and preserve public signatures. '.repeat(6_000); // ~408k chars (~102k tokens)
+  const fit = fitChatRequest({
+    contextWindow: 1_048_576,
+    messages: [{ role: 'user', content: largePrompt }],
+    system: makeSystem()
+  });
+  assert.equal(fit.overflow, false);
+  assert.equal(fit.newestTurnTrimmed, false);
+  assert.equal(fit.messages[0].content, largePrompt);
+});
+
+test('estimateTokens accounts for dense code punctuation and non-ASCII text', () => {
+  const prose = 'The quick brown fox jumps over the lazy dog again. '.repeat(20);
+  assert.equal(estimateTokens(prose), Math.ceil(prose.length / 4));
+
+  const denseCode = 'const f=(a:Record<string,number[]>)=>{return a["k"]?.map((x,i)=>x*i+1)??[];};\n'.repeat(20);
+  assert.ok(estimateTokens(denseCode) > Math.ceil(denseCode.length / 4), 'dense code should estimate more tokens per char than plain prose');
+
+  const cjk = '日本語のテキストをテストします。'.repeat(30);
+  assert.ok(estimateTokens(cjk) > Math.ceil(cjk.length / 4), 'non-ASCII text should estimate more tokens per char than plain ASCII prose');
 });

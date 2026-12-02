@@ -78,6 +78,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   let provider: ProviderId;
   let baseUrl: string | undefined;
   let model: string;
+  let clientContextWindow: number | undefined;
   let toolDefinitions: NativeToolDefinition[] | undefined;
 
   try {
@@ -104,6 +105,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     temperature = clampedNumber(raw, 'temperature', FIELD_LIMITS.temperature);
     const level = enumValue(raw, 'thinking', ['high', 'low', 'none'] as const, 'none' as const);
     thinking = level === 'high' || level === 'low' ? level : undefined;
+    clientContextWindow = typeof raw.contextWindow === 'number' && Number.isFinite(raw.contextWindow) && raw.contextWindow >= 4_096
+      ? Math.min(2_000_000, Math.floor(raw.contextWindow))
+      : undefined;
     try {
       toolDefinitions = parseNativeToolDefinitions(raw.toolDefinitions);
     } catch (error) {
@@ -149,7 +153,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   // is trimmed.
   const toolSchemaChars = toolDefinitions?.length ? JSON.stringify(toolDefinitions).length : 0;
   const framingChars = toolSchemaChars + REQUEST_FRAMING_CHARS + messages.length * PER_MESSAGE_FRAMING_CHARS;
-  const budget = budgetRequest(provider, model, messages, systemText || undefined, framingChars);
+  const budget = budgetRequest(provider, model, messages, systemText || undefined, framingChars, clientContextWindow);
   if (budget.trimmed > 0) {
     console.warn(
       `[ai] trimmed ${budget.trimmed} message(s) for ${model} (${budget.trimmedChars} chars dropped)`

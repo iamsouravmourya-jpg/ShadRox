@@ -6,7 +6,7 @@ const { isPathInsideDirectory } = require('./desktop-security.cjs');
 // The renderer already refuses to open files past these limits; the language
 // service repeats them because it reads from disk on its own and a runaway
 // program would otherwise sit in the main process's memory until app exit.
-const MAX_PROJECT_FILES = 2_000;
+const MAX_PROJECT_FILES = 12_000;
 const MAX_SCRIPT_BYTES = 2 * 1024 * 1024;
 /**
  * Dependency type declarations are not editable buffers, so the editor limit
@@ -22,7 +22,7 @@ const MAX_EXPORTED_CONTRACTS_PER_FILE = 20;
 const MAX_EXPORTED_TYPE_CHARS = 400;
 const MAX_OUTLINE_DEPTH = 3;
 /** A rename can touch every reference in the project, so it gets its own cap. */
-const MAX_RENAME_EDITS = 500;
+const MAX_RENAME_EDITS = 2_500;
 const MAX_CODE_ACTIONS = 40;
 const MAX_SEMANTIC_TOKENS = 5_000;
 /**

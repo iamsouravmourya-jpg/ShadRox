@@ -387,11 +387,6 @@ export function useOrchestrationController({
     if (ownsDispatchLock) chatDispatchLockRef.current = true;
     const controller = new AbortController();
     abortRef.current = controller;
-    setInput('');
-    setPendingRefine(null);
-    setAttachedFiles([]);
-    setAttachedImage(null);
-    setPinnedSymbols([]);
 
     const mode = getRefineMode(requestRefineMode);
     const turnStartedAt = Date.now();
@@ -586,20 +581,32 @@ export function useOrchestrationController({
     } catch (error) {
       if (abortRef.current === controller) abortRef.current = null;
       if (ownsDispatchLock) chatDispatchLockRef.current = false;
-      if (!controller.signal.aborted) {
-        setInput((current) => current.trim() ? current : typed);
-        setAttachedFiles((current) => current.length > 0 ? current : requestFiles);
-        setPinnedSymbols((current) => current.length > 0 ? current : requestSymbols);
-        setPendingRefine((current) => current ?? requestPendingRefine);
-      }
       throw error;
     }
     if (controller.signal.aborted) {
+      if (abortRef.current === controller) abortRef.current = null;
       if (ownsDispatchLock) chatDispatchLockRef.current = false;
       return;
     }
 
     const answerModel = byok.selectedModel;
+
+    if (fit.overflow) {
+      if (abortRef.current === controller) abortRef.current = null;
+      if (ownsDispatchLock) chatDispatchLockRef.current = false;
+      const overflowMsg = contextFitNotice(fit, answerModel)
+        || 'Prompt exceeds the active model context window — shorten it, remove attachments, or switch to a larger-context model.';
+      setContextNotice(overflowMsg);
+      setToast(overflowMsg);
+      window.setTimeout(() => setToast(null), 6000);
+      return;
+    }
+
+    setInput('');
+    setPendingRefine(null);
+    setAttachedFiles([]);
+    setAttachedImage(null);
+    setPinnedSymbols([]);
 
     const autoNotes: string[] = [];
     if (readerModel) autoNotes.push(`${readerModel} picked the files`);
@@ -617,6 +624,7 @@ export function useOrchestrationController({
 
     setMessages((previous) => [...previous, userMessage, modelMessage]);
     setIsGenerating(true);
+    let outerTurnActive = true;
 
     if (!byok.activeKey) {
       setIsGenerating(false);
@@ -791,6 +799,7 @@ export function useOrchestrationController({
               temperature: byok.temperature,
               thinking: effectiveTurnIntent.kind === 'conversational' ? 'low' : effectiveMode.thinking,
               signal: controller.signal,
+              contextWindow,
               toolDefinitions: roundNativeTools.length > 0 ? roundNativeTools : undefined
             },
             {
@@ -912,8 +921,10 @@ export function useOrchestrationController({
             stagedRoundPatches.staged.length > 0 ? { merge: stagedRoundPatches } : { replace: true }));
         }
       } finally {
-        setIsGenerating(false);
-        if (abortRef.current === controller) abortRef.current = null;
+        if (!outerTurnActive) {
+          setIsGenerating(false);
+          if (abortRef.current === controller) abortRef.current = null;
+        }
       }
     };
 
@@ -943,8 +954,10 @@ export function useOrchestrationController({
             stagedRoundPatches.staged.length > 0 ? { merge: stagedRoundPatches } : { replace: true }));
         }
       } finally {
-        setIsGenerating(false);
-        if (abortRef.current === controller) abortRef.current = null;
+        if (!outerTurnActive) {
+          setIsGenerating(false);
+          if (abortRef.current === controller) abortRef.current = null;
+        }
       }
     };
 
@@ -969,7 +982,24 @@ export function useOrchestrationController({
     // cheap-model path — a focused prompt, a single stream, no tool loop — then
     // the reply's edit fences go through the normal patch engine. Everything
     // else falls through to the full turn below.
-    if (isInstantTweakCandidate({ text, writesFiles: effectiveMode.writesFiles, hasActiveFile: Boolean(workspace.activeFile) })) {
+    const hasTweakMentions = /(^|\s)@[^\s]+/.test(text) || /<(?:pasted-text|attached-external-file)\b/i.test(text);
+    const hasTweakAttachments =
+      requestFiles.length > 0 ||
+      requestSymbols.length > 0 ||
+      requestPastes.length > 0 ||
+      requestExternal.length > 0 ||
+      Boolean(requestImage);
+    const hasTweakMultiTurn = history.length > 1;
+    if (
+      isInstantTweakCandidate({
+        text,
+        writesFiles: effectiveMode.writesFiles,
+        hasActiveFile: Boolean(workspace.activeFile),
+        hasMentions: hasTweakMentions,
+        hasAttachments: hasTweakAttachments,
+        hasMultiTurnHistory: hasTweakMultiTurn
+      })
+    ) {
       const active = workspace.activeFile;
       const tweakModel = scoutModelFor(byok.activeProvider, answerModel);
       const startedAt = Date.now();
@@ -980,7 +1010,7 @@ export function useOrchestrationController({
       };
       const tweakMessages: ChatTurn[] = [
         { role: 'system', content: buildInstantTweakSystemPrompt(active?.name ?? null).join('\n\n') },
-        { role: 'user', content: active ? `File: ${active.name}\n\n${active.content}` : text }
+        { role: 'user', content: active ? `Instruction:\n${text}\n\nFile: ${active.name}\n\n${active.content}` : text }
       ];
       // Bounded BYOK fallback ladder: the cheap model first, then (only if it
       // fails terminally) the user's own answer model on the same consented key.
@@ -1007,6 +1037,7 @@ export function useOrchestrationController({
             baseUrl: byok.baseUrl,
             messages: tweakMessages,
             temperature: 0,
+            contextWindow,
             signal: controller.signal
           },
           {
@@ -1327,6 +1358,7 @@ export function useOrchestrationController({
             setCalibratedOutcomes((previous) => [readerOutcome, ...previous].slice(0, 500));
           }
         }
+        outerTurnActive = false;
         setIsGenerating(false);
         setActiveStatusMessage(null);
         chatDispatchLockRef.current = false;
@@ -1391,6 +1423,7 @@ export function useOrchestrationController({
           apiKey: byok.activeKey,
           messages: [{ role: 'user', content: prompt }],
           temperature: 0.2,
+          contextWindow: activeModel?.contextWindow || resolveContextWindow(byok.activeProvider, byok.selectedModel),
           signal: controller.signal
         },
         {
@@ -1410,7 +1443,7 @@ export function useOrchestrationController({
       if (!text.trim()) throw new Error('The planner returned an empty response.');
       return text;
     },
-    [byok.activeKey, byok.activeProvider, byok.baseUrl, byok.selectedModel]
+    [activeModel?.contextWindow, byok.activeKey, byok.activeProvider, byok.baseUrl, byok.selectedModel]
   );
 
   const runAutonomousTurn = useCallback(
@@ -1551,6 +1584,7 @@ export function useOrchestrationController({
                       systemInstruction: fit.systemInstruction,
                       temperature: byok.temperature,
                       thinking: mode.thinking,
+                      contextWindow,
                       signal: request.signal,
                       toolDefinitions: roundNativeTools.length > 0 ? roundNativeTools : undefined
                     }, {
@@ -2356,6 +2390,7 @@ export function useOrchestrationController({
                   systemInstruction: toolLoopResume.messages.find((m) => m.role === 'system')?.content ?? undefined,
                   temperature: byok.temperature,
                   thinking: mode.thinking,
+                  contextWindow,
                   signal: controller.signal,
                   toolDefinitions: roundNativeTools.length > 0 ? roundNativeTools : undefined
                 }, {
@@ -2398,7 +2433,12 @@ export function useOrchestrationController({
               }
               return { text: roundText, error: roundError };
             },
-            applyRoundPatches: async () => {},
+            applyRoundPatches: async (roundText: string) => {
+              const visible = stripToolBlocks(roundText);
+              if (visible.trim()) {
+                await applyPatchesFromReply(messageId, visible, mode);
+              }
+            },
             onRound: (_round, text) => {
               const asked = parseToolBlocks(text).flatMap((block) => block.calls);
               if (asked.length === 0) return;
@@ -2566,6 +2606,7 @@ export function useOrchestrationController({
             systemInstruction: fit.systemInstruction,
             temperature: byok.temperature,
             thinking: mode.thinking,
+            contextWindow,
             signal: controller.signal,
             resumePrefix: prefix
           },
@@ -2659,6 +2700,8 @@ export function useOrchestrationController({
   const handleStop = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
+    chatDispatchLockRef.current = false;
+    setActiveStatusMessage(null);
     setIsGenerating(false);
     setMessages((previous) =>
       previous.map((message) => message.streaming

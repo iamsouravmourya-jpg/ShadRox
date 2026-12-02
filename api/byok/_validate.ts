@@ -151,10 +151,30 @@ export async function listCustomModels(baseUrl: string, apiKey: string): Promise
   const rows = data?.data || data?.models || [];
   const models: RawModel[] = [];
   for (const model of rows) {
-    const id = (model.id || (model as { name?: string }).name || '').trim();
+    const record = model as Record<string, unknown>;
+    const id = String(record.id || record.name || '').trim();
     if (!id) continue;
-    if ((model as { supports?: { chat?: boolean } }).supports?.chat === false) continue;
-    models.push({ id, contextWindow: model.context_window });
+    const supports = record.supports && typeof record.supports === 'object'
+      ? (record.supports as { chat?: unknown })
+      : undefined;
+    if (supports?.chat === false) continue;
+    const topProvider = record.top_provider && typeof record.top_provider === 'object'
+      ? (record.top_provider as Record<string, unknown>)
+      : undefined;
+    const limits = record.limits && typeof record.limits === 'object'
+      ? (record.limits as Record<string, unknown>)
+      : undefined;
+    const rawWindow =
+      record.context_window ??
+      record.context_length ??
+      record.max_context_length ??
+      topProvider?.context_length ??
+      limits?.context_window ??
+      record.input_token_limit;
+    const contextWindow = typeof rawWindow === 'number' && Number.isFinite(rawWindow) && rawWindow > 0
+      ? rawWindow
+      : undefined;
+    models.push({ id, contextWindow });
     if (models.length === MAX_LISTED_MODELS) break;
   }
   return models;

@@ -14,7 +14,7 @@ import { getDesktopBridge } from '../desktop';
 import {
   beginTurn, endTurn, hasMutations, isDocsOnlyTurn, changedPathList, noteRead, noteWrite, noteUnknownWrite,
   noteVerification, needsVerification, satisfyingVerification, verificationDemand,
-  noteBaselineDiagnostics, commitTurnBaselineToSession, type AgentTurnState
+  noteBaselineDiagnostics, notePostDiagnostics, commitTurnBaselineToSession, type AgentTurnState
 } from './turnState';
 import { detectScaffoldIntent, detectAddPageIntent, scaffoldNudge, addPageNudge, previewNudge } from './scaffold';
 import { compactToolObservations, hardCapChatHistory, upsertWorkingMemory, type WorkingMemoryState } from './loopContext';
@@ -649,16 +649,18 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
   let nudgeUsed = false;
   let mutationNudgeUsed = false;
   let proseFileWorkNudged = false;
+  let proseFileWorkFinishRefusals = 0;
   const hasPendingPathFence = (rawText: string): boolean => /```[^\n]*\bpath=/.test(rawText);
   const hasTurnWrites = (): boolean => changedFilesTotal > 0 || changedPathsSet.size > 0;
   const FILE_WORK_VERBS = /\b(create|write|edit|modify|update|add|make|generate|implement|build|new|refactor|fix)\b/i;
   const HINGLISH_FILE_WORK_VERBS = /\b(banao|bana\s*de|likho|likh\s*de|jod\s*de|daal\s*de|kar\s*de)\b/i;
   const FILE_WORK_NOUNS = /\b(file|component|page|script|stylesheet|module|document|program|class|function|feature|route|endpoint|leaderboard|dashboard|api)\b/i;
   const FILE_PATH_RE = /\b[\w/.-]+\.(ts|tsx|js|jsx|html|css|json|md|py|go|rs|txt|env)\b/;
-  const INFORMATIONAL_QUESTION_START = /^\s*(?:(?:can|could|would)\s+you\s+(?:please\s+)?(?:explain|describe|show|tell|summarize|review|list)|what|where|why|how|when|who|which|explain|describe|show\s+me|tell\s+me|summarize|list)\b/i;
+  const INFORMATIONAL_QUESTION_START = /^\s*(?:(?:can|could|would)\s+you\s+(?:please\s+)?(?:explain|describe|show|tell|summarize|review|list|check|find|inspect|audit|debug|locate|search|read|look|examine|investigate|trace|diagnose|verify)|what|where|why|how|when|who|which|explain|describe|show\s+me|tell\s+me|summarize|list|review|check|find|inspect|audit|debug|locate|search|read|look\s+at|examine|investigate|trace|diagnose)\b/i;
+  const NO_EDIT_CONSTRAINT_RE = /\b(without\s+(?:changing|editing|modifying|writing|touching)|don'?t\s+(?:edit|change|modify|write|touch)|do\s+not\s+(?:edit|change|modify|write|touch)|read[-\s]?only|no\s+edits?)\b/i;
   /** True when the user's ask calls for a concrete file mutation, not merely a path mention. */
   function userRequestedFileWork(ask: string): boolean {
-    if (INFORMATIONAL_QUESTION_START.test(ask)) return false;
+    if (INFORMATIONAL_QUESTION_START.test(ask) || NO_EDIT_CONSTRAINT_RE.test(ask)) return false;
     return (FILE_WORK_VERBS.test(ask) && (FILE_WORK_NOUNS.test(ask) || FILE_PATH_RE.test(ask)))
       || (HINGLISH_FILE_WORK_VERBS.test(ask) && (FILE_WORK_NOUNS.test(ask) || FILE_PATH_RE.test(ask)));
   }
@@ -759,12 +761,16 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
     }
     if (!turn) return null;
     // An execution turn that asked for file work but ran no write/edit tool may
-    // not finish with a prose-only summary — force real writes and a check first.
+    // not finish with a prose-only summary — refuse up to 2 times so genuine
+    // edits are enforced without trapping an already-clean workspace forever.
     if (
       (policy?.mode === 'agent' || policy?.mode === 'team')
       && !hasTurnWrites()
+      && proseFileWorkFinishRefusals < 2
       && userRequestedFileWork(latestUserAsk)
     ) {
+      proseFileWorkFinishRefusals += 1;
+      proseFileWorkNudged = true;
       return { ok: false, content: '', error: 'You have not created or edited any files yet. Call write_file / edit_file and run_command to verify before calling finish.', refused: true };
     }
     if (turn.scaffoldIntent && !turn.scaffoldNudged && turn.created.size < 2) {
@@ -779,15 +785,23 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
       && [...turn.changed].some((path) => /\.(?:html?|tsx|jsx|css|scss|vue|svelte)$/i.test(path))) {
       const desktop = getDesktopBridge();
       if (desktop && typeof desktop.assertPreview === 'function') {
+        let previewTimer: ReturnType<typeof setTimeout> | undefined;
         try {
-          const verdict = await desktop.assertPreview(turn.workspaceId);
+          const verdict = await Promise.race([
+            desktop.assertPreview(turn.workspaceId),
+            new Promise<never>((_, reject) => {
+              previewTimer = setTimeout(() => reject(new Error('Preview check timed out')), 10_000);
+            })
+          ]);
           if (verdict.ok) turn.previewVerified = true;
           else {
             turn.previewNudged = true;
             return { ok: false, content: '', error: previewNudge(verdict.detail ?? `${verdict.errorCount} preview error(s)`), refused: true };
           }
         } catch {
-          /* preview unavailable in this build — never block a finish on it */
+          /* preview unavailable or timed out — never block a finish on it */
+        } finally {
+          if (previewTimer !== undefined) clearTimeout(previewTimer);
         }
       }
     }
@@ -1040,11 +1054,14 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
     consecutiveParseFailures = 0;
 
     const runnable: number[] = [];
+    const deferredFinishIndices: number[] = [];
     const outcomes: ToolOutcome[] = usable.map(() => ({ ok: false, content: '' }));
     const confinementExistence = new Map<string, boolean>();
     const declaredExpected = new Set((input.expectedFiles ?? []).map((p) => normalizePath(p) ?? p));
-    // Control calls run in order; a finish first passes the async gates (scaffold,
-    // add-page, preview, forced-verify) before the plan guard and structured render.
+    // Non-finish control calls (`update_tasks`) run before runnable tools so the
+    // plan stays current. `finish` is deferred until AFTER runnable tools execute
+    // and update turn state (writes, diagnostics, verification records), so
+    // same-round [write/verify, finish] bundles succeed cleanly.
     for (let index = 0; index < usable.length; index += 1) {
       const call = usable[index];
       if (!isControlTool(call.name)) {
@@ -1090,16 +1107,12 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
         continue;
       }
       if (call.name === FINISH_TOOL_NAME) {
-        const gate = await finishGate();
-        if (gate) {
-          outcomes[index] = gate;
-          continue;
-        }
+        deferredFinishIndices.push(index);
+        continue;
       }
       const handled = controlOutcome(call, plan, guardUsed, turn);
       guardUsed = guardUsed || !handled.outcome.ok;
       plan = handled.plan;
-      if (handled.finish) finished = handled.finish;
       outcomes[index] = handled.outcome;
     }
     input.onPlan?.(plan);
@@ -1216,7 +1229,6 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
       });
     }
 
-    usable.forEach((call, index) => activity.push(toActivity(call, outcomes[index], batchDurationMs)));
     let unlockedChanged = false;
     usable.forEach((call, index) => {
       if (call.name !== 'unlock_tools' || !outcomes[index]?.ok) return;
@@ -1245,8 +1257,10 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
     // never cached, so they stay retryable. Nothing here refuses a duplicate.
     let roundChangedFiles = 0;
     const unchangedRereads = new Map<number, string>();
-    usable.forEach((call, index) => {
+    for (let index = 0; index < usable.length; index += 1) {
+      const call = usable[index];
       const outcome = outcomes[index];
+      if (call.name === FINISH_TOOL_NAME) continue;
       const errorCode = toolErrorCode(outcome);
       flightRecorder.record('tool_result', {
         tool: call.name,
@@ -1312,6 +1326,37 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
           const exit = parseExitCode(outcome);
           const command = typeof call.args.command === 'string' ? call.args.command : '';
           if (exit !== null && isVerifyCommand(command)) {
+            if (exit === 0 && turn.lastPostDiagnostics === null && input.workspaceId) {
+              const desktop = getDesktopBridge();
+              if (desktop && typeof desktop.diagnostics === 'function') {
+                try {
+                  const diagPaths = turn.changed.size > 0 ? [...turn.changed] : undefined;
+                  const diagResult = await desktop.diagnostics(input.workspaceId, undefined, diagPaths);
+                  const postLines: DiagnosticLine[] = [];
+                  for (const entry of diagResult.diagnostics) {
+                    if (entry.severity === 'info') continue;
+                    postLines.push({
+                      path: entry.file.replace(/\\/g, '/').replace(/^\.\//, ''),
+                      line: entry.line + 1,
+                      column: (entry.character ?? 0) + 1,
+                      message: entry.message,
+                      severity: entry.severity
+                    });
+                  }
+                  notePostDiagnostics(turn, postLines, diagPaths === undefined);
+                  if (
+                    turn.baselineDiagnostics === null
+                    && turn.created.size > 0
+                    && turn.created.size === turn.changed.size
+                    && turn.unknownWrites === 0
+                  ) {
+                    noteBaselineDiagnostics(turn, []);
+                  }
+                } catch {
+                  /* diagnostics unavailable — Gate 6 remains honest NOT_RUN */
+                }
+              }
+            }
             const gateReport = evaluateCommandGateReport(turn, command, exit === 0);
             noteVerification(turn, { kind: 'command', ok: exit === 0, paths: [], detail: command, gateReport });
           }
@@ -1332,14 +1377,18 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
         if ((call.name === 'write_file' || call.name === 'edit_file' || call.name === 'patch_lines' || call.name === 'apply_patch') && /^Not written —/.test(outcome.error ?? '')) {
           flightRecorder.record('verify_result', { ok: false, stage: 'pre-apply', path: normalizePath(call.args.path) }, runId);
         }
-        return;
+        continue;
       }
       const effect = classifyToolEffect(call.name);
       const paths = effect === 'write' ? writePathsOf(call) : pathsOf(call);
+      const runCommandName = call.name === 'run_command' && typeof call.args.command === 'string'
+        ? call.args.command
+        : '';
       // These calls may execute or inspect live state, but they do not mutate the
       // workspace and must not stale a verification that already succeeded.
       const mutating = call.name !== 'terminal_answer'
         && call.name !== 'verify'
+        && !(call.name === 'run_command' && isVerifyCommand(runCommandName))
         && call.name !== 'job_control'
         && call.name !== 'preview_inspect'
         && !(call.name === 'preview_control' && call.args.action === 'status')
@@ -1458,8 +1507,35 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
       if (isCacheableCall(call)) {
         cache.set(serializeCallKey(call), { outcome, step: round, epoch, paths, effect, contentHash });
       }
-    });
+    }
     changedFilesTotal += roundChangedFiles;
+
+    for (const finishIndex of deferredFinishIndices) {
+      const call = usable[finishIndex];
+      const gate = await finishGate();
+      let outcome: ToolOutcome;
+      if (gate) {
+        outcome = gate;
+      } else {
+        const handled = controlOutcome(call, plan, guardUsed, turn);
+        guardUsed = guardUsed || !handled.outcome.ok;
+        plan = handled.plan;
+        if (handled.finish) finished = handled.finish;
+        outcome = handled.outcome;
+      }
+      outcomes[finishIndex] = outcome;
+      if (outcome.proof) failureProof = outcome.proof;
+      flightRecorder.record('tool_result', {
+        tool: call.name,
+        status: outcome.ok ? 'ok' : outcome.refused ? 'refused' : 'error',
+        refused: outcome.refused === true,
+        ms: batchDurationMs ?? null,
+        error_code: toolErrorCode(outcome) ?? null,
+        error: outcome.ok ? undefined : outcome.error
+      }, runId);
+    }
+
+    usable.forEach((call, index) => activity.push(toActivity(call, outcomes[index], batchDurationMs)));
 
     const observed: ObservedCall[] = [
       ...usable.map((call, index) => ({ call, outcome: outcomes[index], cached: false })),

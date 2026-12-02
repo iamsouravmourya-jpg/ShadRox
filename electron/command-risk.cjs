@@ -47,7 +47,7 @@ const MAX_PARSE_LENGTH = 50_000;
 /** Plain read-only binaries. */
 const READ_COMMANDS = new Set([
   'ls', 'dir', 'vdir', 'cat', 'type', 'head', 'tail', 'less', 'more', 'pwd', 'cd', 'chdir',
-  'echo', 'printf', 'printenv', 'wc', 'stat', 'file', 'which', 'where', 'where.exe', 'whence',
+  'echo', 'printf', 'wc', 'stat', 'file', 'which', 'where', 'where.exe', 'whence',
   'tree', 'fd', 'fdfind', 'rg', 'grep', 'egrep', 'fgrep', 'ag', 'ack', 'findstr',
   'diff', 'cmp', 'fc', 'comm', 'sort', 'uniq', 'cut', 'tr', 'column', 'nl', 'od', 'xxd',
   'strings', 'basename', 'dirname', 'realpath', 'readlink', 'date', 'whoami', 'hostname',
@@ -666,6 +666,104 @@ function hasFlag(flags, ...names) {
   return names.some((name) => (name.length === 1 ? flags.short.has(name) : flags.long.has(name)));
 }
 
+const FILE_READ_COMMANDS = new Set([
+  'cat', 'type', 'head', 'tail', 'less', 'more', 'wc', 'wc.exe', 'stat', 'file', 'strings',
+  'od', 'xxd', 'nl', 'diff', 'cmp', 'fc', 'comm', 'realpath', 'readlink', 'ls', 'dir', 'vdir',
+  'tree', 'find', 'fd', 'fdfind', 'sort', 'cut', 'get-content', 'gc', 'get-childitem', 'gci',
+  'get-item', 'gi', 'get-itemproperty', 'test-path', 'resolve-path', 'rvpa', 'format-hex', 'fhx'
+]);
+
+const SEARCH_READ_COMMANDS = new Set([
+  'grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'findstr', 'select-string', 'sls'
+]);
+
+const READ_VALUE_FLAGS = new Set([
+  '-n', '-c', '-d', '-f', '-s', '-k', '-t', '-m', '-a', '-b', '-l', '-g', '-w', '-e',
+  '--lines', '--bytes', '--delimiter', '--fields', '--key', '--sort', '--max-count',
+  '--after-context', '--before-context', '--context', '--glob', '--type', '--regexp',
+  '--encoding', '--totalcount', '--tail', '--filter', '--include', '--exclude', '--depth',
+  '-name', '-iname', '-path', '-ipath', '-type', '-maxdepth', '-mindepth', '-regex', '-iregex',
+  '-pattern', '-context'
+]);
+
+const SENSITIVE_ENV_READ_RE = /^\.env(?:\..+)?$/i;
+const SAFE_ENV_TEMPLATE_RE = /^\.env\.(?:example|sample|template|schema)$/i;
+const SENSITIVE_CRED_FILE_RE = /^(?:id_rsa|id_ed25519|id_ecdsa|id_dsa|\.npmrc|\.pypirc|\.netrc|\.dockercfg)$/i;
+const SENSITIVE_CRED_DIR_RE = /(?:^|\/)(?:\.ssh|\.aws|\.gnupg)(?:\/|$)/i;
+
+function classifyReadTarget(raw, name, ctx, result) {
+  if (raw === null || raw === undefined) return;
+  if (typeof raw === 'string' && /^(?:\$?env:|variable:|cert:|hkcu:|hklm:)/i.test(raw.trim())) {
+    result.tier = worstTier(result.tier, 'MUTATE');
+    result.reasons.push(`\`${name}\` (reads environment/system store)`);
+    return;
+  }
+  const scope = resolveTargetScope(raw, ctx);
+  if (scope.kind === 'sink' || scope.kind === 'fd' || scope.kind === 'unknown') return;
+  if (scope.kind === 'outside' || scope.kind === 'device') {
+    result.tier = worstTier(result.tier, 'DANGEROUS');
+    result.dangerous.push(`reads outside the workspace root (\`${name} ${scope.display}\`)`);
+    result.outOfRoot.push(scope.display);
+    result.reasons.push(`reads outside root (\`${scope.display}\`)`);
+    return;
+  }
+  const normalized = scope.display.replace(/\\/g, '/').replace(/\/+$/, '');
+  const base = normalized.split('/').pop() ?? normalized;
+  const isSensitiveEnv = SENSITIVE_ENV_READ_RE.test(base) && !SAFE_ENV_TEMPLATE_RE.test(base);
+  const isSensitiveCred = SENSITIVE_CRED_FILE_RE.test(base) || SENSITIVE_CRED_DIR_RE.test(normalized);
+  if (isSensitiveEnv || isSensitiveCred) {
+    result.tier = worstTier(result.tier, 'MUTATE');
+    result.reasons.push(`reads sensitive credential file (\`${scope.display}\`)`);
+  }
+}
+
+function classifyReadTargets(name, argv, ctx, result) {
+  const isFileReader = FILE_READ_COMMANDS.has(name);
+  const isSearchReader = SEARCH_READ_COMMANDS.has(name);
+  if (!isFileReader && !isSearchReader) return;
+
+  const positional = [];
+  let hasExplicitPattern = false;
+  let afterDoubleDash = false;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (typeof arg !== 'string') {
+      positional.push(arg);
+      continue;
+    }
+    if (!afterDoubleDash && arg === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!afterDoubleDash && arg.startsWith('-') && arg.length > 1) {
+      const lower = arg.toLowerCase();
+      if (isSearchReader && (lower === '-e' || lower === '--regexp' || lower === '-pattern' || lower.startsWith('--regexp='))) {
+        hasExplicitPattern = true;
+      }
+      if (isSearchReader && (lower === '-f' || lower === '--file' || lower.startsWith('--file='))) {
+        hasExplicitPattern = true;
+        const target = lower.includes('=') ? arg.slice(arg.indexOf('=') + 1) : argv[i + 1];
+        if (target) classifyReadTarget(target, name, ctx, result);
+        if (!lower.includes('=')) i += 1;
+        continue;
+      }
+      if (!arg.includes('=') && READ_VALUE_FLAGS.has(lower)) {
+        i += 1;
+      }
+      continue;
+    }
+    positional.push(arg);
+  }
+
+  const targets = isSearchReader && !hasExplicitPattern
+    ? positional.slice(1)
+    : positional;
+  for (const target of targets) {
+    classifyReadTarget(target, name, ctx, result);
+  }
+}
+
 /** Classify a write target: returns tier contribution + reason/danger strings. */
 function classifyWriteTarget(raw, ctx, opLabel, result) {
   const scope = resolveTargetScope(raw, ctx);
@@ -1081,6 +1179,7 @@ function classifyFind(argv, ctx, result, depth) {
     if (tail.length > 0) classifyArgv(tail, ctx, result, depth);
     return;
   }
+  classifyReadTargets('find', argv, ctx, result);
   result.tier = worstTier(result.tier, 'READ');
 }
 
@@ -1183,6 +1282,7 @@ function classifyTextTool(name, argv, ctx, result) {
     return;
   }
   if (name === 'sort') {
+    classifyReadTargets(name, argv, ctx, result);
     result.tier = worstTier(result.tier, 'READ');
     return;
   }
@@ -1305,7 +1405,12 @@ const HEAD_HANDLERS = {
       result.reasons.push(`\`fd ${execFlag}\` (executes a command)`);
       return;
     }
+    classifyReadTargets('fd', argv, ctx, result);
     result.tier = worstTier(result.tier, 'READ');
+  },
+  printenv: (_argv, _ctx, result) => {
+    result.tier = worstTier(result.tier, 'MUTATE');
+    result.reasons.push('`printenv` (reads environment variables)');
   },
   tee: classifyTee, 'tee-object': classifyTee,
   tar: classifyTar, dd: classifyDd,
@@ -1370,7 +1475,7 @@ const ALWAYS_DANGEROUS = new Map([
 
 const ALWAYS_MUTATE = new Set([
   'touch', 'mkdir', 'md', 'new-item', 'ni', 'mklink', 'ln', 'link', 'mkfifo', 'mknod',
-  'truncate', 'patch', 'install', 'set-content', 'add-content', 'ac', 'out-file',
+  'truncate', 'patch', 'install', 'set-content', 'add-content', 'ac', 'out-file', 'set',
   'set-item', 'set-itemproperty', 'new-itemproperty', 'remove-itemproperty',
   'move-itemproperty', 'copy-itemproperty', 'rename-itemproperty',
   'taskkill', 'kill', 'pkill', 'stop-process', 'start-process', 'saps',
@@ -1482,7 +1587,12 @@ function classifyArgv(argv, ctx, result, depth) {
     }
     const inner = rest.slice(cursor);
     if (inner.length === 0) {
-      result.tier = worstTier(result.tier, name === 'env' || name === 'time' ? 'READ' : 'MUTATE');
+      if (name === 'env') {
+        result.tier = worstTier(result.tier, 'MUTATE');
+        result.reasons.push('`env` (reads environment variables)');
+      } else {
+        result.tier = worstTier(result.tier, name === 'time' ? 'READ' : 'MUTATE');
+      }
       return;
     }
     classifyArgv(inner, ctx, result, depth);
@@ -1540,6 +1650,7 @@ function classifyArgv(argv, ctx, result, depth) {
   }
 
   if (READ_COMMANDS.has(name) || ALWAYS_READ.has(name)) {
+    classifyReadTargets(name, rest, ctx, result);
     // `echo`/`printf` writing through a redirect is handled by applyRedirects.
     result.tier = worstTier(result.tier, 'READ');
     return;

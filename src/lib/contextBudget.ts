@@ -40,12 +40,11 @@ export const TRIM_TO_LEN = 120;
 export const MAX_TRIM_ITERATIONS = 100;
 export const MIN_BUDGET_CHARS = 5_000;
 export const RESERVED_OUTPUT_FLOOR_TOKENS = 4_096;
-export const MAX_SYSTEM_INSTRUCTION_CHARS = 80_000;
-/** The server hard-413s any single history message over 60,000 chars
- * (api/_validate.ts `chatMessageChars`), independent of the model window.
- * Every message is kept safely below that so one huge multi-file edit reply
- * can never brick the next request. */
-export const MAX_MESSAGE_CHARS = 55_000;
+export const MAX_SYSTEM_INSTRUCTION_CHARS = 800_000;
+/** Server hard limit on a single history message is 600,000 chars
+ * (api/_validate.ts `chatMessageChars`); keep individual turns safely below it
+ * while still allowing 100k–150k+ token prompts on high-window models. */
+export const MAX_MESSAGE_CHARS = 580_000;
 
 export interface BudgetedMessage {
   role: 'user' | 'assistant' | 'system';
@@ -68,10 +67,40 @@ export interface TrimResult {
   newestTurnTrimmed: boolean;
 }
 
-/** Rough token count, matching Void's chars/4 heuristic. */
+/** Code/punctuation/non-ASCII aware token estimator (~4 chars/token for plain prose,
+ * ~3 chars/token for dense code/JSON, and tighter for non-ASCII text). */
 export function estimateTokens(text: string): number {
   if (!text) return 0;
-  return Math.ceil(text.length / CHARS_PER_TOKEN);
+  const len = text.length;
+  const maxSample = 32_768;
+  const step = len > maxSample ? Math.floor(len / maxSample) : 1;
+  let sampled = 0;
+  let codeSymbols = 0;
+  let nonAscii = 0;
+  for (let i = 0; i < len; i += step) {
+    sampled += 1;
+    const code = text.charCodeAt(i);
+    if (code > 127) {
+      nonAscii += 1;
+    } else if (
+      code === 10 || // \n
+      (code >= 48 && code <= 57) || // 0-9
+      (code >= 33 && code <= 47) || // !"#$%&'()*+,-./
+      (code >= 58 && code <= 64) || // :;<=>?@
+      (code >= 91 && code <= 96) || // [\]^_`
+      (code >= 123 && code <= 126) // {|}~
+    ) {
+      codeSymbols += 1;
+    }
+  }
+  const symbolDensity = codeSymbols / Math.max(1, sampled);
+  const nonAsciiRatio = nonAscii / Math.max(1, sampled);
+  if (symbolDensity <= 0.12 && nonAsciiRatio <= 0.02) {
+    return Math.ceil(len / CHARS_PER_TOKEN);
+  }
+  const codeAdjusted = CHARS_PER_TOKEN - Math.max(0, symbolDensity - 0.12) * 4.5;
+  const charsPerToken = Math.max(2.0, Math.min(CHARS_PER_TOKEN, codeAdjusted) - nonAsciiRatio * 1.5);
+  return Math.ceil(len / charsPerToken);
 }
 
 /** Tokens kept aside so the model always has room to answer.
@@ -211,13 +240,25 @@ export function trimMessagesToBudget(
       trimWeightOf(message, index, result.length, last);
   };
 
+  const effectiveBudget = (() => {
+    const totalTokens = result.reduce((sum, message) => sum + estimateTokens(message.content), 0);
+    if (totalTokens <= 0 || total <= 0) return budget;
+    const tokenCap = Math.floor(budget / CHARS_PER_TOKEN);
+    if (totalTokens <= tokenCap && total <= budget) return budget;
+    const observedCharsPerToken = total / totalTokens;
+    if (observedCharsPerToken < CHARS_PER_TOKEN) {
+      return Math.min(budget, Math.floor(tokenCap * observedCharsPerToken));
+    }
+    return budget;
+  })();
+
   // Phase 1 honours the typed-ask floor; phase 2 is the last resort that lets a
   // single absurd paste come down to the ordinary trim length.
   for (const phase of ['staged', 'last_resort'] as const) {
-    if (total <= budget) break;
+    if (total <= effectiveBudget) break;
     const settled = result.map(() => false);
 
-    while (total > budget && iterations < MAX_TRIM_ITERATIONS) {
+    while (total > effectiveBudget && iterations < MAX_TRIM_ITERATIONS) {
       iterations += 1;
       const last = result.length - 1;
       const groups = pairGroupsFromAnchors(pairAnchorIndices(result.map((message) => message.content)));
@@ -287,7 +328,7 @@ export function trimMessagesToBudget(
     trimmed,
     trimmedChars,
     stages: orderStages(stages),
-    overflow: total > budget,
+    overflow: total > effectiveBudget,
     newestTurnTrimmed
   };
 }
@@ -425,6 +466,8 @@ export type SystemDegradation = 'none' | 'chunks' | 'file' | 'truncated';
 export interface SystemFileExcerpt {
   /** Already-formatted heading line, e.g. `Active file (src/App.tsx):`. */
   label: string;
+  /** Optional relative/workspace path so code-aware redaction preserves code syntax. */
+  path?: string;
   language: string;
   content: string;
   /** The most of the file this request wants to show. */
@@ -485,8 +528,9 @@ export interface ChatRequestFit {
 export function systemInstructionBudgetChars(contextWindow: number, maxOutput?: number, extraInputChars = 0): number {
   const inputBudget = messageBudgetChars(contextWindow, maxOutput, extraInputChars);
   const floor = Math.min(MIN_BUDGET_CHARS, inputBudget);
+  const dynamicCeiling = Math.min(inputBudget, MAX_SYSTEM_INSTRUCTION_CHARS);
   return Math.min(
-    MAX_SYSTEM_INSTRUCTION_CHARS,
+    dynamicCeiling,
     Math.max(floor, Math.floor(inputBudget * SYSTEM_INSTRUCTION_RATIO))
   );
 }
@@ -513,12 +557,15 @@ export function fitSystemContext(system: SystemContext, maxChars: number, extraI
   maxChars = Math.max(0, maxChars - Math.max(0, extraInputChars));
   const core = system.core.map((text) => scrubWorkspaceText(text)).filter((section) => section.trim().length > 0);
   let kept = system.chunks.map((text) => scrubWorkspaceText(text));
-  const files = system.files.map((excerpt) => ({
-    excerpt,
-    content: scrubWorkspaceText(excerpt.content).slice(0, excerpt.maxChars),
-    // The excerpt as the caller asked for it, before any budget was applied.
-    wanted: Math.min(scrubWorkspaceText(excerpt.content).length, excerpt.maxChars)
-  }));
+  const files = system.files.map((excerpt) => {
+    const scrubbed = scrubWorkspaceText(excerpt.content, excerpt.path);
+    return {
+      excerpt,
+      content: scrubbed.slice(0, excerpt.maxChars),
+      // The excerpt as the caller asked for it, before any budget was applied.
+      wanted: Math.min(scrubbed.length, excerpt.maxChars)
+    };
+  });
 
   const render = () => {
     const chunkSection = kept.length > 0 && system.chunkHeader
@@ -619,8 +666,8 @@ export function fitChatRequest(options: {
   const effectiveWindow = Math.max(0, options.contextWindow - systemTokens);
   const trimmed = trimMessagesToBudget(options.messages, effectiveWindow, options.maxOutput, extra);
 
-  const historyChars = trimmed.messages.reduce((sum, message) => sum + message.content.length, 0);
-  const requestTokens = systemTokens + Math.ceil(historyChars / CHARS_PER_TOKEN) + Math.ceil(extra / CHARS_PER_TOKEN);
+  const historyTokens = trimmed.messages.reduce((sum, message) => sum + estimateTokens(message.content), 0);
+  const requestTokens = systemTokens + historyTokens + Math.ceil(extra / CHARS_PER_TOKEN);
   const overflow = trimmed.overflow ||
     requestTokens + reservedOutputTokens(effectiveWindow, options.maxOutput) > options.contextWindow;
 

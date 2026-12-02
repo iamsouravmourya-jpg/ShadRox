@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isSensitive, scrubEnvironment } from './envSafety.js';
+import { isSensitive, scrubEnvironment, scrubWorkspaceText } from './envSafety.js';
 
 // ── isSensitive — name-based rules ───────────────────────────────────────────
 
@@ -120,4 +120,25 @@ test('scrubEnvironment does not mutate the input object', () => {
 
 test('scrubEnvironment with empty input returns empty output', () => {
   assert.deepEqual(scrubEnvironment({} as NodeJS.ProcessEnv), {});
+});
+
+test('scrubWorkspaceText preserves code syntax on source extensions while redacting high-entropy secrets everywhere', () => {
+  const code = [
+    'const apiKey = readConfig("key");',
+    'export const headers = { authorization: tokenValue };',
+    `const hardcoded = "shx_${'X'.repeat(24)}";`
+  ].join('\n');
+
+  const scrubbedCode = scrubWorkspaceText(code, 'src/client/config.ts');
+  assert.ok(scrubbedCode.includes('const apiKey = readConfig("key");'), 'TypeScript code expressions stay intact');
+  assert.ok(scrubbedCode.includes('authorization: tokenValue'), 'object property references stay intact');
+  assert.ok(!scrubbedCode.includes('shx_' + 'X'.repeat(24)), 'shx_ secret tokens are still redacted inside code files');
+  assert.ok(scrubbedCode.includes('[REDACTED_SECRET]'));
+
+  const envText = 'API_KEY=plain-text-secret\nDB_PASSWORD=hunter2\nPORT=3000\n';
+  const scrubbedEnv = scrubWorkspaceText(envText, '.env.local');
+  assert.ok(!scrubbedEnv.includes('plain-text-secret'), '.env assignment must be redacted');
+  assert.ok(!scrubbedEnv.includes('hunter2'), '.env password must be redacted');
+  assert.ok(scrubbedEnv.includes('PORT=3000'), 'non-secret env vars stay readable');
+  assert.equal(isSensitive('APP_TOKEN', 'shx_' + 'Y'.repeat(20)), true);
 });
