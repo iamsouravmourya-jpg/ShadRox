@@ -252,7 +252,7 @@ test.describe('ShadRox Web Platform API & Billing E2E', { concurrency: false }, 
       // 8. Model router endpoint
       const routeRes = await fetch(`${handle.origin}/api/models/route`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Origin: handle.origin },
+        headers: { 'Content-Type': 'application/json', Origin: handle.origin, Cookie: cookie },
         body: JSON.stringify({ prompt: 'Refactor core engine across 6 files', task: 'indexing' })
       });
       assert.equal(routeRes.status, 200);
