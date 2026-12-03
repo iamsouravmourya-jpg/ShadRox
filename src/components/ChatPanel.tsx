@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -112,6 +112,8 @@ interface ChatPanelProps {
   input: string;
   onInputChange: (value: string) => void;
   onSend: (pastedTexts?: PastedText[], externalAttachments?: ExternalFileAttachment[]) => void;
+  /** Interrupts the current turn and sends this message immediately. */
+  onSendDirect?: (pastedTexts?: PastedText[], externalAttachments?: ExternalFileAttachment[]) => void;
   userFirstName?: string | null;
   workspaceKey?: string | null;
   pendingWorkspaceId?: string | null;
@@ -420,6 +422,7 @@ export function ChatPanel({
   input,
   onInputChange,
   onSend,
+  onSendDirect,
   userFirstName = null,
   workspaceKey = null,
   pendingWorkspaceId = null,
@@ -886,7 +889,23 @@ export function ChatPanel({
     );
   };
 
-  const copyMessage = async (message: ChatMessage) => {
+  const submitDraftDirect = () => {
+    if (!onSendDirect) {
+      submitDraft();
+      return;
+    }
+    const outgoing = pastedTexts;
+    const outgoingExternal = externalAttachments;
+    setPastedTexts([]);
+    setExternalAttachments([]);
+    setAttachmentNotice(null);
+    onSendDirect(
+      outgoing.length > 0 ? outgoing : undefined,
+      outgoingExternal.length > 0 ? outgoingExternal : undefined
+    );
+  };
+
+  const copyMessage = useCallback(async (message: ChatMessage) => {
     try {
       await navigator.clipboard.writeText(message.content);
       setCopiedMessageId(message.id);
@@ -894,7 +913,7 @@ export function ChatPanel({
     } catch {
       /* clipboard is unavailable in some environments */
     }
-  };
+  }, []);
 
   const normalizedModelSearch = modelSearchQuery.trim().toLowerCase();
   const filteredModels = normalizedModelSearch
@@ -1244,7 +1263,7 @@ export function ChatPanel({
           />
         )}
 
-        {messages.map((message) => (
+        {useMemo(() => messages.map((message) => (
           <div
             key={message.id}
             className={`flex flex-col ${message.role === 'user' ? 'items-end' : 'items-start'}`}
@@ -1634,7 +1653,33 @@ export function ChatPanel({
               </div>
             )}
           </div>
-        ))}
+        )), [
+          messages,
+          subagentsByMessage,
+          patchSets,
+          workspaceFiles,
+          expandedPatchFailures,
+          copiedMessageId,
+          models,
+          autoApplyChanges,
+          typeFixCounts,
+          lastAssistantId,
+          activeStatusMessage,
+          isGenerating,
+          onStop,
+          onPauseOrchestration,
+          onResumeOrchestration,
+          onOpenSettings,
+          onToggleAutoApply,
+          onFixTypeErrors,
+          onAcceptAllPatches,
+          onAcceptPatch,
+          onRejectPatch,
+          onUndoPatch,
+          onApplyPatchHunks,
+          onResume,
+          copyMessage
+        ])}
       </div>
 
       {isScrolledUp && messages.length > 0 && (
@@ -2440,20 +2485,36 @@ export function ChatPanel({
               )}
             </div>
 
-            {/* Right side: Send / Queue / Stop Button */}
+            {/* Right side: Send / Queue / Direct / Stop Button */}
             <div className="ml-auto flex shrink-0 items-center gap-1.5">
               {isGenerating ? (
                 <>
-                  <button
-                    type="button"
-                    onClick={submitDraft}
-                    disabled={!canQueue || queuedMessages.length >= 5}
-                    title="Queue this message after the current task"
-                    className="apple-btn-secondary flex h-7 whitespace-nowrap items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-medium text-accent disabled:opacity-30 cursor-pointer"
-                  >
-                    <MessageSquarePlus className="w-3 h-3" />
-                    Queue
-                  </button>
+                  {hasDraft && (
+                    <>
+                      {onSendDirect && (
+                        <button
+                          type="button"
+                          onClick={submitDraftDirect}
+                          disabled={!canQueue}
+                          title="Interrupt the current task and send this message now"
+                          className="apple-btn-primary flex h-7 whitespace-nowrap items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-semibold disabled:opacity-30 disabled:shadow-none cursor-pointer"
+                        >
+                          <Zap className="w-3 h-3" />
+                          Direct
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={submitDraft}
+                        disabled={!canQueue || queuedMessages.length >= 5}
+                        title="Queue this message after the current task"
+                        className="apple-btn-secondary flex h-7 whitespace-nowrap items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-medium text-accent disabled:opacity-30 cursor-pointer"
+                      >
+                        <MessageSquarePlus className="w-3 h-3" />
+                        Queue
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
                     onClick={onStop}

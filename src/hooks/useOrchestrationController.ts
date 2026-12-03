@@ -1871,7 +1871,8 @@ export function useOrchestrationController({
   const handleChatSend = useCallback((
     queuedSubmission?: QueuedChatDraft,
     pastedTextsOverride?: PastedText[],
-    externalAttachmentsOverride?: ExternalFileAttachment[]
+    externalAttachmentsOverride?: ExternalFileAttachment[],
+    force = false
   ) => {
     const draftPastes = queuedSubmission?.pastedTexts ?? pastedTextsOverride ?? [];
     const draftExternal = queuedSubmission?.externalAttachments ?? externalAttachmentsOverride ?? [];
@@ -1929,7 +1930,7 @@ export function useOrchestrationController({
       || isGenerating
       || autonomy.isRunning
       || Boolean(orchestrationRef.current);
-    if (busy) {
+    if (busy && !force) {
       const result = enqueueChatItem(queuedChatItemsRef.current, frozen);
       if (!result.accepted) {
         setToast(`Queue is full (${MAX_QUEUED_CHAT_MESSAGES} messages). Cancel one queued message before adding another.`);
@@ -2736,6 +2737,17 @@ export function useOrchestrationController({
     handleStop();
   }, [autonomy, handleStop, setMessages]);
 
+  const handleDirectSend = useCallback((
+    pastedTextsOverride?: PastedText[],
+    externalAttachmentsOverride?: ExternalFileAttachment[]
+  ) => {
+    handleStopAll();
+    chatDispatchLockRef.current = false;
+    orchestrationRef.current = null;
+    setIsGenerating(false);
+    handleChatSend(undefined, pastedTextsOverride, externalAttachmentsOverride, true);
+  }, [handleStopAll, handleChatSend]);
+
   const handlePauseOrchestration = useCallback(() => {
     const active = orchestrationRef.current;
     if (!active) return;
@@ -2807,6 +2819,7 @@ export function useOrchestrationController({
     chatDispatchLockRef,
     handleSend,
     handleChatSend,
+    handleDirectSend,
     handleCancelQueuedChat,
     handleClearChat,
     handleRegenerate,

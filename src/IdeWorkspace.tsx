@@ -954,6 +954,9 @@ export function IdeWorkspace() {
               onSend={(pastedTexts, externalAttachments) =>
                 orchestration.handleChatSend(undefined, pastedTexts, externalAttachments)
               }
+              onSendDirect={(pastedTexts, externalAttachments) =>
+                orchestration.handleDirectSend(pastedTexts, externalAttachments)
+              }
               userFirstName={
                 auth.user?.name?.trim().split(/\s+/)[0] ||
                 auth.user?.email?.split('@')[0] ||
