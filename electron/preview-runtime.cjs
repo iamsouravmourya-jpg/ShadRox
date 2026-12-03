@@ -1630,6 +1630,24 @@ function createPreviewRuntime({
     return null;
   }
 
+  /**
+   * The managed project preview origin (scheme://host:port) for a workspace, or
+   * null when no project dev server is running. The frontend server wins over a
+   * backend companion so preview_inspect binds to the primary app port.
+   */
+  function getProjectPreviewOrigin(workspaceId) {
+    for (const records of [processes, backendProcesses]) {
+      const record = records.get(workspaceId);
+      if (!record?.url) continue;
+      try {
+        return new URL(record.url).origin;
+      } catch {
+        continue;
+      }
+    }
+    return null;
+  }
+
   const machineIds = new WeakMap();
   let machineSequence = 0;
   function ownedPreviews(workspaceId) {
@@ -1659,7 +1677,8 @@ function createPreviewRuntime({
         app: electron.app,
         BrowserWindow: electron.BrowserWindow,
         nativeImage: electron.nativeImage,
-        getWorkspaceIdForUrl
+        getWorkspaceIdForUrl,
+        getProjectPreviewOrigin
       });
     }
   } catch {

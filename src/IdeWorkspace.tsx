@@ -54,6 +54,12 @@ import { evictSemanticIndex } from './lib/agent/semanticIndex';
 import type { PermissionMode } from './lib/agent/runPolicy';
 import { ASK_USER_EVENT, ASK_USER_RESOLVED_EVENT, answerPendingQuestion, cancelPendingQuestion, type AskUserPrompt } from './lib/agent/subagent';
 import { buildWorkspaceToolContext, type WorkspaceToolContext } from './lib/agent/toolGatekeeper';
+import {
+  acceptPendingChange,
+  getPendingChange,
+  rejectPendingChange,
+  type PendingChangeEntry
+} from './lib/agent/pendingChanges';
 import type { AutomationDesktopApi } from './lib/appHelpers';
 import { resumeSummary as backgroundResumeSummary } from './lib/autonomy/background';
 import { betaLogger } from './lib/betaLogger';
@@ -121,6 +127,8 @@ export function IdeWorkspace() {
   const [commandApprovals, setCommandApprovals] = useState<CommandApprovalRequest[]>([]);
   const [newFilePathPrompt, setNewFilePathPrompt] = useState<PathPromptRequest | null>(null);
   const [isBetaLogsOpen, setIsBetaLogsOpen] = useState(false);
+  const [reviewEntry, setReviewEntry] = useState<PendingChangeEntry | null>(null);
+  const [reviewBusy, setReviewBusy] = useState(false);
 
   const busyRef = useRef(false);
   const dirtyFilesRef = useRef<string[]>([]);
@@ -131,6 +139,56 @@ export function IdeWorkspace() {
   const nativeWorkspaceId = workspace.workspace?.nativeWorkspaceId ?? null;
   const activeFilePath = workspace.activeFile?.name ?? null;
   const workspaceRootPath = workspace.workspace?.path ?? null;
+
+  // Open a staged file as a review (diff / full-file) tab instead of the disk
+  // file. Falls back to a normal open when nothing is staged for that path.
+  const handleReviewStagedFile = useCallback(
+    (path: string) => {
+      const entry = getPendingChange(nativeWorkspaceId, path);
+      if (entry) {
+        setReviewEntry(entry);
+      } else {
+        void workspace.openFile(path);
+      }
+    },
+    [nativeWorkspaceId, workspace]
+  );
+
+  // Close the review if the staged entry disappears (accepted/rejected elsewhere).
+  useEffect(() => {
+    if (!reviewEntry) return;
+    const still = getPendingChange(nativeWorkspaceId, reviewEntry.path);
+    if (!still) setReviewEntry(null);
+    else if (still.content !== reviewEntry.content || still.originalContent !== reviewEntry.originalContent) {
+      setReviewEntry(still);
+    }
+  }, [reviewEntry, nativeWorkspaceId]);
+
+  const handleAcceptReview = useCallback(
+    async (path: string) => {
+      if (reviewBusy) return;
+      setReviewBusy(true);
+      try {
+        const result = await acceptPendingChange(nativeWorkspaceId, path);
+        if (!result.ok) setToast(result.error ?? `Could not save ${path}.`);
+        else setToast(`Accepted ${path}.`);
+      } finally {
+        setReviewBusy(false);
+        setReviewEntry(null);
+      }
+    },
+    [nativeWorkspaceId, reviewBusy]
+  );
+
+  const handleRejectReview = useCallback(
+    (path: string) => {
+      if (reviewBusy) return;
+      rejectPendingChange(nativeWorkspaceId, path);
+      setToast(`Reverted ${path}.`);
+      setReviewEntry(null);
+    },
+    [nativeWorkspaceId, reviewBusy]
+  );
 
   useEffect(() => {
     const unsubscribe = desktopBridge?.onUpdaterStatus?.((status) => {
@@ -792,6 +850,7 @@ export function IdeWorkspace() {
         document={localPreview.previewDocument}
         capabilityMessage={localPreview.previewCapability}
         workspaceId={nativeWorkspaceId ?? undefined}
+        workspaceName={workspace.workspace?.name}
         backendEnabled={localPreview.localRuntime.status !== 'idle'}
         localPreviewAvailable={localPreview.localPreviewAvailable}
         localPreviewState={localPreview.localRuntime}
@@ -964,7 +1023,7 @@ export function IdeWorkspace() {
               }
               workspaceKey={workspace.workspace?.id ?? null}
               pendingWorkspaceId={nativeWorkspaceId}
-              onOpenFile={(filePath) => void workspace.openFile(filePath)}
+              onOpenFile={(filePath) => handleReviewStagedFile(filePath)}
               onNotify={(message) => {
                 setToast(message);
                 window.setTimeout(() => setToast(null), 3500);
@@ -1081,6 +1140,11 @@ export function IdeWorkspace() {
           isTerminalOpen={isTerminalOpen}
           terminalAvailable={terminalAvailable}
           onCloseTerminal={() => setIsTerminalOpen(false)}
+          reviewEntry={reviewEntry}
+          reviewBusy={reviewBusy}
+          onAcceptReview={(path) => void handleAcceptReview(path)}
+          onRejectReview={handleRejectReview}
+          onCloseReview={() => setReviewEntry(null)}
         />
       </div>
 

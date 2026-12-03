@@ -273,6 +273,28 @@ export function parseVerifyOutput(
   return { errors: [...modifiedErrors, ...untouchedErrors], failedTests };
 }
 
+/**
+ * The exact phrase verify/finish surface when staged (unaccepted) edits were
+ * checked in-memory — the in-file TypeScript virtual host evaluates the staged
+ * buffers, so a clean result never required Accept or Auto-Save ON.
+ */
+export const STAGED_VERIFICATION_MESSAGE = 'Verified against staged changes (awaiting user Accept)';
+
+/**
+ * The note appended to verify/finish output when Auto-Save is OFF and pending
+ * edits exist. `commandsRan` keeps it honest: build/test commands run through
+ * the shell see the on-disk version, while TS diagnostics see the staged
+ * buffers, so a full on-disk check still needs the user to Accept first.
+ */
+export function formatStagedVerifyNote(stagedFileCount: number, commandsRan = 0): string {
+  if (stagedFileCount <= 0) return '';
+  const noun = stagedFileCount === 1 ? 'file' : 'files';
+  const base = `${STAGED_VERIFICATION_MESSAGE} — ${stagedFileCount} staged ${noun} not yet written to disk; TypeScript diagnostics evaluated the staged buffers in-memory.`;
+  return commandsRan > 0
+    ? `Note: ${base} Build/test commands ran against the on-disk version — Accept the changes, then re-verify for a full on-disk check.`
+    : `Note: ${base} Nothing was written to disk.`;
+}
+
 /** The structured text a verify outcome carries; the model and the UI both read it. */
 export function formatVerifyReport(
   report: VerifyReport,

@@ -89,6 +89,29 @@ test('write_file refuses to gut a substantial existing file', async () => {
   });
 });
 
+test('write_file strict guard blocks a >50-line nuke even after edit_file failures unlock the fallback', async () => {
+  const big = Array.from({ length: 80 }, (_, i) => `export const line${i} = ${i};`).join('\n');
+  const disk = diskStub({ 'src/big.ts': big });
+  await withBridge(disk.bridge, async () => {
+    const turn = beginTurn('ws', 'edit big file', { scaffold: false, addPage: false });
+    try {
+      // Two failed edits unlock the write_file fallback for this file.
+      await runTool('ws', { name: 'edit_file', args: { path: 'src/big.ts', original: 'MISSING_ONE', updated: 'x' } });
+      await runTool('ws', { name: 'edit_file', args: { path: 'src/big.ts', original: 'MISSING_TWO', updated: 'x' } });
+      // The unlocked write_file must still be hard-refused: 80 -> 1 line deletes >50%.
+      const outcome = await runTool('ws', { name: 'write_file', args: { path: 'src/big.ts', content: 'export const only = 1;\n' } });
+      assert.equal(outcome.ok, false);
+      assert.equal(outcome.refused, true);
+      assert.match(outcome.error ?? '', /patch_lines/);
+      assert.match(outcome.error ?? '', /deleting more than 50%/);
+      assert.equal(disk.writes.length, 0, 'the strict guard stops the save even after the edit-fallback unlock');
+      assert.equal(disk.files.get('src/big.ts')?.content, big, 'the original file is untouched');
+    } finally {
+      resetTurns();
+    }
+  });
+});
+
 test('edit_file replaces the exact snippet and keeps the rest of the file', async () => {
   const disk = diskStub({ 'src/a.ts': 'const a = 1;\nconst b = 2;\n' });
   await withBridge(disk.bridge, async () => {
@@ -443,6 +466,50 @@ test('Auto-Save OFF stages write_file and edit_file edits without flushing to di
       setWorkspaceAutoSave('ws-staging', true);
     }
   });
+});
+
+test('verify evaluates staged buffers in-memory when Auto-Save is OFF and reports awaiting-Accept', async () => {
+  const disk = diskStub({ 'src/app.ts': 'export const count = 1;\n' });
+  let stagedSeen: string | null = null;
+  resetTurns();
+  const turn = beginTurn('ws-staged-verify', 'verify staged', { scaffold: false, addPage: false });
+  noteRead(turn, 'src/app.ts');
+  clearWorkspacePendingChanges('ws-staged-verify');
+  setWorkspaceAutoSave('ws-staged-verify', false);
+  try {
+    await withBridge({
+      ...disk.bridge,
+      listDirectory: async () => ({ entries: [], nextCursor: null }),
+      diagnostics: async (_id: string, overrides?: Array<{ path: string; content: string }>) => {
+        stagedSeen = overrides?.find((entry) => entry.path === 'src/app.ts')?.content ?? null;
+        return {
+          diagnostics: [{ file: 'src/app.ts', line: 0, character: 0, severity: 'error', message: 'TS2322: staged boom' }],
+          truncated: false
+        };
+      }
+    }, async () => {
+      const staged = await runTool('ws-staged-verify', {
+        name: 'edit_file',
+        args: { path: 'src/app.ts', original: 'count = 1', updated: 'count = 2' }
+      });
+      assert.equal(staged.ok, true);
+
+      const res = await runTool('ws-staged-verify', { name: 'verify', args: {} });
+      // The staged buffer (count = 2), not the disk version, was evaluated.
+      assert.match(String(stagedSeen), /count = 2/);
+      // The staged error fails verify and the exact awaiting-Accept phrase shows.
+      assert.equal(res.ok, false);
+      assert.match(res.content, /Verified against staged changes \(awaiting user Accept\)/);
+      assert.match(res.content, /staged boom/);
+      // Nothing was written to disk by verify.
+      assert.equal(disk.writes.length, 0);
+      assert.equal(disk.files.get('src/app.ts')?.content, 'export const count = 1;\n');
+    });
+  } finally {
+    clearWorkspacePendingChanges('ws-staged-verify');
+    setWorkspaceAutoSave('ws-staged-verify', true);
+    resetTurns();
+  }
 });
 
 test('hasConflictMarkers detects real git markers without false positives', () => {

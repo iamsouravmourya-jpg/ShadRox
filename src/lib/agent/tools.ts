@@ -23,7 +23,7 @@ import {
 } from './pendingChanges';
 import { placeholderDiagnostics } from './placeholderLint';
 import { normalizeRepoPath } from '../paths';
-import { planVerification, parseVerifyOutput, formatVerifyReport, type VerifyError, type VerifyReport } from './verifyProject';
+import { planVerification, parseVerifyOutput, formatVerifyReport, formatStagedVerifyNote, type VerifyError, type VerifyReport } from './verifyProject';
 import { evaluateVerificationGates, type CheckId, type CheckOutcome, type GateId, type GateReport } from '../behavior/verificationGates';
 import { parseGitignore, isIgnoredPath, type GitignoreRule } from './gitignore';
 import { PROJECT_MEMORY_TOOLS, PROJECT_MEMORY_SCHEMAS, handleMemoryRead, handleMemoryNote } from './projectMemory';
@@ -38,6 +38,7 @@ import { listToolBundleCatalog, resolveActiveTools, TOOL_CATEGORY_MAP, type Work
 import { serializeCallKey as canonicalSerializeCallKey } from './toolProtocol';
 import { matchGlob } from '../automations/scheduler';
 import { extractSignatures } from '../repoMap';
+import { formatStructuredErrorsBlock } from './commandErrors';
 
 const fallbackFileBackups = new Map<string, string>();
 
@@ -376,13 +377,13 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
   },
   {
     name: 'run_command',
-    description: 'Run a shell command (reads/builds/installs auto-run; destructive/network require approval; >30s backgrounds as a job).',
+    description: 'Run a shell command (reads/builds/installs auto-run; destructive/network require approval; >120s backgrounds as a job).',
     parameters: 'command: string (required)'
   },
   {
     name: 'job_control',
-    description: 'List, inspect status, read buffered output, or stop background command jobs.',
-    parameters: 'action: "list"|"read_output"|"status"|"stop", jobId?: string, chars?: number, range?: {start?: number, end?: number}'
+    description: 'List, inspect status, read/search full saved output, send input to a running job, or stop command jobs.',
+    parameters: 'action: "list"|"read_output"|"status"|"send_input"|"stop", jobId?: string, chars?: number, range?: {start?: number, end?: number}, query?: string, input?: string, append_newline?: boolean'
   },
   {
     name: 'preview_control',
@@ -526,7 +527,7 @@ const NATIVE_TOOL_SCHEMAS: Record<string, Record<string, unknown>> = {
   job_control: {
     type: 'object',
     properties: {
-      action: { type: 'string', enum: ['list', 'read_output', 'status', 'stop', 'kill'], description: 'Job action.' },
+      action: { type: 'string', enum: ['list', 'read_output', 'status', 'stop', 'kill', 'send_input'], description: 'Job action.' },
       jobId: { type: 'string', description: 'Job id (e.g. "J1").' },
       chars: { type: 'integer', description: 'Tail size in chars.' },
       range: {
@@ -537,7 +538,10 @@ const NATIVE_TOOL_SCHEMAS: Record<string, Record<string, unknown>> = {
         },
         additionalProperties: false,
         description: 'Optional character range.'
-      }
+      },
+      query: { type: 'string', description: 'read_output case-insensitive line search across the saved disk log.' },
+      input: { type: 'string', description: 'send_input text to write to a running job (max 1000 chars).' },
+      append_newline: { type: 'boolean', description: 'send_input: append a line ending after input (default true).' }
     },
     required: ['action'],
     additionalProperties: false
@@ -822,7 +826,8 @@ export function describeTools(
       ? (lean
           ? ['JOBS: a command still running after 30 seconds becomes a background job (exit null, a job id, output tail). Use job_control to list, check status, read_output, or stop. A backgrounded command has NOT finished — read its output and exit status before concluding.']
           : [
-              'JOBS: a command still running after 30 seconds of foreground waiting becomes a background job: run_command returns exit null, a job id (J1, J2, ...) and the output tail. Dev servers background immediately and report readiness (a URL or log line). Use job_control to list jobs, check one job\'s status, read_output (last 200KB buffered, optional chars tail size or character range) or stop a job\'s whole process tree. A backgrounded command has NOT finished — read its output and exit status before drawing conclusions. A dev server (or any job marked ready) logs once and then serves QUIETLY: no new output is health, not a hang — never stop or restart a running server just because its logs went silent; only stop it if it exited or its port refuses connections. A silent non-server job is killed after 120s; every job has a 30-minute ceiling.',
+              'JOBS: a command still running after 30 seconds of foreground waiting becomes a background job: run_command returns exit null, a job id (J1, J2, ...) and the output tail. Dev servers background immediately and report readiness (a URL or log line). Use job_control to list jobs, check one job\'s status, read_output (last 200KB buffered, optional chars tail size, character range, or a query line search) or stop a job\'s whole process tree. A backgrounded command has NOT finished — read its output and exit status before drawing conclusions. A dev server (or any job marked ready) logs once and then serves QUIETLY: no new output is health, not a hang — never stop or restart a running server just because its logs went silent; only stop it if it exited or its port refuses connections. A silent non-server job is killed after 120s; every job has a 30-minute ceiling.',
+              'PERSISTENT SHELL: run_command runs in one long-lived shell per folder, so cd, venv/conda activation, nvm use and exported env vars carry over between your commands. When a command blocks on an interactive prompt ([y/N], a name, a password), it stays running as a job — answer it with job_control {"action":"send_input","jobId":"J1","input":"y"} (the user approves nothing extra for a plain line; never claim input was sent when the tool refused).',
               'PORT CONFLICTS: before killing anything over a port, run job_control with action=list — if the holder is one of your own jobs, stop it with job_control (action=stop), never taskkill. If a server restarts and reports "port already in use" again, that is a fixed-port conflict inside the project\'s own code/config, and killing can never fix it: stop killing ports, read the file that binds the port, and either change it to a free port or ask the user. Never kill a foreign process that was already serving the user before you started.'
             ])
       : []),
@@ -903,6 +908,14 @@ function formatBytes(size: number): string {
   if (size < 1024) return `${size} B`;
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
   return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** Physical line count, ignoring a single trailing newline's empty tail. */
+function countContentLines(text: string): number {
+  if (!text) return 0;
+  const parts = text.split(/\r?\n/);
+  if (parts.length > 0 && parts[parts.length - 1] === '') parts.pop();
+  return parts.length;
 }
 
 /**
@@ -1980,6 +1993,25 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
           content = current ? applyLineEnding(call.args.content, detectLineEnding(current.content)) : call.args.content;
           if (current) {
             const extractedFilesCreated = turn?.created.size ?? 0;
+            // STRICT anti-truncation guard. Applies even when edit_file failed 2+
+            // times (the "edit failed -> write_file nuked the file" bug): a >50-line
+            // file may not be overwritten with content that deletes >50% of its lines.
+            // Two intentional flows are exempt: a decomposition that created new
+            // module files this turn, and a substantial rewrite (>=15 lines) of a
+            // file explicitly read this turn. A 1-line stub never qualifies.
+            const beforeLines = countContentLines(current.content);
+            const afterLines = countContentLines(content);
+            const substantialReadRewrite = explicitlyReadThisTurn && afterLines >= 15;
+            if (beforeLines > 50 && afterLines < beforeLines * 0.5
+              && extractedFilesCreated === 0 && !substantialReadRewrite) {
+              recordIdenticalFailure(workspaceId, call);
+              return {
+                ok: false,
+                content: '',
+                refused: true,
+                error: `${path}: write_file refused — this whole-file rewrite would shrink a ${beforeLines}-line file to ${afterLines} lines (deleting more than 50%). Use patch_lines with an explicit [start_line, end_line] range, or edit_file with an exact original snippet, for targeted changes; reserve write_file for an intentional full-file replacement.`
+              };
+            }
             const shouldBackup = current.content.length >= LARGE_FILE_BACKUP_THRESHOLD || extractedFilesCreated > 0;
             let backupCreated = false;
             // Overwriting a large existing file (or shrinking a monolith after
@@ -2484,18 +2516,27 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
       }
       case 'verify': {
         const activeTurn = getTurn(workspaceId);
+        const stagedForVerify = listPendingOverrides(workspaceId);
+        const hasStagedForVerify = stagedForVerify.length > 0 && !isAutoSaveEnabled(workspaceId);
         if (
           activeTurn &&
           activeTurn.changed.size === 0 &&
           activeTurn.created.size === 0 &&
-          activeTurn.unknownWrites === 0
+          activeTurn.unknownWrites === 0 &&
+          !hasStagedForVerify
         ) {
           return refusal(
             'verify is disabled on read-only turns with no modified files. Use the problems tool to inspect compiler diagnostics instead.'
           );
         }
         // Files modified this turn — verify only fails on errors in these files.
-        const modifiedFiles = activeTurn ? new Set([...activeTurn.changed, ...activeTurn.created]) : null;
+        // When Auto-Save is OFF, staged (unaccepted) paths also count: their
+        // in-memory diagnostics must gate the result before the user Accepts.
+        const turnPaths = activeTurn ? [...activeTurn.changed, ...activeTurn.created] : [];
+        const stagedPathsForVerify = hasStagedForVerify ? stagedForVerify.map((entry) => entry.path) : [];
+        const modifiedFiles = turnPaths.length > 0 || stagedPathsForVerify.length > 0
+          ? new Set<string>([...turnPaths, ...stagedPathsForVerify])
+          : null;
         let packageJson: string | null = null;
         try {
           packageJson = (await readEffectiveFile(desktop, workspaceId, 'package.json')).content;
@@ -2647,7 +2688,11 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
         if (typeof desktop.diagnostics === 'function') {
           try {
             const turn = getTurn(workspaceId);
-            const paths = turn && turn.changed.size > 0 ? [...turn.changed] : undefined;
+            // Prefer the turn's changed set; fall back to staged paths so an
+            // Auto-Save-OFF verify still scopes diagnostics to the staged files.
+            const paths = turn && turn.changed.size > 0
+              ? [...turn.changed]
+              : (hasStagedForVerify ? stagedForVerify.map((entry) => entry.path) : undefined);
             const overrides = listPendingOverrides(workspaceId);
             const diagnostics = await desktop.diagnostics(workspaceId, overrides.length > 0 ? overrides : undefined, paths);
             diagnosticsRan = true;
@@ -2782,7 +2827,7 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
           : `gates: ${gateReport.verdict}`;
         const pendingStagedCount = listPendingOverrides(workspaceId).length;
         const stagedNote = !isAutoSaveEnabled(workspaceId) && pendingStagedCount > 0
-          ? `\nNote: Auto-Save is OFF (${pendingStagedCount} staged file(s) not yet written to disk; TS diagnostics evaluated staged buffers).`
+          ? `\n${formatStagedVerifyNote(pendingStagedCount, commandsRun.length)}`
           : '';
         const content = `${formatVerifyReport(report, plan.kind, {
           includeAgentDirective: false,
@@ -2926,11 +2971,21 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
         const effectiveExitCode = result.exitCode === null ? (result.timedOut ? 1 : 0) : result.exitCode;
         const mergedOutput = [result.stderr.trim(), result.stdout.trim()].filter(Boolean).join('\n');
         const observed = globalRepairSession.observeCommand(command, effectiveExitCode, mergedOutput);
+        const logNote = result.jobId && result.logPath
+          ? `job ${result.jobId} · full log: ${result.logPath}${result.totalLines !== undefined ? ` (${result.totalLines} lines)` : ''} — use job_control read_output (range or query) for omitted sections`
+          : null;
+        // On a failed command, lift exact file:line:col diagnostics above the raw
+        // log so the model fixes the real error instead of digging through output.
+        const structuredBlock = effectiveExitCode !== 0
+          ? formatStructuredErrorsBlock(result.stdout, result.stderr)
+          : null;
         const body = [
           `$ ${command}`,
+          ...(structuredBlock ? [structuredBlock] : []),
           capCommandSection(result.stdout.trim()) || '(no stdout)',
           ...(result.stderr.trim() ? [`[stderr]\n${capCommandSection(result.stderr.trim())}`] : []),
           `exit ${effectiveExitCode}`,
+          ...(logNote ? [logNote] : []),
           `ran in the opened folder · ${Date.now() - started} ms`,
           'The command ran on disk; this output is the real result.'
         ].join('\n');
@@ -2960,8 +3015,8 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
       }
       case 'job_control': {
         const action = asString(call.args.action);
-        if (!action || !['list', 'read_output', 'status', 'stop', 'kill'].includes(action)) {
-          return refusal('job_control needs action "list", "read_output", "status" or "stop".');
+        if (!action || !['list', 'read_output', 'status', 'stop', 'kill', 'send_input'].includes(action)) {
+          return refusal('job_control needs action "list", "read_output", "status", "send_input" or "stop".');
         }
         // Older bridges (and test doubles) may predate the job channel; refuse
         // with an actionable observation instead of crashing.
@@ -2975,10 +3030,19 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
         const rawRange = call.args.range && typeof call.args.range === 'object' ? (call.args.range as Record<string, unknown>) : undefined;
         const range = rawRange ? { start: asNumber(rawRange.start), end: asNumber(rawRange.end) } : undefined;
         const chars = asNumber(call.args.chars);
+        const query = asString(call.args.query) ?? undefined;
+        const input = action === 'send_input' ? asString(call.args.input) ?? undefined : undefined;
+        if (action === 'send_input' && !input) {
+          return refusal('job_control send_input needs an "input" string (the line to type into the running job).');
+        }
+        const appendNewline = asBoolean(call.args.append_newline);
         const request: DesktopJobControlRequest = {
           action: action as DesktopJobControlRequest['action'],
           jobId,
           ...(chars !== undefined ? { chars } : {}),
+          ...(query ? { query } : {}),
+          ...(input !== undefined ? { input } : {}),
+          ...(appendNewline !== undefined ? { appendNewline } : {}),
           range
         };
         const response = await desktop.jobControl(workspaceId, request);
@@ -3016,9 +3080,15 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
           };
         }
         if (action === 'read_output') {
-          const header = `job ${response.jobId ?? jobId} · ${response.status ?? 'unknown'}${response.exitCode !== null && response.exitCode !== undefined ? ` · exit ${response.exitCode}` : ''}${response.timedOut ? ' (timed out)' : ''}${response.ready ? ` · ready${response.readyUrl ? ` at ${response.readyUrl}` : ''}` : ''} · chars ${response.start ?? 0}–${response.end ?? 0} of ${response.totalChars ?? 0}`;
+          const matchInfo = response.matchedLines !== undefined ? ` · ${response.matchedLines} matching line(s)` : '';
+          const logInfo = response.logPath ? ` · ${response.logPath}` : '';
+          const header = `job ${response.jobId ?? jobId} · ${response.status ?? 'unknown'}${response.exitCode !== null && response.exitCode !== undefined ? ` · exit ${response.exitCode}` : ''}${response.timedOut ? ' (timed out)' : ''}${response.ready ? ` · ready${response.readyUrl ? ` at ${response.readyUrl}` : ''}` : ''} · chars ${response.start ?? 0}–${response.end ?? 0} of ${response.totalChars ?? 0}${matchInfo}${logInfo}`;
           const text = typeof response.text === 'string' && response.text.length > 0 ? response.text : '(no output in this range)';
           return { ok: true, content: clip(`${header}\n${text}`) };
+        }
+        if (action === 'send_input') {
+          const detail = response.message || `Sent input to job ${response.jobId ?? jobId}.`;
+          return { ok: true, content: detail };
         }
         const stopDetail = response.killed
           ? `Stopped job ${response.jobId ?? jobId} and its process tree.`

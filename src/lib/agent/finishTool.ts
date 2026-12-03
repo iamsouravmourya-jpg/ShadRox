@@ -86,6 +86,8 @@ export interface FinishResolution {
   docsOnly: boolean;
   /** Optional explanation when verification ran partially or without baseline. */
   verificationNote?: string | null;
+  /** Set when staged (unaccepted) edits were verified in-memory; shown verbatim. */
+  stagedNote?: string | null;
 }
 
 /**
@@ -106,6 +108,7 @@ export function renderFinishSummary(details: FinishDetails, resolution: FinishRe
           ? `NOT VERIFIED: ${resolution.verificationNote}`
           : 'NOT VERIFIED: no successful check ran after the last change. Treat the result as unconfirmed.');
   }
+  if (resolution.stagedNote) lines.push(resolution.stagedNote);
   if (details.couldNotDo) lines.push(`Could not do: ${details.couldNotDo}`);
   if (details.howToTest) lines.push(`How to test: ${details.howToTest}`);
   if (details.blocked) lines.push(`Blocked: ${details.blocked}`);

@@ -35,6 +35,13 @@ function changeLabel(change: GitChange): string {
   return change.status === '??' ? 'U' : change.status.trim() || 'M';
 }
 
+/** Unmerged index states (both modified, both added, deleted by us/them, …). */
+const CONFLICT_STATUSES = new Set(['UU', 'AA', 'DD', 'AU', 'UA', 'DU', 'UD']);
+
+function isConflictChange(change: GitChange): boolean {
+  return CONFLICT_STATUSES.has(change.status.trim().toUpperCase());
+}
+
 function HunkDiffViewer({ diffText }: { diffText: string }) {
   const lines = useMemo(() => diffText.split('\n'), [diffText]);
   const stats = useMemo(() => {
@@ -241,6 +248,16 @@ export function ScmPanel({
 
   const commit = async () => {
     if (!desktop || !workspaceId || !commitMessage.trim() || stagedChanges.length === 0) return;
+    const conflicts = stagedChanges.filter(isConflictChange);
+    if (conflicts.length > 0) {
+      const confirmed = await confirmAction({
+        title: `${conflicts.length} unresolved conflict${conflicts.length === 1 ? '' : 's'} staged`,
+        body: `These files still contain unmerged conflict markers:\n${conflicts.map((c) => c.path).join('\n')}\n\nCommit anyway?`,
+        confirmLabel: 'Commit anyway',
+        tone: 'danger'
+      });
+      if (!confirmed) return;
+    }
     await perform('Commit created.', async () => {
       await desktop.gitCommit(workspaceId, commitMessage);
       setCommitMessage('');
@@ -263,6 +280,14 @@ export function ScmPanel({
         <span className="w-5 shrink-0 text-center font-mono text-[10px] text-ink-4" title={change.status}>
           {changeLabel(change)}
         </span>
+        {isConflictChange(change) && (
+          <span
+            className="shrink-0 rounded border border-danger/40 bg-danger/10 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-danger"
+            title="Unmerged conflict — resolve before committing"
+          >
+            Conflict
+          </span>
+        )}
         <button
           type="button"
           onClick={() => onOpenFile(change.path)}

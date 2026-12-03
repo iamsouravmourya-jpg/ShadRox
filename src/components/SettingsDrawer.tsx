@@ -466,10 +466,8 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
                   <span className="text-xs font-semibold">Your key runs every request</span>
                 </div>
                 <p className="mt-1.5 text-[11px] leading-relaxed text-ink-3">
-                  ShadRox has no paid plan and no shared key of its own, so there is nothing to switch on here.
-                  Your project files stay on this device — nothing is synced to a ShadRox server. What does leave
-                  is the prompt you send plus the code context attached to it, which goes straight to the provider
-                  whose key is saved above.
+                  Your BYOK key runs directly against your chosen provider. Project files stay on your device.
+                  Want hosted models without managing API keys? Check the Plans &amp; Billing tab.
                 </p>
               </section>
             </>

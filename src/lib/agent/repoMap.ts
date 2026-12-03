@@ -107,6 +107,8 @@ export interface RepoMapOptions {
   treeTruncated?: boolean;
   /** Optional full/discovered path list for computing the lightweight directory summary. */
   allTreePaths?: readonly string[];
+  /** Optional workspace id for turn/workspace-level graph memoization. */
+  workspaceId?: string;
 }
 
 export const DEFAULT_MAP_TOKENS = 1024;
@@ -220,6 +222,11 @@ export function isDemotedFile(relFname: string): boolean {
 // Tag extraction (adapted: regex defs + tokenized refs, no tree-sitter)
 // ---------------------------------------------------------------------------
 
+export interface ReexportSpec {
+  target: string;
+  names: string[] | '*';
+}
+
 export interface FileTags {
   relFname: string;
   fname: string;
@@ -230,9 +237,62 @@ export interface FileTags {
    * referring files and Counter()s it. The counts carry the same information.
    */
   refs: Map<string, number>;
+  /** Raw import/require module specifiers extracted from the file. */
+  imports?: string[];
+  /** Barrel re-export directives (`export { X } from './y'` or `export * from './y'`). */
+  reexports?: ReexportSpec[];
 }
 
 const REF_TOKEN = /[A-Za-z_$][\w$]*/g;
+const IMPORT_SPEC_RE = /(?:^|[\s;])(?:import\s+(?:type\s+)?(?:[^'"`]{0,240}?\s+from\s+)?|import\s*\(|require\s*\()\s*['"]([^'"]{1,200})['"]/gm;
+const REEXPORT_SPEC_RE = /(?:^|[\s;])export\s+(?:type\s+)?(\*|\{[^}]{1,400}\})\s+from\s+['"]([^'"]{1,200})['"]/gm;
+
+/**
+ * Strip comments (`/*...* /`, `//...`, `#...`) and quoted string literals so
+ * prose/JSDoc/URL tokens do not inflate symbol reference counts.
+ */
+export function stripCommentsAndStrings(content: string): string {
+  return content
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/(^|[^:\\])\/\/[^\n]*/g, '$1 ')
+    .replace(/(^|\s)#[^\n]*/g, '$1 ')
+    .replace(/'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`/g, ' ');
+}
+
+function extractImportAndReexportSpecifiers(content: string): {
+  imports: string[];
+  reexports: ReexportSpec[];
+} {
+  const imports = new Set<string>();
+  const reexports: ReexportSpec[] = [];
+
+  IMPORT_SPEC_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = IMPORT_SPEC_RE.exec(content)) !== null) {
+    const spec = match[1]?.trim();
+    if (spec) imports.add(spec);
+  }
+
+  REEXPORT_SPEC_RE.lastIndex = 0;
+  while ((match = REEXPORT_SPEC_RE.exec(content)) !== null) {
+    const clause = match[1]?.trim() ?? '';
+    const target = match[2]?.trim() ?? '';
+    if (!target) continue;
+    imports.add(target);
+    if (clause === '*') {
+      reexports.push({ target, names: '*' });
+    } else if (clause.startsWith('{') && clause.endsWith('}')) {
+      const names = clause
+        .slice(1, -1)
+        .split(',')
+        .map((part) => part.trim().split(/\s+as\s+/i).pop()?.trim() ?? '')
+        .filter((name) => /^[A-Za-z_$][\w$]*$/.test(name));
+      if (names.length > 0) reexports.push({ target, names });
+    }
+  }
+
+  return { imports: [...imports], reexports };
+}
 
 /**
  * Def + ref tags for one file. Definitions come from the existing regex
@@ -254,9 +314,11 @@ export function extractFileTags(
     defs.push({ relFname, fname, line: sig.line, name: sig.name, kind: 'def' });
   }
 
+  const { imports, reexports } = extractImportAndReexportSpecifiers(content);
+  const cleaned = stripCommentsAndStrings(content);
   const refs = new Map<string, number>();
   let tokens = 0;
-  const lines = content.split('\n');
+  const lines = cleaned.split('\n');
   for (const line of lines) {
     if (line.length > MAX_LINE_CHARS || line.indexOf('\u0000') >= 0) continue;
     REF_TOKEN.lastIndex = 0;
@@ -270,7 +332,7 @@ export function extractFileTags(
     }
     if (tokens >= MAX_REF_TOKENS_PER_FILE) break;
   }
-  return { relFname, fname, defs, refs };
+  return { relFname, fname, defs, refs, imports, reexports };
 }
 
 // ---------------------------------------------------------------------------
@@ -373,6 +435,44 @@ export function repoMapCacheSize(): number {
 /** Drop the incremental cache (test seam; a long session is otherwise bounded). */
 export function clearRepoMapCache(): void {
   fileTagsCache.clear();
+  oryTreeMemoCache.clear();
+}
+
+const ORY_GRAPH_MEMO_MAX = 8;
+
+interface OryGraphMemoEntry {
+  graph: RepoMapGraph;
+  revisionKey?: string;
+}
+
+const oryTreeMemoCache = new Map<string, OryGraphMemoEntry>();
+
+/** Retrieve the cached OryTree import graph for `workspaceId` (for `<5ms` `get_dependents`). */
+export function getCachedOryGraph(workspaceId: string, revisionKey?: string): RepoMapGraph | null {
+  if (!workspaceId) return null;
+  const entry = oryTreeMemoCache.get(workspaceId);
+  if (!entry) return null;
+  if (revisionKey && entry.revisionKey && entry.revisionKey !== revisionKey) return null;
+  oryTreeMemoCache.delete(workspaceId);
+  oryTreeMemoCache.set(workspaceId, entry);
+  return entry.graph;
+}
+
+/** Store the built OryTree import graph for `workspaceId`. */
+export function setCachedOryGraph(workspaceId: string, graph: RepoMapGraph, revisionKey?: string): void {
+  if (!workspaceId) return;
+  if (oryTreeMemoCache.has(workspaceId)) oryTreeMemoCache.delete(workspaceId);
+  else if (oryTreeMemoCache.size >= ORY_GRAPH_MEMO_MAX) {
+    const oldest = oryTreeMemoCache.keys().next().value;
+    if (oldest !== undefined) oryTreeMemoCache.delete(oldest);
+  }
+  oryTreeMemoCache.set(workspaceId, { graph, revisionKey });
+}
+
+/** Invalidate the memoized OryTree graph when workspace files change. */
+export function invalidateOryTreeCache(workspaceId?: string): void {
+  if (workspaceId) oryTreeMemoCache.delete(workspaceId);
+  else oryTreeMemoCache.clear();
 }
 
 interface SerializedFileTagEntry {
@@ -509,11 +609,57 @@ export interface GraphInputs {
 
 const keyOf = (relFname: string, ident: string): string => `${relFname}\u0000${ident}`;
 
+const MODULE_RESOLVE_EXTS = ['', '.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '/index.ts', '/index.tsx', '/index.js', '/index.jsx'];
+const ALIAS_ROOTS = ['src/', '', 'app/', 'lib/'];
+
+/**
+ * Resolve a module specifier (`./foo`, `../bar`, `@/x`, `~/x`) from `fromRel`
+ * against the set of known workspace-relative file paths.
+ */
+export function resolveModuleSpec(
+  fromRel: string,
+  spec: string,
+  availableFiles: ReadonlySet<string>
+): string | null {
+  const cleanSpec = spec.trim().replace(/\\/g, '/');
+  if (!cleanSpec) return null;
+
+  const tryCandidates = (basePath: string): string | null => {
+    const cleanBase = basePath.replace(/^\/+/, '');
+    for (const ext of MODULE_RESOLVE_EXTS) {
+      const candidate = `${cleanBase}${ext}`;
+      if (availableFiles.has(candidate)) return candidate;
+    }
+    return null;
+  };
+
+  if (cleanSpec.startsWith('./') || cleanSpec.startsWith('../') || cleanSpec === '.' || cleanSpec === '..') {
+    const baseParts = fromRel.replace(/\\/g, '/').split('/').slice(0, -1);
+    for (const seg of cleanSpec.split('/')) {
+      if (!seg || seg === '.') continue;
+      if (seg === '..') baseParts.pop();
+      else baseParts.push(seg);
+    }
+    return tryCandidates(baseParts.join('/'));
+  }
+
+  if (cleanSpec.startsWith('@/') || cleanSpec.startsWith('~/')) {
+    const sub = cleanSpec.slice(2);
+    for (const root of ALIAS_ROOTS) {
+      const hit = tryCandidates(`${root}${sub}`);
+      if (hit) return hit;
+    }
+  }
+
+  return null;
+}
+
+const IMPORT_ANCHOR_MUL = 2;
+
 /**
  * aider's get_ranked_tags, minus the I/O: fold every file's tags into
  * defines / references / definitions / personalization, then lay out the
- * weighted identifier graph. Edge weights and multipliers mirror
- * repomap.py lines 383-514 exactly.
+ * weighted identifier graph anchored on explicit imports and barrel re-exports.
  */
 export function buildTagGraph(files: readonly FileTags[], inputs: GraphInputs = {}): RepoMapGraph {
   const mentionedPaths = inputs.mentionedPaths ?? new Set<string>();
@@ -527,9 +673,59 @@ export function buildTagGraph(files: readonly FileTags[], inputs: GraphInputs = 
   const personalization = new Map<string, number>();
 
   const rels = files.map((file) => file.relFname).sort();
+  const availableFiles = new Set<string>(rels);
   // aider: "Default personalization for unspecified files is 1/num_nodes",
   // scaled by the 100 he chose empirically.
   const personalize = rels.length > 0 ? 100 / rels.length : 0;
+
+  // Resolve explicit imports and barrel re-exports per file.
+  const directImportsByFile = new Map<string, Set<string>>();
+  const barrelRulesByFile = new Map<string, Array<{ target: string; names: string[] | '*' }>>();
+  let hasAnyImportMetadata = false;
+
+  for (const file of files) {
+    const rel = file.relFname;
+    if (file.imports && file.imports.length > 0) {
+      hasAnyImportMetadata = true;
+      const resolved = new Set<string>();
+      for (const spec of file.imports) {
+        const target = resolveModuleSpec(rel, spec, availableFiles);
+        if (target && target !== rel) resolved.add(target);
+      }
+      if (resolved.size > 0) directImportsByFile.set(rel, resolved);
+    }
+    if (file.reexports && file.reexports.length > 0) {
+      hasAnyImportMetadata = true;
+      const rules: Array<{ target: string; names: string[] | '*' }> = [];
+      for (const reexp of file.reexports) {
+        const target = resolveModuleSpec(rel, reexp.target, availableFiles);
+        if (target && target !== rel) rules.push({ target, names: reexp.names });
+      }
+      if (rules.length > 0) barrelRulesByFile.set(rel, rules);
+    }
+  }
+
+  // Forward barrel re-exports (up to 3 hops) so consumers of index.ts link to
+  // the underlying implementation files.
+  const resolveBarrelTargets = (
+    barrelFile: string,
+    ident: string,
+    depth = 0,
+    visited = new Set<string>()
+  ): string[] => {
+    if (depth >= 3 || visited.has(barrelFile)) return [];
+    visited.add(barrelFile);
+    const rules = barrelRulesByFile.get(barrelFile);
+    if (!rules) return [];
+    const out: string[] = [];
+    for (const rule of rules) {
+      if (rule.names === '*' || rule.names.includes(ident)) {
+        out.push(rule.target);
+        out.push(...resolveBarrelTargets(rule.target, ident, depth + 1, visited));
+      }
+    }
+    return out;
+  };
 
   for (const file of files) {
     const rel = file.relFname;
@@ -611,8 +807,30 @@ export function buildTagGraph(files: readonly FileTags[], inputs: GraphInputs = 
 
     const byReferencer = references.get(ident) as Map<string, number>;
     for (const [referencer, rawCount] of byReferencer) {
+      const directImports = directImportsByFile.get(referencer);
+      const forwardedTargets = new Set<string>();
+      if (directImports) {
+        for (const imp of directImports) {
+          for (const target of resolveBarrelTargets(imp, ident)) {
+            forwardedTargets.add(target);
+          }
+        }
+      }
       for (const definer of definers) {
+        const isImportAnchored =
+          referencer !== definer
+          && Boolean(directImports?.has(definer) || forwardedTargets.has(definer));
+        if (
+          hasAnyImportMetadata
+          && referencer !== definer
+          && !isImportAnchored
+          && (definers.size > 1 || ident.length < 6)
+        ) {
+          continue;
+        }
         let useMul = mul;
+        if (isImportAnchored) useMul *= IMPORT_ANCHOR_MUL;
+        else if (hasAnyImportMetadata && referencer !== definer) useMul *= 0.25;
         if (chatRelFnames.has(referencer)) useMul *= CHAT_REFERER_MUL;
         if (isDemotedFile(definer)) useMul *= DEMOTION;
         // aider: sqrt so high-frequency (low-value) mentions do not dominate.
@@ -1318,10 +1536,12 @@ export interface OryFileNode {
 }
 
 export interface OryDomain {
-  id: OryDomainId;
+  id: OryDomainId | string;
   label: string;
   files: OryFileNode[];
   totalRefs: number;
+  /** Query + activeFile + mentionedPaths relevance score used to prioritize budget. */
+  relevanceScore?: number;
 }
 
 export interface OryTree {
@@ -1417,6 +1637,43 @@ function referenceCountsFromGraph(graph: RepoMapGraph): Map<string, number> {
   return counts;
 }
 
+const ARCH_CONTAINER_RE = /^(?:packages|apps|services|modules|libs|crates|plugins)\/([^/]+)\//i;
+
+/**
+ * Derive an architecture bucket for a `SHARED` file when >40% of a repo
+ * does not match the 6 SaaS web domains (e.g. Electron, CLI, Rust, monorepos).
+ */
+function architectureBucketForPath(relFname: string): { key: string; label: string } | null {
+  const norm = relFname.replace(/\\/g, '/').replace(/^\.\//, '');
+  const containerMatch = ARCH_CONTAINER_RE.exec(norm);
+  if (containerMatch) {
+    const pkg = containerMatch[1];
+    const top = norm.split('/')[0];
+    return {
+      key: `ARCH:${top.toLowerCase()}/${pkg.toLowerCase()}`,
+      label: `[${top.toUpperCase()} / ${pkg.toUpperCase()}]`
+    };
+  }
+  const slash = norm.indexOf('/');
+  if (slash <= 0) return null;
+  const top = norm.slice(0, slash);
+  // Skip generic `src` wrapper alone; promote `src/<subdir>` when present.
+  if (top.toLowerCase() === 'src') {
+    const rest = norm.slice(slash + 1);
+    const secondSlash = rest.indexOf('/');
+    if (secondSlash <= 0) return null;
+    const sub = rest.slice(0, secondSlash);
+    return {
+      key: `ARCH:src/${sub.toLowerCase()}`,
+      label: `[SRC / ${sub.toUpperCase()}]`
+    };
+  }
+  return {
+    key: `ARCH:${top.toLowerCase()}`,
+    label: `[${top.toUpperCase()}]`
+  };
+}
+
 /**
  * Build the unified OryTree for the folder at `rootPath`. Reads the same bytes
  * as `buildRepoMap` (pre-read `files` or the disk adapters) and reuses the
@@ -1429,6 +1686,17 @@ export async function buildOryTree(rootPath: string, opts: OryTreeOptions = {}):
   }
   const { relSet, contents, enterpriseMode, totalWorkspaceFiles, directoryIndex } = collected;
   const chatRelFnames = new Set<string>((opts.openTabs ?? []).map((tab) => toRel(tab, rootPath)));
+  const mentions = opts.query ? parseMentions(opts.query) : { paths: new Set<string>(), idents: new Set<string>() };
+  const activeRel = opts.activeFile ? toRel(opts.activeFile, rootPath) : undefined;
+  const mentionedPaths = new Set<string>([
+    ...mentions.paths,
+    ...(opts.mentionedPaths ?? []).map((p) => toRel(p, rootPath)),
+    ...(activeRel ? [activeRel] : [])
+  ]);
+  const mentionedIdents = new Set<string>([
+    ...mentions.idents,
+    ...(opts.mentionedIdents ?? [])
+  ]);
 
   const files: FileTags[] = [];
   const exportsByFile = new Map<string, string[]>();
@@ -1440,8 +1708,13 @@ export async function buildOryTree(rootPath: string, opts: OryTreeOptions = {}):
   }
 
   const graph = buildTagGraph(files, {
-    chatRelFnames: new Set([...chatRelFnames].filter((rel) => relSet.has(rel)))
+    chatRelFnames: new Set([...chatRelFnames].filter((rel) => relSet.has(rel))),
+    mentionedPaths: new Set([...mentionedPaths].filter((rel) => relSet.has(rel))),
+    mentionedIdents
   });
+  if (opts.workspaceId) {
+    setCachedOryGraph(opts.workspaceId, graph);
+  }
   const { nodeRank } = rankTags(graph);
   const refCounts = referenceCountsFromGraph(graph);
 
@@ -1467,7 +1740,8 @@ export async function buildOryTree(rootPath: string, opts: OryTreeOptions = {}):
   }
 
   const chatFiltered = new Set([...chatRelFnames].filter((rel) => relSet.has(rel)));
-  const grouped = new Map<OryDomainId, OryFileNode[]>();
+  const grouped = new Map<string, OryFileNode[]>();
+  const domainLabels = new Map<string, string>(Object.entries(ORY_DOMAIN_LABELS));
   for (const id of ORY_DOMAIN_ORDER) grouped.set(id, []);
   const MAX_TOTAL_NODES = 1_500;
   const priorityDirScore = (rel: string): number => {
@@ -1490,9 +1764,31 @@ export async function buildOryTree(rootPath: string, opts: OryTreeOptions = {}):
       if (dirDiff !== 0) return dirDiff;
       return a < b ? -1 : a > b ? 1 : 0;
     });
+  const selectedRels = candidates.slice(0, MAX_TOTAL_NODES);
   const truncated = candidates.length > MAX_TOTAL_NODES;
-  for (const rel of candidates.slice(0, MAX_TOTAL_NODES)) {
-    const id = domainByFile.get(rel) ?? 'SHARED';
+
+  // Auto-promote architecture sub-domains when >40% of selected files fall into SHARED.
+  const sharedCount = selectedRels.filter((rel) => (domainByFile.get(rel) ?? 'SHARED') === 'SHARED').length;
+  const promoteArchDomains = selectedRels.length >= 4 && sharedCount / selectedRels.length > 0.4;
+  const archBucketCounts = new Map<string, number>();
+  if (promoteArchDomains) {
+    for (const rel of selectedRels) {
+      if ((domainByFile.get(rel) ?? 'SHARED') !== 'SHARED') continue;
+      const bucket = architectureBucketForPath(rel);
+      if (bucket) archBucketCounts.set(bucket.key, (archBucketCounts.get(bucket.key) ?? 0) + 1);
+    }
+  }
+
+  for (const rel of selectedRels) {
+    let id: string = domainByFile.get(rel) ?? 'SHARED';
+    if (promoteArchDomains && id === 'SHARED') {
+      const bucket = architectureBucketForPath(rel);
+      if (bucket && ((archBucketCounts.get(bucket.key) ?? 0) >= 2 || ARCH_CONTAINER_RE.test(rel))) {
+        id = bucket.key;
+        domainLabels.set(id, bucket.label);
+        if (!grouped.has(id)) grouped.set(id, []);
+      }
+    }
     const node: OryFileNode = {
       relFname: rel,
       refs: refCounts.get(rel) ?? 0,
@@ -1502,13 +1798,54 @@ export async function buildOryTree(rootPath: string, opts: OryTreeOptions = {}):
     (grouped.get(id) as OryFileNode[]).push(node);
   }
 
+  // Compute per-domain relevance from activeFile, mentionedPaths, openTabs, and query tokens.
+  const queryLowerTokens = new Set<string>([...mentionedIdents].map((t) => t.toLowerCase()));
+  const activeDomain = activeRel ? (domainByFile.get(activeRel) ?? undefined) : undefined;
+  const activeBucket = activeRel && promoteArchDomains ? architectureBucketForPath(activeRel)?.key : undefined;
+  const mentionedDomainSet = new Set<string>();
+  for (const mPath of mentionedPaths) {
+    const dom = domainByFile.get(mPath);
+    if (dom) mentionedDomainSet.add(dom);
+    if (promoteArchDomains) {
+      const b = architectureBucketForPath(mPath)?.key;
+      if (b) mentionedDomainSet.add(b);
+    }
+  }
+
+  const orderedIds = [
+    ...ORY_DOMAIN_ORDER.filter((id) => id !== 'SHARED'),
+    ...[...grouped.keys()].filter((id) => !ORY_DOMAIN_ORDER.includes(id as OryDomainId)).sort(),
+    'SHARED'
+  ];
+
   const domains: OryDomain[] = [];
-  for (const id of ORY_DOMAIN_ORDER) {
-    const nodes = grouped.get(id) as OryFileNode[];
-    if (nodes.length === 0) continue;
+  for (const id of orderedIds) {
+    const nodes = grouped.get(id) as OryFileNode[] | undefined;
+    if (!nodes || nodes.length === 0) continue;
     nodes.sort((a, b) => b.rank - a.rank || b.refs - a.refs || (a.relFname < b.relFname ? -1 : a.relFname > b.relFname ? 1 : 0));
     const totalRefs = nodes.reduce((sum, node) => sum + node.refs, 0);
-    domains.push({ id, label: ORY_DOMAIN_LABELS[id], files: nodes, totalRefs });
+
+    let relevanceScore = 0;
+    if (id === activeDomain || id === activeBucket) relevanceScore += 100;
+    if (mentionedDomainSet.has(id)) relevanceScore += 50;
+    const labelLower = (domainLabels.get(id) ?? id).toLowerCase();
+    for (const token of queryLowerTokens) {
+      if (labelLower.includes(token)) relevanceScore += 20;
+      for (const node of nodes) {
+        if (node.relFname.toLowerCase().includes(token)) relevanceScore += 10;
+        if (node.symbols.some((sym) => sym.toLowerCase() === token || sym.toLowerCase().includes(token))) {
+          relevanceScore += 15;
+        }
+      }
+    }
+
+    domains.push({
+      id,
+      label: domainLabels.get(id) ?? `[${id}]`,
+      files: nodes,
+      totalRefs,
+      relevanceScore
+    });
   }
 
   return {
@@ -1550,7 +1887,15 @@ export function renderOryTree(tree: OryTree, tokenBudget = DEFAULT_MAP_TOKENS): 
       used += enterpriseHeader.length + 1;
     }
   }
-  for (const domain of tree.domains) {
+  const hasRelevance = tree.domains.some((d) => (d.relevanceScore ?? 0) > 0);
+  const orderedDomains = hasRelevance
+    ? tree.domains.slice().sort((a, b) => {
+        const relDiff = (b.relevanceScore ?? 0) - (a.relevanceScore ?? 0);
+        if (relDiff !== 0) return relDiff;
+        return b.totalRefs - a.totalRefs;
+      })
+    : tree.domains;
+  for (const domain of orderedDomains) {
     const header = `${domain.label} (${domain.files.length} files · refs ${domain.totalRefs})`;
     if (used + header.length + 1 > maxChars && lines.length > 0) break;
     lines.push(header);

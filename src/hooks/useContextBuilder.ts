@@ -669,7 +669,8 @@ export function useContextBuilder({
             activeFile: workspace.activeFile?.name,
             totalFileCount: folder.diskFileCount,
             treeTruncated: folder.diskFileCountTruncated,
-            allTreePaths: tree.map((entry) => entry.path)
+            allTreePaths: tree.map((entry) => entry.path),
+            workspaceId: nativeWorkspaceId ?? undefined
           });
           signatureMap = renderOryTree(oryTree, mapBudget);
           if (!signatureMap) {

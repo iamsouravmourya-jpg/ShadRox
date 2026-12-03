@@ -20,6 +20,8 @@ const {
   buildPreviewRectsScript,
   createInspectBuffers,
   isLoopbackPreviewUrl,
+  originOfUrl,
+  isProjectPreviewOriginUrl,
   matchPreviewFrameUrl,
   clampRect,
   normalizeConsoleLevel,
@@ -119,6 +121,70 @@ test('matchPreviewFrameUrl prefers runtime origins and falls back to the scheme'
   assert.ok(matchPreviewFrameUrl('shadrox-preview://ws-2/index.html', 'ws-2', runtime));
   assert.ok(!matchPreviewFrameUrl('shadrox-preview://ws-2/index.html', 'ws-1', runtime));
   assert.ok(!matchPreviewFrameUrl('', 'ws-1', runtime));
+});
+
+test('originOfUrl and isProjectPreviewOriginUrl normalize and compare origins', () => {
+  assert.equal(originOfUrl('http://localhost:5173/dashboard'), 'http://localhost:5173');
+  assert.equal(originOfUrl('https://example.com/a/b?c=d'), 'https://example.com');
+  assert.equal(originOfUrl('not a url'), null);
+  assert.ok(isProjectPreviewOriginUrl('http://localhost:5173/x', 'http://localhost:5173'));
+  assert.ok(!isProjectPreviewOriginUrl('http://localhost:9999/x', 'http://localhost:5173'));
+  assert.ok(!isProjectPreviewOriginUrl('https://google.com/', 'http://localhost:5173'));
+  assert.ok(!isProjectPreviewOriginUrl('http://localhost:5173/x', null));
+  assert.ok(!isProjectPreviewOriginUrl('http://localhost:5173/x', ''));
+});
+
+test('preview_inspect binds strictly to the project origin and ignores a foreign port', async () => {
+  // Lenient workspace matcher (any localhost) but the provider pins :5173; the
+  // open frame is on :9999, so strict origin binding must reject it.
+  const { electron, handlers, trustedEvent } = fakeElectron({ frameUrl: 'http://localhost:9999/' });
+  registerPreviewInspect({
+    ...electron,
+    getWorkspaceIdForUrl: (url) => (String(url).startsWith('http://localhost') ? 'ws-1' : null),
+    getProjectPreviewOrigin: () => 'http://localhost:5173'
+  });
+  const result = await handlers.get('preview-inspect:run')(trustedEvent, 'ws-1', { action: 'get_dom' });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /not open/);
+});
+
+test('preview_inspect returns NO_PROJECT_PREVIEW_RUNNING when no project server is running', async () => {
+  const { electron, handlers, trustedEvent } = fakeElectron({ frameUrl: 'http://localhost:5173/' });
+  registerPreviewInspect({
+    ...electron,
+    getWorkspaceIdForUrl: () => 'ws-1',
+    getProjectPreviewOrigin: () => null
+  });
+  const result = await handlers.get('preview-inspect:run')(trustedEvent, 'ws-1', { action: 'screenshot' });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'NO_PROJECT_PREVIEW_RUNNING');
+  assert.match(result.error, /NO_PROJECT_PREVIEW_RUNNING/);
+});
+
+test('preview_inspect never inspects an external URL tab', async () => {
+  // Even if a lenient matcher claims the external tab, the loopback + origin
+  // gates refuse it — the project origin is localhost, the tab is google.com.
+  const { electron, handlers, trustedEvent } = fakeElectron({ frameUrl: 'https://www.google.com/' });
+  registerPreviewInspect({
+    ...electron,
+    getWorkspaceIdForUrl: () => 'ws-1',
+    getProjectPreviewOrigin: () => 'http://localhost:5173'
+  });
+  const result = await handlers.get('preview-inspect:run')(trustedEvent, 'ws-1', { action: 'get_dom' });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /not open/);
+});
+
+test('preview_inspect targets the managed project origin tab and ignores others', async () => {
+  const { electron, handlers, trustedEvent } = fakeElectron({ frameUrl: 'http://localhost:5173/dashboard' });
+  registerPreviewInspect({
+    ...electron,
+    getWorkspaceIdForUrl: (url) => (String(url).startsWith('http://localhost:5173') ? 'ws-1' : null),
+    getProjectPreviewOrigin: () => 'http://localhost:5173'
+  });
+  const result = await handlers.get('preview-inspect:run')(trustedEvent, 'ws-1', { action: 'get_dom', selector: '#root' });
+  assert.equal(result.ok, true);
+  assert.equal(result.found, true);
 });
 
 test('clampRect rejects degenerate geometry and bounds huge rects', () => {

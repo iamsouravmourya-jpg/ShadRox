@@ -92,14 +92,19 @@ Account
   [toolLoop: Up to 16 Parallel Calls/Round]
    |- Parallel Read & Code Intel: read_files (<=12), find_by_glob, semantic_search, get_dependents
    |- Resilient Editing: strips accidental "N| " line prefixes; 2-fail -> unlocks clean write_file
-   |- Output Guardrails: 24k char balanced head+tail clip, .env* secret masking, 90-msg trim
+   |- Output Guardrails: 24k char balanced head+tail clip, structured error lift (file:line:col), .env* secret masking
    '- On-Demand Tool Bundles: unlock_tools activates preview, git, code_intel, delete, memory, web
-         |
-         v
+          |
+          v
   [Electron Main-Process Safety & Audit Boundary]
    |- Verified Atomic Writes: path-traversal/symlink block, Windows reserved device guard (CON/NUL)
    |- Risk-Tiered Shell: READ / BUILD_TEST / INSTALL auto-run (up to 2 parallel terminals)
    |                     MUTATE / NETWORK -> consent dialog | DANGEROUS -> red warning dialog
+   |- Persistent Agent PTY: one long-lived shell/folder (cd, venv/conda, nvm, env persist); interactive
+   |                       prompts answered via job_control send_input; Windows .cmd/.bat shims (pnpm/yarn/
+   |                       bun/vitest) spawn safely (no EINVAL)
+   |- Full Command Logs: 100% ANSI-stripped output spooled to .shadrox/logs/<job>.log (searchable by
+   |                     job_control read_output range/query) + 200 KB in-memory ring + Ed25519 proof ledger
    '- Signed Audit Trail: Ed25519 command proof ledger (proof-ledgers/) + local flight recorder
 ```
 
@@ -149,8 +154,8 @@ Base Tier-1 tools load immediately for execution turns; specialized bundles unlo
 | `update_tasks` | Core (Workflow) | Track structured multi-step turn tasks (`pending`, `doing`, `done`, `blocked`) |
 | `finish` | Core (Workflow) | Complete the turn with summary, touched files, and gate-enforced verification status |
 | `unlock_tools` | Core (Meta) | Dynamically unlock specialized tool categories on demand |
-| `run_command` | Core (Exec) | Run shell commands in workspace root under risk-tier rules; `>30s` becomes a background job |
-| `job_control` | `jobs` | List background jobs, inspect rolling 200 KB logs, or stop a process tree |
+| `run_command` | Core (Exec) | Run shell commands in a persistent per-folder PTY (cd/venv/env persist) under risk-tier rules; `>120s` becomes a background job with a full on-disk log |
+| `job_control` | `jobs` | List jobs, read/search the full saved `.shadrox/logs` output (range/query), `send_input` to a running prompt, or stop a process tree |
 | `terminal_state` | `terminal` | Inspect active shell cwd, exit code, silence timer, and waiting-for-input state |
 | `terminal_answer` | `terminal` | Send an approved single-line reply to an interactive prompt waiting for input |
 | `preview_control` | `preview` | `start`, `stop`, `restart`, `reload`, or `status` for embedded preview and route-tagged logs |
@@ -164,7 +169,7 @@ Base Tier-1 tools load immediately for execution turns; specialized bundles unlo
 | `find_references` | `code_intel` | Find TS/JS symbol references via the compiler language service |
 | `go_to_definition` | `code_intel` | Resolve symbol declaration file:line and snippet |
 | `rename_symbol` | `code_intel` | Compute an atomic multi-file rename edit set for a TS/JS symbol |
-| `get_dependents` | `code_intel` | Compute downstream blast radius (`src -> dst` importers) via the OryTree graph |
+| `get_dependents` | `code_intel` | Compute downstream blast radius (`src -> dst` importers) via the import-anchored, memoized OryTree v2 graph |
 | `semantic_search` | `code_intel` | Search indexed workspace chunks with concept-synonym BM25 + optional embeddings |
 | `web_search` | `web` | Search public web documentation (results wrapped as untrusted data) |
 | `fetch_url` | `web` | Fetch an allowlisted public documentation URL as text (loopback blocked) |
@@ -185,7 +190,7 @@ Base Tier-1 tools load immediately for execution turns; specialized bundles unlo
 | `NETWORK` | Native approval dialog | `curl`, `wget`, `git push`, `git clone`, `ssh`, `npm publish` |
 | `DANGEROUS` | **Always** red warning dialog | `rm -rf` at/outside root, writes outside root, `sudo`/`runas`, `curl \| sh`, `-EncodedCommand`, `format`/`diskpart`/`mkfs`, `shutdown`, `Invoke-Expression`, fork-bomb functions |
 
-**Fail-safe protections:** Unrecognized commands fail closed to `MUTATE`. Windows current-directory binary shadowing (`.cmd`/`.bat` shims in workspace root overriding `PATH` executables) is blocked before spawn, and sibling `.env` credential variables are stripped from shell environments. Background non-server jobs terminate after **120 seconds of output silence**, ready dev servers stay exempt up to the **30-minute hard ceiling**, and each job buffers **200 KB** of searchable output.
+**Fail-safe protections:** Unrecognized commands fail closed to `MUTATE`. Reading sensitive credential files (`.env*` other than templates, `.ssh`, `.aws`, `.gnupg`, `.npmrc`, `$env:`/registry stores) via shell read/search commands escalates to `MUTATE`, and reading outside the workspace root escalates to `DANGEROUS`. Windows current-directory binary shadowing (`.cmd`/`.bat` shims in workspace root overriding `PATH` executables) is blocked before spawn, and sibling `.env` credential variables are stripped from shell environments. On Windows, `.cmd`/`.bat` shims (`pnpm`, `yarn`, `bun`, `vitest`, `tsc`, …) are spawned through `cmd.exe` so modern Node/Electron never throws `EINVAL` (CVE-2024-27980). Background non-server jobs terminate after **120 seconds of output silence**, ready dev servers stay exempt up to the **30-minute hard ceiling**, and each job keeps a **200 KB** in-memory ring plus a **full ANSI-stripped log on disk** (`.shadrox/logs/<job>.log`, 20 MB/job, auto-pruned) that `job_control` can read by range or search by query.
 
 ---
 
@@ -195,7 +200,7 @@ Base Tier-1 tools load immediately for execution turns; specialized bundles unlo
 |---|---|---|
 | **Google Gemini** | Gemini API key | Desktop: OS `safeStorage` (DPAPI on Windows) + session memory |
 | **Groq** | Groq API key | Desktop: OS `safeStorage` (DPAPI on Windows) + session memory |
-| **Custom OpenAI-Compatible** | Base URL (e.g. Ollama, LM Studio, OpenRouter) + API key | Desktop: OS `safeStorage` (plaintext mirrors purged on startup) |
+| **Custom OpenAI-Compatible** | Base URL (e.g. Ollama, LM Studio, OpenRouter) + API key; auto-adapts unsupported fields (`reasoning_effort`, `max_completion_tokens`, `tools`, `stream_options`) | Desktop: OS `safeStorage` (plaintext mirrors purged on startup) |
 
 > **Browser dev mode (`npm run dev`) note:** When running purely in a browser without the Electron main-process bridge, provider keys sit in `localStorage` and pass to your local Express API (`server.ts`). Do not run browser dev mode on a shared machine.
 
@@ -206,7 +211,7 @@ Base Tier-1 tools load immediately for execution turns; specialized bundles unlo
 | Data Type | Destination | Notes |
 |---|---|---|
 | Project files & `.env*` secrets | Nowhere (stays on local disk) | No ShadRox cloud sync; `.env*` secret values are masked (`<set>`/`<empty>`) before context assembly |
-| Prompt + selected context | Your configured AI provider only | Compact **OryTree** repo map (feature-grouped), explicitly read/`@`-attached files, rules (`SHADROX.md`, `AGENTS.md`, `.cursorrules`), trimmed to <= 90 messages |
+| Prompt + selected context | Your configured AI provider only | Compact **OryTree v2** repo map (import-anchored hybrid graph, query/active-file domain priority, auto-promoted arch domains, up to 25k tree files), explicitly read/`@`-attached files, rules (`SHADROX.md`, `AGENTS.md`, `.cursorrules`), dynamically budgeted to `contextWindow` (<= 120 messages) |
 | Provider API key | Direct to your configured provider | Encrypted on desktop via OS `safeStorage`; never sent to ShadRox |
 | Account profile | Supabase (Auth only) | Email, name, avatar, version, platform — zero code or prompts |
 | Feedback submission | Maintainer's private Google Sheet | Triggered only when clicking **Send** in the Feedback drawer (`kind`, `message`, server timestamp) |
@@ -217,6 +222,7 @@ Base Tier-1 tools load immediately for execution turns; specialized bundles unlo
 
 - **Live Preview (`PreviewPane`)** — Supports static HTML sites (with click-to-source), Node web frameworks (Vite, Next.js, Nuxt, Astro, Angular, SvelteKit, Remix, webpack, Parcel), and installed Python, Go, PHP, Java, and .NET runtimes. Occupies conflicting ports safely by relocating upward rather than killing foreign processes, and attaches active URL pathnames (e.g., `[Route: /settings]`) to runtime errors.
 - **Integrated Terminal (`TerminalPanel`)** — Multi-tab & split-pane `xterm.js` + `node-pty` shells rooted in the workspace with OSC 133/633 cwd, exit-code, and configurable hung-silence indicators (PowerShell/bash). Up to `2` agent-managed terminal/background commands can run in parallel without hijacking your active typing tab.
+- **Persistent Agent Shell & Full Logs** — Agent `run_command` reuses one long-lived PTY per folder, so `cd`, `venv`/`conda` activation, `nvm` use, and exported env vars carry across commands; colors and progress bars render correctly. Interactive prompts (`[y/N]`, name/password) stay running as jobs and are answered with `job_control` `send_input`. Every command's **entire** ANSI-stripped output is spooled to `.shadrox/logs/<job>.log` (searchable via `job_control` `read_output` `range`/`query`, with a 200 KB in-memory ring as fallback), and failed builds/tests lift structured `file:line:col — message` diagnostics above the raw log so the agent fixes the real error fast.
 
 ---
 
@@ -365,7 +371,7 @@ The web application and backend run from `server.ts` alongside the desktop IDE:
 
 The public landing page, user account dashboard, and admin console are separate. The admin console has no navbar shortcut; administrators open `/admin` directly. Two dedicated administrative routes enforce strict separation between full operations and read-only stakeholder review:
 
-- **`/admin` (Full Admin Control; `/adminpanel` legacy alias)**: Requires `role === 'admin'` (Firebase custom claim `admin: true`, DB `users.role === 'admin'`, configured `ADMIN_EMAIL`, or first-run `POST /api/admin/claim` gated by `ADMIN_PASSCODE`). Supports user search/filtering, User Detail drawer, base+gift token grants & quota resets, block/unblock/soft-delete, impersonation session issuance, Razorpay webhook inspection & refunds, live model enabled/90-10 routing controls, plan catalog CRUD, immutable audit log inspection, CSV exports, feature flags, and rate limits.
+- **`/admin` (Full Admin Control; `/adminpanel` legacy alias)**: Requires `role === 'admin'` (Firebase custom claim `admin: true`, DB `users.role === 'admin'`, `ADMIN_EMAILS` allowlist / `ADMIN_EMAIL`, `ADMIN_SECRET` signed session cookie, or first-run `POST /api/admin/claim` gated by `ADMIN_PASSCODE`). Supports user search/filtering, User Detail drawer, base+gift token grants & quota resets, block/unblock/soft-delete, impersonation session issuance, Razorpay webhook inspection & refunds, live model enabled/90-10 routing controls, plan catalog CRUD, immutable audit log inspection, CSV exports, feature flags, and rate limits.
 - **`/adminreview` (Read-Only Supervisor View)**: Accessible to `role === 'review'` (`review: true` claim) or time-limited HMAC-signed `shx_rev_*` links (`?review_token=...` or `X-Review-Token`). Displays the `"Review mode — read only"` banner/badge, disables/hides all mutation controls in the UI, and enforces `requireAdmin(requireWrite)` server-side so any non-`GET` or `requireWrite=true` request returns `403 Forbidden` (`REVIEW_READ_ONLY`).
 - **`/dashboard` (User Account & Billing)**: Separate from admin operations. After a successful Starter purchase it refreshes the account and displays the ₹649 one-time token pool, input/output allowances and usage, included models, BYOK status, and desktop session keys. Starter includes 10M input + 3M output tokens; it does not include agent or team seats.
 - **2FA on Sensitive Mutations & Immutable Audit**: Granting tokens, role changes, soft-deleting users, impersonation, and refunds require either an Authenticator TOTP code (`RFC 6238` Base32) or a one-time Email OTP challenge. Every mutation writes an append-only diff entry to `audit_logs`, while CSV exports sanitize formula-injection prefixes.

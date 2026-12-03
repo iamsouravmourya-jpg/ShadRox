@@ -14,6 +14,7 @@ const { resolveTerminalPlan, systemEnvironment, clampTerminalSize, normalizeTerm
 const { applyShellIntegration } = require('../shell-integration.cjs');
 const { unwrapErrorMessage } = require('../error-utils.cjs');
 const { acquireInstallLock, isPackageInstallCommand } = require('../install-lock.cjs');
+const { createJobLogWriter, readJobLog, stripAnsi } = require('../job-log.cjs');
 
 let pty = null;
 try { pty = require('node-pty'); } catch { /* PTY support may be unavailable in an unbuilt development install. */ }
@@ -132,8 +133,43 @@ function resolveWindowsExecutable(name, cwd, env) {
   return null;
 }
 
-function stripAnsi(text) {
-  return String(text ?? '').replace(/\u001B(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007]*(?:\u0007|\u001B\\)|[@-Z\\-_])/g, '');
+/**
+ * Spawns a simple (no shell-metacharacter) command on Windows.
+ * Any `.cmd`/`.bat` shim (including `pnpm.cmd`, `yarn.cmd`, `vitest.cmd`, etc.)
+ * must run with `shell: true` because Node/Electron rejects direct `spawn` of
+ * batch shims with `EINVAL` (CVE-2024-27980).
+ */
+function spawnWindowsSimpleCommand(argv, cwd, env, spawnOptions) {
+  const base = argv[0];
+  const hasPathShape = /^[a-z]:[\\/]/i.test(base) || base.includes('/') || base.includes('\\');
+  const explicitBatch = /\.(cmd|bat)$/i.test(base);
+
+  if (hasPathShape) {
+    if (explicitBatch) {
+      const line = argv.map(quoteCmdToken).join(' ');
+      return { child: spawn(line, [], { ...spawnOptions, shell: true }) };
+    }
+    return { child: spawn(base, argv.slice(1), { ...spawnOptions, shell: false }) };
+  }
+
+  const lookupName = explicitBatch ? base.replace(/\.(cmd|bat)$/i, '') : base;
+  const resolved = resolveWindowsExecutable(lookupName, cwd, env);
+  const isKnownShim = WINDOWS_CMD_SHIMS.has(lookupName.toLowerCase()) || explicitBatch;
+
+  if (resolved) {
+    if (isKnownShim || /\.(cmd|bat)$/i.test(resolved)) {
+      const line = [resolved, ...argv.slice(1)].map(quoteCmdToken).join(' ');
+      return { child: spawn(line, [], { ...spawnOptions, shell: true }) };
+    }
+    return { child: spawn(resolved, argv.slice(1), { ...spawnOptions, shell: false }) };
+  }
+
+  if (isKnownShim) {
+    return { error: `Command not found on PATH: ${base}` };
+  }
+
+  const line = argv.map(quoteCmdToken).join(' ');
+  return { child: spawn(line, [], { ...spawnOptions, shell: true }) };
 }
 
 function createOutputRing(limit) {
@@ -307,15 +343,307 @@ function emitJobOutput(payload) {
   try { runtimeBridge.getMainWindow()?.webContents.send('terminal:job-output', payload); } catch { /* window gone */ }
 }
 
+const agentPtySessions = new Map();
+
+function disposeAgentPty(workspaceId) {
+  const session = agentPtySessions.get(workspaceId);
+  if (!session) return;
+  agentPtySessions.delete(workspaceId);
+  try { session.dataSub?.dispose?.(); } catch { /* ignore */ }
+  try { session.exitSub?.dispose?.(); } catch { /* ignore */ }
+  try { session.ptyProcess?.kill?.(); } catch { /* already dead */ }
+}
+
+function getOrCreateAgentPty(workspaceId, initialCwd) {
+  const existing = agentPtySessions.get(workspaceId);
+  if (existing && !existing.dead) return existing;
+
+  const env = resolveTerminalPlan({ mode: 'agent' }).env;
+  const isWin = process.platform === 'win32';
+  const shellPath = isWin ? (env.ComSpec || 'cmd.exe') : (fs.existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh');
+  const shellArgs = isWin ? ['/Q', '/V:ON'] : (shellPath.endsWith('bash') ? ['--norc', '--noprofile'] : []);
+
+  const ptyProcess = pty.spawn(shellPath, shellArgs, {
+    name: 'xterm-256color',
+    cols: 120,
+    rows: 30,
+    cwd: initialCwd,
+    env: { ...env, TERM: 'xterm-256color' },
+    useConpty: isWin,
+    windowsHide: true
+  });
+
+  const session = {
+    workspaceId,
+    ptyProcess,
+    cwd: initialCwd,
+    isWin,
+    dead: false,
+    queue: Promise.resolve(),
+    activeHandler: null,
+    dataSub: null,
+    exitSub: null
+  };
+
+  session.dataSub = ptyProcess.onData((chunk) => {
+    session.activeHandler?.onData(chunk);
+  });
+  session.exitSub = ptyProcess.onExit(({ exitCode }) => {
+    session.dead = true;
+    if (agentPtySessions.get(workspaceId) === session) {
+      agentPtySessions.delete(workspaceId);
+    }
+    session.activeHandler?.onExit(exitCode);
+  });
+
+  agentPtySessions.set(workspaceId, session);
+  return session;
+}
+
+function executeInPersistentPty(text, initialCwd, meta, risk, releaseLock) {
+  const workspaceId = meta.workspaceId;
+  let session;
+  try {
+    session = getOrCreateAgentPty(workspaceId, initialCwd);
+  } catch {
+    return executeCommandNow(text, initialCwd, meta, releaseLock);
+  }
+
+  const runTask = () => new Promise((resolve) => {
+    if (session.dead) {
+      try {
+        session = getOrCreateAgentPty(workspaceId, session.cwd || initialCwd);
+      } catch {
+        executeCommandNow(text, initialCwd, meta, releaseLock).then(resolve);
+        return;
+      }
+    }
+
+    const releaseOnce = () => {
+      if (typeof releaseLock === 'function') {
+        const fn = releaseLock;
+        releaseLock = null;
+        fn();
+      }
+    };
+
+    const currentCwd = session.cwd || initialCwd;
+    if (process.platform === 'win32') {
+      for (const segment of risk.segments) {
+        const argv = Array.isArray(segment.argv) ? segment.argv.filter((arg) => typeof arg === 'string') : [];
+        if (argv.length === 0) continue;
+        const planted = findPlantedShim(argv, currentCwd, (candidate) => {
+          try { return fs.existsSync(candidate); } catch { return false; }
+        }, process.platform);
+        if (planted) {
+          releaseOnce();
+          resolve({ stdout: '', stderr: `Refusing to run "${argv[0]}": a file with that name exists in the project folder.`, exitCode: 1, timedOut: false, tier: risk.tier, cwd: currentCwd });
+          return;
+        }
+      }
+    }
+
+    const job = commandJobs.create({
+      command: text,
+      cwd: currentCwd,
+      workspaceId,
+      tier: risk.tier,
+      devServer: false,
+      autoApproved: Boolean(meta.autoApproved),
+      isPty: true,
+      pty: session.ptyProcess
+    });
+    job.logWriter = createJobLogWriter(initialCwd, job.id);
+
+    const token = randomUUID().replace(/-/g, '').slice(0, 12);
+    const markerPrefix = `__SHADROX_DONE_${token}__:`;
+    const markerRegex = new RegExp(`${markerPrefix}(-?\\d+):([^\\r\\n]*)`);
+    const ring = job.output;
+
+    let settled = false;
+    let rawOutput = '';
+    let pendingEvent = '';
+    let flushTimer = null;
+    let idleTimer = null;
+    let autoBgTimer = null;
+    const ceilingTimer = setTimeout(() => killActive('ceiling'), JOB_CEILING_MS);
+
+    const settle = (result) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+
+    const flushOutput = () => {
+      flushTimer = null;
+      if (!pendingEvent) return;
+      const chunk = pendingEvent;
+      pendingEvent = '';
+      emitJobOutput({ type: 'output', jobId: job.id, workspaceId, chunk: stripAnsi(chunk) });
+    };
+
+    const clearTimers = () => {
+      clearTimeout(ceilingTimer);
+      if (idleTimer) clearTimeout(idleTimer);
+      if (autoBgTimer) clearTimeout(autoBgTimer);
+      if (flushTimer) { clearTimeout(flushTimer); flushOutput(); }
+    };
+
+    const resetIdle = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = null;
+      if (job.backgrounded) return;
+      idleTimer = setTimeout(() => killActive('idle'), COMMAND_IDLE_TIMEOUT_MS);
+    };
+
+    const cleanPtyOutput = (raw) => {
+      let cleaned = stripAnsi(raw).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+      const markerIdx = cleaned.indexOf(markerPrefix);
+      if (markerIdx !== -1) cleaned = cleaned.slice(0, markerIdx);
+      const lines = cleaned.split('\n');
+      if (lines.length > 0 && lines[0].includes(markerPrefix)) lines.shift();
+      return lines.join('\n').trimEnd();
+    };
+
+    const finalize = (exitCode, timedOut, note) => {
+      if (job.status !== 'running') return;
+      releaseOnce();
+      session.activeHandler = null;
+      job.status = job.killedReason === 'user' ? 'killed' : timedOut ? 'timed_out' : 'exited';
+      job.exitCode = exitCode;
+      job.timedOut = timedOut;
+      job.endedAt = Date.now();
+      clearTimers();
+      job.logWriter?.close();
+      const logPath = job.logWriter?.relPath ?? null;
+      const totalChars = job.logWriter?.totalChars || ring.length;
+      const totalLines = job.logWriter?.totalLines ?? 0;
+      emitJobEvent({ type: 'exit', jobId: job.id, workspaceId, exitCode, timedOut, status: job.status, durationMs: job.endedAt - job.startedAt });
+      const cleanedOut = cleanPtyOutput(rawOutput);
+      if (!settled) {
+        settle({
+          stdout: cleanedOut,
+          stderr: note.trim(),
+          exitCode,
+          timedOut,
+          tier: job.tier,
+          jobId: job.id,
+          logPath,
+          totalChars,
+          totalLines,
+          cwd: session.cwd
+        });
+      } else if (job.backgrounded && workspaceId) {
+        recordCommandProof(workspaceId, text, { stdout: cleanedOut, stderr: note, exitCode, timedOut, tier: job.tier, jobId: job.id, backgrounded: true });
+      }
+      commandJobs.prune();
+      for (const done of [...job.finalizationWaiters]) done(true);
+      job.finalizationWaiters.clear();
+    };
+
+    const killActive = (reason) => {
+      if (job.status !== 'running' || job.killedReason) return;
+      job.killedReason = reason;
+      disposeAgentPty(workspaceId);
+      const timedOut = reason === 'idle' || reason === 'ceiling';
+      const note = reason === 'idle'
+        ? `\n[killed after ${COMMAND_IDLE_TIMEOUT_MS / 1000}s with no output]`
+        : reason === 'ceiling'
+          ? `\n[killed at the ${JOB_CEILING_MS / 60000}-minute job ceiling]`
+          : '\n[killed by job_control]';
+      finalize(1, timedOut, note);
+    };
+
+    job.killPty = () => killActive('user');
+    job.resetIdle = resetIdle;
+
+    const background = (reason) => {
+      if (settled || job.backgrounded) return;
+      job.backgrounded = true;
+      if (autoBgTimer) { clearTimeout(autoBgTimer); autoBgTimer = null; }
+      if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+      emitJobEvent({ type: 'backgrounded', jobId: job.id, workspaceId, command: text, tier: job.tier, reason });
+      settle({
+        stdout: cleanPtyOutput(ring.tail(JOB_TAIL_CHARS)),
+        stderr: '',
+        exitCode: null,
+        timedOut: false,
+        backgrounded: true,
+        jobId: job.id,
+        logPath: job.logWriter?.relPath ?? null,
+        tier: job.tier,
+        cwd: session.cwd,
+        message: `still running, job id ${job.id}; use job_control`
+      });
+    };
+
+    session.activeHandler = {
+      onData(chunk) {
+        rawOutput += chunk;
+        if (rawOutput.length > FOREGROUND_OUTPUT_CAP) {
+          rawOutput = rawOutput.slice(rawOutput.length - FOREGROUND_OUTPUT_CAP);
+        }
+        ring.append(chunk);
+        job.logWriter?.append(chunk);
+        pendingEvent += chunk;
+        if (pendingEvent.length > JOB_BUFFER_BYTES) pendingEvent = pendingEvent.slice(pendingEvent.length - JOB_BUFFER_BYTES);
+        if (!flushTimer) flushTimer = setTimeout(flushOutput, OUTPUT_FLUSH_MS);
+        resetIdle();
+
+        const strippedTail = stripAnsi(rawOutput.slice(-4096));
+        const match = markerRegex.exec(strippedTail);
+        if (match) {
+          const parsedCode = Number.parseInt(match[1], 10);
+          const nextCwd = match[2] ? match[2].trim() : '';
+          if (nextCwd) {
+            try {
+              if (fs.existsSync(nextCwd) && fs.statSync(nextCwd).isDirectory()) {
+                session.cwd = nextCwd;
+              }
+            } catch { /* keep previous cwd */ }
+          }
+          finalize(Number.isFinite(parsedCode) ? parsedCode : 0, false, '');
+        }
+      },
+      onExit(code) {
+        if (job.status === 'running') {
+          finalize(typeof code === 'number' ? code : 1, false, '');
+        }
+      }
+    };
+
+    emitJobEvent({ type: 'started', jobId: job.id, workspaceId, command: text, cwd: currentCwd, tier: job.tier, devServer: false, autoApproved: job.autoApproved });
+    resetIdle();
+    autoBgTimer = setTimeout(() => background('foreground-wait'), COMMAND_AUTO_BACKGROUND_MS);
+
+    const wrappedCommand = session.isWin
+      ? `${text} & echo ${markerPrefix}!ERRORLEVEL!:!CD!\r`
+      : `${text}; __srx_ec=$?; printf '\\n${markerPrefix}%s:%s\\n' "$__srx_ec" "$PWD"\n`;
+    session.ptyProcess.write(wrappedCommand);
+  });
+
+  const next = session.queue.then(runTask, runTask);
+  session.queue = next.then(() => {}, () => {});
+  return next;
+}
+
 function executeCommand(command, cwd, meta = {}) {
   const text = typeof command === 'string' ? command : '';
   if (!text.trim()) {
     return Promise.resolve({ stdout: '', stderr: 'Command is empty.', exitCode: 1, timedOut: false });
   }
+  const run = (releaseLock) => {
+    const risk = meta.risk || classifyCommand(text, { cwd, root: cwd });
+    const usePty = Boolean(pty && meta.workspaceId && !risk.devServer && !meta.disablePty);
+    if (usePty) {
+      return executeInPersistentPty(text, cwd, meta, risk, releaseLock);
+    }
+    return executeCommandNow(text, cwd, { ...meta, risk }, releaseLock);
+  };
   if (!isPackageInstallCommand(text)) {
-    return executeCommandNow(text, cwd, meta, null);
+    return run(null);
   }
-  return acquireInstallLock(cwd).then((releaseLock) => executeCommandNow(text, cwd, meta, releaseLock));
+  return acquireInstallLock(cwd).then((releaseLock) => run(releaseLock));
 }
 
 function executeCommandNow(text, cwd, meta = {}, releaseLock = null) {
@@ -360,29 +688,13 @@ function executeCommandNow(text, cwd, meta = {}, releaseLock = null) {
         if (process.platform !== 'win32') {
           child = spawn(argv[0], argv.slice(1), { ...spawnOptions, shell: false });
         } else {
-          const base = argv[0];
-          const isShim = WINDOWS_CMD_SHIMS.has(base.toLowerCase()) || /\.(cmd|bat)$/i.test(base);
-          if (isShim) {
-            const resolved = resolveWindowsExecutable(base.replace(/\.(cmd|bat)$/i, ''), cwd, env);
-            if (!resolved) {
-              releaseOnce();
-              resolve({ stdout: '', stderr: `Command not found on PATH: ${base}`, exitCode: 1, timedOut: false, tier: risk.tier });
-              return;
-            }
-            const line = [resolved, ...argv.slice(1)].map(quoteCmdToken).join(' ');
-            child = spawn(line, [], { ...spawnOptions, shell: true });
-          } else {
-            const hasPathShape = /^[a-z]:[\\/]/i.test(base) || base.includes('/') || base.includes('\\');
-            const resolved = hasPathShape ? null : resolveWindowsExecutable(base, cwd, env);
-            if (resolved) {
-              child = spawn(resolved, argv.slice(1), { ...spawnOptions, shell: false });
-            } else if (hasPathShape) {
-              child = spawn(base, argv.slice(1), { ...spawnOptions, shell: false });
-            } else {
-              const line = argv.map(quoteCmdToken).join(' ');
-              child = spawn(line, [], { ...spawnOptions, shell: true });
-            }
+          const spawned = spawnWindowsSimpleCommand(argv, cwd, env, spawnOptions);
+          if (spawned.error) {
+            releaseOnce();
+            resolve({ stdout: '', stderr: spawned.error, exitCode: 1, timedOut: false, tier: risk.tier });
+            return;
           }
+          child = spawned.child;
         }
       } else {
         child = spawn(text, [], { ...spawnOptions, shell: true });
@@ -402,6 +714,7 @@ function executeCommandNow(text, cwd, meta = {}, releaseLock = null) {
       autoApproved: Boolean(meta.autoApproved)
     });
     job.child = child;
+    job.logWriter = createJobLogWriter(cwd, job.id);
     const ring = job.output;
     let settled = false;
     let foregroundStdout = '';
@@ -439,6 +752,7 @@ function executeCommandNow(text, cwd, meta = {}, releaseLock = null) {
       if (job.backgrounded || job.devServer || job.ready) return;
       idleTimer = setTimeout(() => requestKill('idle'), COMMAND_IDLE_TIMEOUT_MS);
     };
+    job.resetIdle = resetIdle;
 
     const probeReadiness = () => {
       if (!job.devServer || job.ready || probing || job.status !== 'running') return;
@@ -466,6 +780,7 @@ function executeCommandNow(text, cwd, meta = {}, releaseLock = null) {
     const onData = (stream) => (data) => {
       const chunk = data.toString();
       ring.append(chunk);
+      job.logWriter?.append(chunk);
       if (!job.backgrounded) {
         if (stream === 'stdout') foregroundStdout = appendCapped(foregroundStdout, chunk);
         else foregroundStderr = appendCapped(foregroundStderr, chunk);
@@ -490,6 +805,7 @@ function executeCommandNow(text, cwd, meta = {}, releaseLock = null) {
         timedOut: false,
         backgrounded: true,
         jobId: job.id,
+        logPath: job.logWriter?.relPath ?? null,
         tier: job.tier,
         message: `still running, job id ${job.id}; use job_control`
       });
@@ -543,9 +859,23 @@ function executeCommandNow(text, cwd, meta = {}, releaseLock = null) {
       job.timedOut = timedOut;
       job.endedAt = Date.now();
       clearTimers();
+      job.logWriter?.close();
+      const logPath = job.logWriter?.relPath ?? null;
+      const totalChars = job.logWriter?.totalChars || ring.length;
+      const totalLines = job.logWriter?.totalLines ?? 0;
       emitJobEvent({ type: 'exit', jobId: job.id, workspaceId, exitCode, timedOut, status: job.status, durationMs: job.endedAt - job.startedAt });
       if (!settled) {
-        settle({ stdout: stripAnsi(foregroundStdout), stderr: stripAnsi(foregroundStderr) + note, exitCode, timedOut, tier: job.tier });
+        settle({
+          stdout: stripAnsi(foregroundStdout),
+          stderr: stripAnsi(foregroundStderr) + note,
+          exitCode,
+          timedOut,
+          tier: job.tier,
+          jobId: job.id,
+          logPath,
+          totalChars,
+          totalLines
+        });
       } else if (job.backgrounded && workspaceId) {
         recordCommandProof(workspaceId, text, { stdout: stripAnsi(ring.text()), stderr: note, exitCode, timedOut, tier: job.tier, jobId: job.id, backgrounded: true });
       }
@@ -869,7 +1199,9 @@ function registerTerminalAndJobHandlers({
       readyUrl: job.readyUrl,
       startedAt: job.startedAt,
       endedAt: job.endedAt,
-      outputChars: job.output.length
+      outputChars: job.logWriter?.totalChars || job.output.length,
+      totalLines: job.logWriter?.totalLines ?? 0,
+      logPath: job.logWriter?.relPath ?? null
     });
 
     if (action === 'list') {
@@ -891,6 +1223,28 @@ function registerTerminalAndJobHandlers({
       const chars = Number.isFinite(payload.chars)
         ? Math.min(JOB_BUFFER_BYTES, Math.max(1, Math.floor(payload.chars)))
         : JOB_READ_DEFAULT_CHARS;
+      const query = typeof payload.query === 'string' ? payload.query : undefined;
+      const diskRead = job.logWriter?.absPath
+        ? readJobLog(job.logWriter.absPath, { chars, range, query })
+        : null;
+      if (diskRead) {
+        return {
+          ok: true,
+          jobId: job.id,
+          status: job.status,
+          exitCode: job.exitCode,
+          timedOut: job.timedOut,
+          ready: job.ready,
+          readyUrl: job.readyUrl,
+          logPath: job.logWriter.relPath,
+          start: diskRead.start,
+          end: diskRead.end,
+          totalChars: diskRead.totalChars,
+          totalLines: diskRead.totalLines,
+          ...(diskRead.matchedLines !== undefined ? { matchedLines: diskRead.matchedLines } : {}),
+          text: diskRead.text
+        };
+      }
       const total = job.output.length;
       const start = Number.isFinite(range.start) ? Math.max(0, range.start) : Math.max(job.output.start, total - chars);
       const end = Math.max(start, Number.isFinite(range.end) ? Math.min(total, range.end) : total);
@@ -902,6 +1256,7 @@ function registerTerminalAndJobHandlers({
         timedOut: job.timedOut,
         ready: job.ready,
         readyUrl: job.readyUrl,
+        logPath: job.logWriter?.relPath ?? null,
         start,
         end,
         totalChars: total,
@@ -909,9 +1264,45 @@ function registerTerminalAndJobHandlers({
       };
     }
 
+    if (action === 'send_input') {
+      if (job.status !== 'running') {
+        return { ok: false, ...summarize(job), error: `Job ${job.id} is already ${job.status}; cannot send input.` };
+      }
+      const rawInput = typeof payload.input === 'string' ? payload.input : null;
+      if (rawInput === null || rawInput.length > 1000) {
+        return { ok: false, error: 'send_input needs an "input" string (max 1000 chars).' };
+      }
+      const appendNewline = payload.appendNewline !== false;
+      const lineEnding = job.isPty && process.platform === 'win32' ? '\r' : '\n';
+      const dataToSend = appendNewline ? `${rawInput}${lineEnding}` : rawInput;
+      try {
+        if (job.isPty && job.pty && typeof job.pty.write === 'function') {
+          job.pty.write(dataToSend);
+        } else if (job.child && job.child.stdin && !job.child.stdin.destroyed) {
+          job.child.stdin.write(dataToSend);
+        } else {
+          return { ok: false, ...summarize(job), error: `Job ${job.id} has no writable input stream.` };
+        }
+        job.logWriter?.append(`[stdin] ${rawInput}\n`);
+        job.resetIdle?.();
+        return {
+          ok: true,
+          sentBytes: dataToSend.length,
+          ...summarize(job),
+          message: `Sent ${dataToSend.length} byte(s) to job ${job.id}.`
+        };
+      } catch (error) {
+        return { ok: false, ...summarize(job), error: `Failed to write to job ${job.id}: ${unwrapErrorMessage(error)}` };
+      }
+    }
+
     if (action === 'stop' || action === 'kill') {
       if (job.status !== 'running') {
         return { ok: true, killed: false, ...summarize(job), message: `Job already ${job.status}.` };
+      }
+      if (job.isPty && typeof job.killPty === 'function') {
+        job.killPty();
+        return { ok: true, killed: job.status === 'killed', ...summarize(job) };
       }
       const prevReason = job.killedReason;
       job.killedReason = 'user';
@@ -937,7 +1328,7 @@ function registerTerminalAndJobHandlers({
       return { ok: true, killed: job.status === 'killed', ...summarize(job) };
     }
 
-    return { ok: false, error: `Unknown job_control action "${action ?? ''}". Use "list", "read_output", "status" or "stop".` };
+    return { ok: false, error: `Unknown job_control action "${action ?? ''}". Use "list", "read_output", "send_input", "status" or "stop".` };
   });
 }
 
@@ -945,5 +1336,8 @@ module.exports = {
   commandJobs,
   killProcessTree,
   executeCommand,
-  registerTerminalAndJobHandlers
+  disposeAgentPty,
+  registerTerminalAndJobHandlers,
+  resolveWindowsExecutable,
+  spawnWindowsSimpleCommand
 };

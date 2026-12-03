@@ -406,6 +406,8 @@ export interface PreviewInspectRequest {
 export interface PreviewInspectResponse {
   ok: boolean;
   error?: string;
+  /** Structured failure code, e.g. NO_PROJECT_PREVIEW_RUNNING / PREVIEW_FRAME_NOT_OPEN. */
+  code?: string;
   dataUrl?: string;
   width?: number;
   height?: number;

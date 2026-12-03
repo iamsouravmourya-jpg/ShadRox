@@ -1,11 +1,14 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
   FolderOpen,
   Laptop,
   Loader2,
   Maximize2,
   Minimize2,
+  Plus,
   RefreshCw,
   Play,
   Square,
@@ -22,6 +25,7 @@ import { PREVIEW_AGENT_CONTROL_EVENT, type DesktopPreviewOutput, type DesktopPre
 import { BackendPreview } from './BackendPreview';
 import type { BehaviorEvent, PreviewRect } from '../lib/behavior/types';
 import { createBehaviorEvent } from '../lib/behavior/recorder';
+import { setPreviewConsoleEntries } from '../lib/previewConsoleStore';
 
 interface PreviewPaneProps {
   document: PreviewDocument | null;
@@ -66,6 +70,8 @@ interface PreviewPaneProps {
    * single-preview layout untouched.
    */
   workspaceId?: string | null;
+  /** Open workspace display name, used to build the idle `shadrox://<slug>/ready` address. */
+  workspaceName?: string | null;
   /** Mount the backend companion; false keeps runtime detection asleep. */
   backendEnabled?: boolean;
   /** Current full-screen state, controlled by the host. */
@@ -120,8 +126,63 @@ function previewPortOf(url: string | null): number | null {
   }
 }
 
+/** A browser-style preview tab: its own URL and per-tab navigation history. */
+interface PreviewTab {
+  id: string;
+  url: string;
+  history: string[];
+  index: number;
+  /** Bump to force an iframe remount (reload) without losing the URL. */
+  reload: number;
+}
+
+let previewTabSeq = 0;
+function createPreviewTab(url: string): PreviewTab {
+  previewTabSeq += 1;
+  return { id: `tab-${previewTabSeq}`, url, history: [url], index: 0, reload: 0 };
+}
+
+function originOfUrl(value: string | null): string | null {
+  if (!value) return null;
+  try {
+    return new URL(value).origin;
+  } catch {
+    return null;
+  }
+}
+
+function isHttpUrl(value: string): boolean {
+  return /^https?:\/\//i.test(value);
+}
+
+/** A URL slug from the workspace name, e.g. "My App" → "my-app". */
+function workspaceSlug(name?: string | null): string {
+  const base = (name ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  return base || 'workspace';
+}
+
+/**
+ * Resolve an address-bar entry to a concrete URL. Absolute http(s) URLs pass
+ * through; bare routes (`/dashboard`, `settings`) resolve against the project
+ * origin; the `shadrox://` idle marker is preserved.
+ */
+function resolveTabUrl(input: string, projectUrl: string | null, fallbackPort: number | null, slug: string): string {
+  const trimmed = input.trim();
+  if (!trimmed) return projectUrl ?? `shadrox://${slug}/ready`;
+  if (isHttpUrl(trimmed) || trimmed.startsWith('shadrox://')) return trimmed;
+  const base = projectUrl ?? (fallbackPort ? `http://localhost:${fallbackPort}/` : null);
+  if (base) {
+    try {
+      return new URL(trimmed, base).toString();
+    } catch {
+      // fall through to the idle marker
+    }
+  }
+  return `shadrox://${slug}/ready`;
+}
+
 interface PreviewIframeProps {
-  mode: 'local' | 'static';
+  mode: 'local' | 'static' | 'external';
   reloadKey: string;
   url?: string | null;
   srcDocHtml?: string;
@@ -162,6 +223,23 @@ const PreviewIframe = memo(
                 : null
             );
           }}
+        />
+      );
+    }
+
+    if (mode === 'external') {
+      // A user-opened external tab. No `data-shadrox-local-preview` marker and no
+      // allow-same-origin, so the agent's preview_inspect (bound to the project
+      // origin) can never reach this frame.
+      return (
+        <iframe
+          key={reloadKey}
+          ref={assignRef}
+          title="ShadRox External Preview"
+          src={url ?? undefined}
+          sandbox="allow-scripts allow-forms allow-modals allow-popups"
+          className="block shrink-0 border-0 bg-base shadow-2xl"
+          style={{ width: '100%', height: '100%' }}
         />
       );
     }
@@ -213,6 +291,7 @@ export const PreviewPane = memo(function PreviewPane({
   onBrowserConsoleLog,
   onFramePaint,
   workspaceId = null,
+  workspaceName = null,
   backendEnabled = true,
   fullscreen = false,
   onToggleFullscreen,
@@ -220,6 +299,106 @@ export const PreviewPane = memo(function PreviewPane({
 }: PreviewPaneProps) {
   const [manualReloadKey, setManualReloadKey] = useState(0);
   const effectiveReloadKey = `${reloadKey}:${manualReloadKey}`;
+
+  // ---- Multi-tab preview browser state -------------------------------------
+  const projectUrl = localPreviewState.status === 'ready' ? localPreviewState.url : null;
+  const projectPort = previewPortOf(localPreviewState.url);
+  const slug = workspaceSlug(workspaceName);
+  const defaultTabUrl = projectUrl ?? (projectPort ? `http://localhost:${projectPort}/` : `shadrox://${slug}/ready`);
+  const [tabs, setTabs] = useState<PreviewTab[]>(() => [{ ...createPreviewTab(defaultTabUrl), id: 'project' }]);
+  const [activeTabId, setActiveTabId] = useState<string>('project');
+  const [addressDraft, setAddressDraft] = useState<string>(defaultTabUrl);
+  const projectTabUrlRef = useRef<string>(defaultTabUrl);
+
+  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const projectOrigin = originOfUrl(projectUrl);
+
+  // Keep the project tab pointed at the live managed URL as the server starts,
+  // restarts (port changes) or stops, without clobbering user-opened external tabs.
+  useEffect(() => {
+    projectTabUrlRef.current = defaultTabUrl;
+    setTabs((previous) => {
+      const projectTab = previous.find((tab) => tab.id === 'project');
+      if (projectTab) {
+        if (projectTab.url === defaultTabUrl) return previous;
+        return previous.map((tab) => tab.id === 'project'
+          ? { ...tab, url: defaultTabUrl, history: [...tab.history.slice(0, tab.index + 1), defaultTabUrl], index: tab.index + 1 }
+          : tab);
+      }
+      // No project tab yet (e.g. it was closed): recreate it at the front.
+      const fresh = createPreviewTab(defaultTabUrl);
+      return [{ ...fresh, id: 'project' }, ...previous];
+    });
+  }, [defaultTabUrl]);
+
+  // Mirror the active tab's URL into the editable address bar.
+  useEffect(() => {
+    setAddressDraft(activeTab?.url ?? defaultTabUrl);
+  }, [activeTab?.url, activeTabId, defaultTabUrl]);
+
+  const navigateActiveTab = useCallback((rawUrl: string) => {
+    const resolved = resolveTabUrl(rawUrl, projectUrl, projectPort, slug);
+    setTabs((previous) => previous.map((tab) => {
+      if (tab.id !== activeTabId) return tab;
+      if (resolved === tab.url && tab.history[tab.index] === resolved) return tab;
+      const history = [...tab.history.slice(0, tab.index + 1), resolved];
+      return { ...tab, url: resolved, history, index: history.length - 1 };
+    }));
+    setAddressDraft(resolved);
+  }, [activeTabId, projectUrl, projectPort, slug]);
+
+  const goBack = useCallback(() => {
+    setTabs((previous) => previous.map((tab) => {
+      if (tab.id !== activeTabId || tab.index <= 0) return tab;
+      const index = tab.index - 1;
+      return { ...tab, index, url: tab.history[index] };
+    }));
+  }, [activeTabId]);
+
+  const goForward = useCallback(() => {
+    setTabs((previous) => previous.map((tab) => {
+      if (tab.id !== activeTabId || tab.index >= tab.history.length - 1) return tab;
+      const index = tab.index + 1;
+      return { ...tab, index, url: tab.history[index] };
+    }));
+  }, [activeTabId]);
+
+  const reloadActiveTab = useCallback(() => {
+    setTabs((previous) => previous.map((tab) => (tab.id === activeTabId ? { ...tab, reload: tab.reload + 1 } : tab)));
+    setManualReloadKey((key) => key + 1);
+  }, [activeTabId]);
+
+  const openNewTab = useCallback(() => {
+    const fresh = createPreviewTab(defaultTabUrl);
+    setTabs((previous) => [...previous, fresh]);
+    setActiveTabId(fresh.id);
+  }, [defaultTabUrl]);
+
+  const closeTab = useCallback((tabId: string) => {
+    setTabs((previous) => {
+      if (previous.length <= 1) {
+        // Never leave zero tabs: reset the sole tab to the project default.
+        const reset = { ...createPreviewTab(defaultTabUrl), id: 'project' };
+        setActiveTabId(reset.id);
+        return [reset];
+      }
+      const index = previous.findIndex((tab) => tab.id === tabId);
+      const next = previous.filter((tab) => tab.id !== tabId);
+      if (tabId === activeTabId) {
+        const fallback = next[Math.max(0, index - 1)] ?? next[0];
+        setActiveTabId(fallback.id);
+      }
+      return next;
+    });
+  }, [activeTabId, defaultTabUrl]);
+
+  // A tab is "external" when it is an http(s) URL that is not the managed
+  // project origin — those render in a separate, non-inspectable iframe.
+  const activeTabIsExternal = Boolean(
+    activeTab && isHttpUrl(activeTab.url) && originOfUrl(activeTab.url) !== projectOrigin
+  );
+  const canGoBack = Boolean(activeTab && activeTab.index > 0);
+  const canGoForward = Boolean(activeTab && activeTab.index < activeTab.history.length - 1);
   // The agent's preview_control "reload" remounts the iframe (via the key) so the
   // live page reloads WITHOUT tearing down the dev-server process — localStorage
   // and session state on the preview origin survive the remount.
@@ -254,6 +433,14 @@ export const PreviewPane = memo(function PreviewPane({
       }))
     : logs;
   const previewStartMessage = [...safeLocalLogs].reverse().find((entry) => entry.type === 'status')?.message;
+
+  // Mirror the console output to the shared store so the bottom dock can show a
+  // `Preview Console` tab. Keyed on a content signature to avoid redundant emits.
+  const consoleSignature = displayedLogs.map((log) => `${log.type}\u0000${log.timestamp}\u0000${log.message}`).join('\u0001');
+  useEffect(() => {
+    setPreviewConsoleEntries(displayedLogs);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [consoleSignature]);
 
   // Drives the split layout. BackendPreview owns runtime detection and reports
   // whether a backend plan exists; the frontend preview stays full-width until
@@ -367,12 +554,57 @@ export const PreviewPane = memo(function PreviewPane({
     };
   }, [document, localPreviewState.status, localPreviewState.url, effectiveReloadKey, viewport]);
 
-  const previewAddress = splitPreviewAddress(
-    localPreviewState.status === 'ready' ? localPreviewState.url : null
-  );
-
   const previewSurface = (
     <div className="@container flex-1 min-h-0 flex flex-col bg-base">
+      {/* Browser-style tab strip */}
+      <div className="flex h-8 shrink-0 items-end gap-1 border-b border-line bg-base/40 px-2 pt-1">
+        <div className="flex min-w-0 flex-1 items-end gap-1 overflow-x-auto">
+          {tabs.map((tab) => {
+            const isActive = tab.id === activeTabId;
+            const label = (() => {
+              if (tab.url.startsWith('shadrox://')) return 'Ready';
+              try {
+                const u = new URL(tab.url);
+                return u.host + (u.pathname === '/' ? '' : u.pathname);
+              } catch {
+                return tab.url;
+              }
+            })();
+            return (
+              <div
+                key={tab.id}
+                className={`group flex h-6 min-w-0 max-w-[180px] items-center gap-1 rounded-t-md border border-b-0 px-2 text-[10.5px] cursor-pointer ${
+                  isActive
+                    ? 'border-line bg-base text-ink'
+                    : 'border-transparent bg-base/30 text-ink-3 hover:bg-base/60'
+                }`}
+                onClick={() => setActiveTabId(tab.id)}
+              >
+                <span className="truncate font-mono">{label}</span>
+                <button
+                  type="button"
+                  aria-label={`Close tab ${label}`}
+                  title="Close tab"
+                  onClick={(event) => { event.stopPropagation(); closeTab(tab.id); }}
+                  className="ml-0.5 shrink-0 rounded p-0.5 text-ink-4 opacity-60 hover:text-ink group-hover:opacity-100 cursor-pointer"
+                >
+                  <X className="h-2.5 w-2.5" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          onClick={openNewTab}
+          title="Open a new preview tab"
+          aria-label="Open a new preview tab"
+          className="mb-0.5 shrink-0 rounded-md border border-line p-1 text-ink-4 transition-colors hover:border-line-2 hover:text-ink cursor-pointer"
+        >
+          <Plus className="h-3 w-3" />
+        </button>
+      </div>
+
       {/* Top Navigation & Controls Toolbar */}
       <div className={`h-10 shrink-0 flex items-center justify-between px-3 border-b border-line bg-base/50 gap-2 ${fullscreen ? 'pr-36 lg:pr-40' : ''}`}>
         {/* Left: Stack info and live address bar */}
@@ -413,15 +645,43 @@ export const PreviewPane = memo(function PreviewPane({
             })()}
           </span>
 
-          {/* Sandbox indicator. There is no server to navigate to, so this shows
-              what is currently mounted instead of pretending to be a URL bar. */}
-          <div className="hidden @md:flex items-center flex-1 min-w-0 rounded-lg border border-line bg-overlay px-2.5 py-1 text-[11px] font-mono text-ink-3">
-            <span className="text-ink-5 mr-1 select-none whitespace-nowrap">
-              {previewAddress?.protocol ?? 'shadrox://'}
-            </span>
-            <span className="truncate text-ink-3">
-              {previewAddress?.path ?? document?.source ?? 'no-workspace'}
-            </span>
+          {/* Editable address bar with per-tab Back / Forward / Reload */}
+          <div className="hidden @md:flex items-center gap-1 flex-1 min-w-0">
+            <button
+              type="button"
+              onClick={goBack}
+              disabled={!canGoBack}
+              title="Back"
+              aria-label="Back"
+              className="rounded-md border border-line p-1 text-ink-4 transition-colors hover:border-line-2 hover:text-ink disabled:opacity-30 cursor-pointer"
+            >
+              <ArrowLeft className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onClick={goForward}
+              disabled={!canGoForward}
+              title="Forward"
+              aria-label="Forward"
+              className="rounded-md border border-line p-1 text-ink-4 transition-colors hover:border-line-2 hover:text-ink disabled:opacity-30 cursor-pointer"
+            >
+              <ArrowRight className="h-3 w-3" />
+            </button>
+            <form
+              className="flex flex-1 min-w-0 items-center rounded-lg border border-line bg-overlay px-2.5 py-1 text-[11px] font-mono focus-within:border-accent-line"
+              onSubmit={(event) => { event.preventDefault(); navigateActiveTab(addressDraft); }}
+            >
+              <input
+                type="text"
+                value={addressDraft}
+                onChange={(event) => setAddressDraft(event.target.value)}
+                onFocus={(event) => event.target.select()}
+                spellCheck={false}
+                aria-label="Preview address"
+                placeholder={defaultTabUrl}
+                className="min-w-0 flex-1 bg-transparent text-ink-3 outline-none placeholder:text-ink-5"
+              />
+            </form>
           </div>
         </div>
 
@@ -443,28 +703,6 @@ export const PreviewPane = memo(function PreviewPane({
               <span className="ml-0.5 text-[10px] text-ink-3">({displayedLogs.length})</span>
             )}
           </button>
-
-          {/* Send console errors to the agent context */}
-          {displayedLogs.some((log) => log.type === 'error') && (
-            <button
-              type="button"
-              onClick={() => {
-                const errorLogs = displayedLogs
-                  .filter((log) => log.type === 'error')
-                  .slice(-10)
-                  .map((log) => `[${log.timestamp}] ${log.message}`);
-                onRuntimeError(
-                  `Browser console errors (${errorLogs.length}):\n${errorLogs.join('\n')}`
-                );
-              }}
-              title="Send console errors to the agent so it can fix preview crashes"
-              className="flex items-center gap-1 rounded-lg border border-danger/40 bg-danger/[.10] px-2 py-1 text-[11px] font-mono text-danger hover:border-danger/60 hover:bg-danger/[.20] cursor-pointer"
-            >
-              <AlertTriangle className="w-3 h-3" />
-              <span className="hidden @sm:inline">Send errors</span>
-              <span className="text-[10px]">({displayedLogs.filter((l) => l.type === 'error').length})</span>
-            </button>
-          )}
 
           {/* Viewport size buttons */}
           <div className="hidden @sm:flex items-center gap-0.5 rounded-lg border border-line bg-overlay p-0.5">
@@ -568,7 +806,16 @@ export const PreviewPane = memo(function PreviewPane({
         ref={previewStageRef}
         className="relative flex-1 min-h-0 min-w-0 overflow-hidden flex justify-center bg-[repeating-linear-gradient(45deg,var(--bg)_0,var(--bg)_10px,var(--bg-2)_10px,var(--bg-2)_20px)]"
       >
-        {localPreviewAvailable && localPreviewState.status === 'ready' ? (
+        {activeTabIsExternal ? (
+          // A user-opened external tab: rendered in its own sandbox, never the
+          // project frame, so preview_inspect (bound to the project origin) ignores it.
+          <PreviewIframe
+            mode="external"
+            reloadKey={`ext:${activeTab.id}:${activeTab.reload}:${effectiveReloadKey}`}
+            url={activeTab.url}
+            frameRef={setLocalFrameRef}
+          />
+        ) : localPreviewAvailable && localPreviewState.status === 'ready' ? (
           // `allow-same-origin` stays for the dev server: dropping it makes the frame an
           // opaque origin, whose `Origin: null` module requests Vite/HMR reject and whose
           // localStorage/IndexedDB access throws, breaking the previewed app itself.

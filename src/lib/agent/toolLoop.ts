@@ -22,7 +22,8 @@ import {
   createFailureRepeatTracker, createPerFileFailureTracker, failureBlockMessage, failureNudge,
   perFileFailureBlockMessage, perFileFailureNudge
 } from './stuck';
-import { isVerifyCommand } from './verifyProject';
+import { isVerifyCommand, formatStagedVerifyNote } from './verifyProject';
+import { isAutoSaveEnabled, listPendingOverrides } from './pendingChanges';
 import { evaluateVerificationGates, type CheckId, type CheckOutcome, type GateId, type GateReport } from '../behavior/verificationGates';
 import { confinePatches, isInsideWorkspaceRoot } from '../autonomy/confinement';
 import type { DiagnosticLine, ToolExecutionEvent } from '../autonomy/types';
@@ -424,7 +425,18 @@ function toolSignatureHintsForText(text: string): string {
  * Control tools + activity shaping (unchanged semantics).
  * ------------------------------------------------------------------ */
 
-function controlOutcome(call: ToolCall, plan: TaskPlan, guardUsed: boolean, turn: AgentTurnState | null): { outcome: ToolOutcome; plan: TaskPlan; finish?: { summary: string; blocked: string | null }; stop: boolean } {
+/**
+ * The finish note for an Auto-Save-OFF turn with staged edits: verification ran
+ * against the in-memory staged buffers, so the user can confirm 0 errors before
+ * Accepting. Null when nothing is staged or Auto-Save is ON.
+ */
+function stagedFinishNote(workspaceId: string | null): string | null {
+  if (!workspaceId || isAutoSaveEnabled(workspaceId)) return null;
+  const staged = listPendingOverrides(workspaceId).length;
+  return staged > 0 ? formatStagedVerifyNote(staged) : null;
+}
+
+function controlOutcome(call: ToolCall, plan: TaskPlan, guardUsed: boolean, turn: AgentTurnState | null, stagedNote: string | null = null): { outcome: ToolOutcome; plan: TaskPlan; finish?: { summary: string; blocked: string | null }; stop: boolean } {
   if (call.name === FINISH_TOOL_NAME) {
     const details = parseFinishDetails(call.args);
     if (!details) {
@@ -457,7 +469,7 @@ function controlOutcome(call: ToolCall, plan: TaskPlan, guardUsed: boolean, turn
         : 'only partial or diagnostic checks ran after the last change (no full Gate 0–6 pass). Treat the result as unconfirmed.';
     }
     const filesChanged = turn ? changedPathList(turn) : (details.filesChanged ?? []);
-    const summary = renderFinishSummary(details, { verified, filesChanged, docsOnly, verificationNote });
+    const summary = renderFinishSummary(details, { verified, filesChanged, docsOnly, verificationNote, stagedNote });
     return { outcome: { ok: true, content: summary }, plan, finish: { summary, blocked: details.blocked }, stop: true };
   }
   const result = applyTaskUpdates(plan, call.args.tasks ?? call.args);
@@ -1110,7 +1122,7 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
         deferredFinishIndices.push(index);
         continue;
       }
-      const handled = controlOutcome(call, plan, guardUsed, turn);
+      const handled = controlOutcome(call, plan, guardUsed, turn, stagedFinishNote(input.workspaceId));
       guardUsed = guardUsed || !handled.outcome.ok;
       plan = handled.plan;
       outcomes[index] = handled.outcome;
@@ -1517,7 +1529,7 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
       if (gate) {
         outcome = gate;
       } else {
-        const handled = controlOutcome(call, plan, guardUsed, turn);
+        const handled = controlOutcome(call, plan, guardUsed, turn, stagedFinishNote(input.workspaceId));
         guardUsed = guardUsed || !handled.outcome.ok;
         plan = handled.plan;
         if (handled.finish) finished = handled.finish;

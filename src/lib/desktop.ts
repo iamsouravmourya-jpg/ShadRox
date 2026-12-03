@@ -142,6 +142,10 @@ export interface DesktopCommandResult {
   /** Set when the run became a background job (dev server or long foreground wait). */
   jobId?: string;
   backgrounded?: boolean;
+  /** Workspace-relative path to the full ANSI-stripped command log on disk. */
+  logPath?: string | null;
+  totalChars?: number;
+  totalLines?: number;
   /** Risk tier the command was classified at (READ/BUILD_TEST/INSTALL/MUTATE/NETWORK/DANGEROUS). */
   tier?: string;
   /** Human/model-facing note, e.g. how to poll a backgrounded job. */
@@ -165,16 +169,24 @@ export interface DesktopJobSummary {
   startedAt: number;
   endedAt: number | null;
   outputChars: number;
+  totalLines?: number;
+  logPath?: string | null;
 }
 
 export interface DesktopJobControlRequest {
   /** `stop` is the canonical kill; `kill` is accepted as an alias. */
-  action: 'list' | 'read_output' | 'status' | 'stop' | 'kill';
+  action: 'list' | 'read_output' | 'status' | 'stop' | 'kill' | 'send_input';
   jobId?: string;
   /** read_output tail-window size when no explicit range is given. */
   chars?: number;
-  /** read_output absolute-offset window into the job's rolling output buffer. */
+  /** read_output absolute-offset window into the job's rolling output buffer or disk log. */
   range?: { start?: number; end?: number };
+  /** read_output case-insensitive substring search across lines of the saved disk log. */
+  query?: string;
+  /** send_input text written to a running job's stdin / persistent PTY. */
+  input?: string;
+  /** send_input: append a line ending after `input` (default true). */
+  appendNewline?: boolean;
 }
 
 export interface DesktopJobControlResult {
@@ -194,10 +206,13 @@ export interface DesktopJobControlResult {
   startedAt?: number;
   endedAt?: number | null;
   outputChars?: number;
+  totalLines?: number;
+  logPath?: string | null;
   /** action: read_output — absolute offsets, stable while old text drops off the ring. */
   start?: number;
   end?: number;
   totalChars?: number;
+  matchedLines?: number;
   text?: string;
   /** action: stop/kill */
   killed?: boolean;

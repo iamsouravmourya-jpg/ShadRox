@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getDesktopBridge } from '../lib/desktop';
-import { hydrateFileTagsCache, LARGE_REPO_THRESHOLD, persistFileTagsCache } from '../lib/agent/repoMap';
+import { hydrateFileTagsCache, invalidateOryTreeCache, LARGE_REPO_THRESHOLD, persistFileTagsCache } from '../lib/agent/repoMap';
 import { hydrateSemanticIndex, warmSemanticIndexFromFiles } from '../lib/agent/semanticIndex';
 import {
   indexSignatures,
@@ -72,6 +72,7 @@ export function useRepoMapFiles(
       return;
     }
     const id = ++generation.current;
+    invalidateOryTreeCache(workspaceId);
     const paths = mapCandidates(tree, { priorityPrefixes });
     let cancelled = false;
     setLoading(true);

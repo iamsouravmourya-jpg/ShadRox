@@ -19,6 +19,7 @@ import {
   Columns2,
   Code2,
   Eye,
+  EyeOff,
   FileCode2,
   FileDiff,
   FilePlus,
@@ -38,7 +39,8 @@ import {
   Trash2,
   X
 } from 'lucide-react';
-import { estimateTokens, formatCode } from '../lib/toolUtils';
+import { formatCode } from '../lib/toolUtils';
+import { isExplorerNoise, isLockfile } from '../lib/generatedFiles';
 import { confirmAction } from '../lib/confirm';
 import { resolveActiveFileIndex } from '../lib/activeFile';
 import { detectLanguage, getCachedLanguageExtension, loadLanguageExtension, resolveLanguageLoaderKey } from '../lib/languages';
@@ -482,6 +484,7 @@ export function CodeEditor({
   const tabIndices = visibleTabIndices ?? files.map((_, index) => index);
   const editorRef = useRef<ReactCodeMirrorRef>(null);
   const [fileFilter, setFileFilter] = useState('');
+  const [hideGenerated, setHideGenerated] = useState(false);
   const [findQuery, setFindQuery] = useState('');
   const [markdownPreviewPath, setMarkdownPreviewPath] = useState<string | null>(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
@@ -506,7 +509,10 @@ export function CodeEditor({
 
   const dirty = useMemo(() => new Set(dirtyFiles), [dirtyFiles]);
   const filePathSignature = useMemo(() => files.map((file) => file.name).join('\n'), [files]);
-  const explorerTree = useMemo(() => buildExplorerTree(files, fileFilter), [files, fileFilter]);
+  const explorerTree = useMemo(
+    () => buildExplorerTree(hideGenerated ? files.filter((file) => !isExplorerNoise(file.name)) : files, fileFilter),
+    [files, fileFilter, hideGenerated]
+  );
   const allFoldersExpanded = fileFilter.trim().length > 0;
 
   // Lint reads the latest diagnostics through a ref so the extension itself
@@ -1142,7 +1148,6 @@ export function CodeEditor({
 
   const lineCount = activeFile ? activeFile.content.split('\n').length : 0;
   const charCount = activeFile ? activeFile.content.length : 0;
-  const tokenEst = activeFile ? estimateTokens(activeFile.content) : 0;
   const isDirty = activeFile ? dirty.has(activeFile.name) : false;
   const isMarkdownFile = (name: string, language?: string) =>
     (language ?? detectLanguage(name)).toLowerCase() === 'markdown';
@@ -1186,6 +1191,18 @@ export function CodeEditor({
             <span className="text-ink-5 font-normal">({diskFileCount ?? files.length}{diskFileCountTruncated ? '+' : ''})</span>
           </span>
           <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setHideGenerated((hide) => !hide)}
+              aria-pressed={hideGenerated}
+              title={hideGenerated ? 'Show generated files (lockfiles, *.tsbuildinfo)' : 'Hide generated files (lockfiles, *.tsbuildinfo, next-env.d.ts)'}
+              aria-label={hideGenerated ? 'Show generated files' : 'Hide generated files'}
+              className={`p-1 transition-colors cursor-pointer ${
+                hideGenerated ? 'text-accent' : 'text-ink-3 hover:text-ink'
+              }`}
+            >
+              {hideGenerated ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+            </button>
             {outlineAvailable && (
               <button
                 type="button"
@@ -1308,24 +1325,7 @@ export function CodeEditor({
           action row scrolls horizontally instead of spilling over the chat
           column. The scrollbar stays invisible to keep the 36px strip clean.
         */}
-        <div className="h-9 shrink-0 flex min-w-0 items-center justify-between gap-2 overflow-x-auto px-3 border-b border-line bg-surface/75 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {/* Active file metadata */}
-          <div className="flex min-w-0 flex-1 items-center gap-2">
-            {activeFile ? (
-              <>
-                <FileCode2 className="w-3.5 h-3.5 text-accent shrink-0" />
-                <span className="font-mono text-xs text-ink truncate font-medium">
-                  {activeFile.name}
-                </span>
-                {isDirty && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-warn shrink-0" title="Unsaved changes" />
-                )}
-              </>
-            ) : (
-              <span className="text-xs text-ink-4">No file selected</span>
-            )}
-          </div>
-
+        <div className="h-9 shrink-0 flex min-w-0 items-center justify-end gap-2 overflow-x-auto px-3 border-b border-line bg-surface/75 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {/* Action buttons toolbar */}
           {activeFile && (
             <div className="flex shrink-0 items-center gap-1.5">
@@ -1349,15 +1349,17 @@ export function CodeEditor({
               </div>
 
               {/* Format code */}
-              <button
-                type="button"
-                onClick={handleFormat}
-                title="Format Code"
-                className="apple-btn flex items-center gap-1 rounded-lg bg-overlay px-2 py-1 text-[11px] font-medium text-ink-3 hover:text-ink cursor-pointer"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-accent" />
-                <span className="hidden lg:inline">Format</span>
-              </button>
+              {!isLockfile(activeFile.name) && (
+                <button
+                  type="button"
+                  onClick={handleFormat}
+                  title="Format Code"
+                  className="apple-btn flex items-center gap-1 rounded-lg bg-overlay px-2 py-1 text-[11px] font-medium text-ink-3 hover:text-ink cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-accent" />
+                  <span className="hidden lg:inline">Format</span>
+                </button>
+              )}
 
               {/* Save file */}
               {canWriteToDisk && (
@@ -1754,7 +1756,6 @@ export function CodeEditor({
               </span>
               <span className="shrink-0">{lineCount} lines</span>
               <span className="hidden shrink-0 lg:inline">{charCount} chars</span>
-              <span className="hidden shrink-0 xl:inline">~{tokenEst} tokens</span>
             </div>
             <div className="flex shrink-0 items-center gap-3">
               <span className="uppercase text-ink-3">{activeFile.language}</span>
@@ -1786,16 +1787,17 @@ export function CodeEditor({
     const isActive = index === activeFileIndex;
     const hasUnsaved = dirty.has(file.name);
     const isMarkdown = isMarkdownFile(file.name, file.language);
+    const isGenerated = isLockfile(file.name) || isExplorerNoise(file.name);
     return (
       <div
         key={`${file.name}-${index}`}
-        className="group flex items-center min-w-0 pr-2"
+        className={`group flex items-center min-w-0 pr-2 ${isGenerated && !isActive ? 'opacity-55' : ''}`}
         style={{ contentVisibility: 'auto', containIntrinsicSize: '24px' }}
       >
         <button
           type="button"
           onClick={() => onSelectFile(index)}
-          title={file.name}
+          title={isGenerated ? `${file.name} (auto-generated)` : file.name}
           className={`flex flex-1 min-w-0 items-center gap-1.5 rounded-md py-1 text-left transition-colors cursor-pointer ${
             isActive ? 'bg-accent-soft text-ink shadow-[inset_2px_0_0_var(--accent)]' : 'text-ink-3 hover:bg-overlay'
           }`}
@@ -1806,7 +1808,7 @@ export function CodeEditor({
               isActive ? 'text-accent' : `${explorerIconColor(file.name)} group-hover:text-ink-2`
             }`}
           />
-          <span className="font-mono text-[11px] truncate">{file.name.split('/').pop()}</span>
+          <span className={`font-mono text-[11px] truncate ${isGenerated ? 'italic' : ''}`}>{file.name.split('/').pop()}</span>
           {hasUnsaved && (
             <span className="w-1.5 h-1.5 rounded-full bg-warn shrink-0" title="Unsaved changes" />
           )}

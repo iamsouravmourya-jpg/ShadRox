@@ -1,5 +1,5 @@
-import { Suspense, lazy, type ReactNode } from 'react';
-import { AlertCircle, FolderOpen } from 'lucide-react';
+import { Suspense, lazy, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { AlertCircle, FolderOpen, Terminal as TerminalIcon } from 'lucide-react';
 import type {
   DefinitionNavigation,
   EditorQuickFixActions,
@@ -17,8 +17,11 @@ import type { useOutline } from '../../hooks/useOutline';
 import type { useWorkspace } from '../../hooks/useWorkspace';
 import type { ConflictChoice } from '../../lib/conflicts';
 import type { ConflictHunk } from '../../lib/conflicts';
+import type { PendingChangeEntry } from '../../lib/agent/pendingChanges';
 import type { DesktopDiagnostic, OutlineSymbol, SemanticToken, ShadRoxDesktopAPI } from '../../lib/desktop';
 import type { ProviderId } from '../../lib/providers';
+import { StagedReviewOverlay } from './StagedReviewOverlay';
+import { getPreviewConsoleSnapshot, subscribePreviewConsole } from '../../lib/previewConsoleStore';
 
 export interface EditorWorkspacePaneProps {
   isPreviewOpen: boolean;
@@ -56,6 +59,11 @@ export interface EditorWorkspacePaneProps {
   isTerminalOpen: boolean;
   terminalAvailable: boolean;
   onCloseTerminal: () => void;
+  reviewEntry: PendingChangeEntry | null;
+  reviewBusy?: boolean;
+  onAcceptReview: (path: string) => void;
+  onRejectReview: (path: string) => void;
+  onCloseReview: () => void;
 }
 
 export function EditorWorkspacePane({
@@ -84,8 +92,22 @@ export function EditorWorkspacePane({
   sidebarPanel,
   isTerminalOpen,
   terminalAvailable,
-  onCloseTerminal
+  onCloseTerminal,
+  reviewEntry,
+  reviewBusy,
+  onAcceptReview,
+  onRejectReview,
+  onCloseReview
 }: EditorWorkspacePaneProps) {
+  const consoleEntries = useSyncExternalStore(
+    subscribePreviewConsole,
+    getPreviewConsoleSnapshot,
+    getPreviewConsoleSnapshot
+  );
+  const terminalAvailableHere = Boolean(isTerminalOpen && terminalAvailable && desktop && nativeWorkspaceId);
+  const [dockTab, setDockTab] = useState<'terminal' | 'console'>('terminal');
+  const showDock = terminalAvailableHere || consoleEntries.length > 0;
+  const activeDockTab = terminalAvailableHere ? dockTab : 'console';
   return (
     <div className="order-2 flex-1 min-w-0 min-h-0 flex flex-col">
       {isPreviewOpen ? (
@@ -134,7 +156,7 @@ export function EditorWorkspacePane({
                   </div>
                 </div>
               )}
-              <div className={`flex-1 min-w-0 min-h-0 ${workspace.editorGroups.length > 1 ? 'flex flex-row' : 'flex flex-col'}`}>
+              <div className={`relative flex-1 min-w-0 min-h-0 ${workspace.editorGroups.length > 1 ? 'flex flex-row' : 'flex flex-col'}`}>
                 <Suspense fallback={<div className="flex-1 bg-base p-4 text-xs text-ink-4">Loading editor…</div>}>
                   {workspace.editorGroups.map((group, groupIndex) => {
                     const groupActiveIndex = group.activePath
@@ -198,22 +220,77 @@ export function EditorWorkspacePane({
                     );
                   })}
                 </Suspense>
+                {reviewEntry && (
+                  <StagedReviewOverlay
+                    entry={reviewEntry}
+                    busy={reviewBusy}
+                    onAccept={onAcceptReview}
+                    onReject={onRejectReview}
+                    onClose={onCloseReview}
+                  />
+                )}
               </div>
             </>
           )}
         </div>
       )}
-      {isTerminalOpen && terminalAvailable && desktop && nativeWorkspaceId && (
-        <div className="h-56 shrink-0 border-t border-line">
-          <Suspense fallback={<div className="h-full bg-base px-3 py-2 text-xs text-ink-4">Loading terminal…</div>}>
-            <TerminalPanel
-              key={nativeWorkspaceId}
-              desktop={desktop}
-              workspaceId={nativeWorkspaceId}
-              workspaceName={workspace.workspace?.name ?? 'Workspace'}
-              onClose={onCloseTerminal}
-            />
-          </Suspense>
+      {showDock && (
+        <div className="h-56 shrink-0 flex flex-col border-t border-line">
+          <div className="flex h-7 shrink-0 items-center gap-1 border-b border-line bg-surface-2/60 px-2">
+            {terminalAvailableHere && (
+              <button
+                type="button"
+                onClick={() => setDockTab('terminal')}
+                className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
+                  activeDockTab === 'terminal' ? 'bg-overlay text-ink' : 'text-ink-3 hover:text-ink'
+                }`}
+              >
+                <TerminalIcon className="h-3 w-3" />
+                Terminal
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setDockTab('console')}
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
+                activeDockTab === 'console' ? 'bg-overlay text-ink' : 'text-ink-3 hover:text-ink'
+              }`}
+            >
+              Preview Console
+              {consoleEntries.length > 0 && <span className="text-[9px] text-ink-3">({consoleEntries.length})</span>}
+            </button>
+          </div>
+          <div className="min-h-0 flex-1">
+            {activeDockTab === 'terminal' && terminalAvailableHere ? (
+              <Suspense fallback={<div className="h-full bg-base px-3 py-2 text-xs text-ink-4">Loading terminal…</div>}>
+                <TerminalPanel
+                  key={nativeWorkspaceId}
+                  desktop={desktop!}
+                  workspaceId={nativeWorkspaceId!}
+                  workspaceName={workspace.workspace?.name ?? 'Workspace'}
+                  onClose={onCloseTerminal}
+                />
+              </Suspense>
+            ) : (
+              <div className="h-full overflow-auto bg-base px-3 py-2 font-mono text-[11px]">
+                {consoleEntries.length === 0 ? (
+                  <span className="text-ink-4">No preview console output yet.</span>
+                ) : (
+                  consoleEntries.map((entry, index) => (
+                    <div
+                      key={index}
+                      className={`flex gap-2 ${
+                        entry.type === 'error' ? 'text-danger' : entry.type === 'warn' ? 'text-warn' : 'text-ink-2'
+                      }`}
+                    >
+                      <span className="shrink-0 text-ink-4">{entry.timestamp}</span>
+                      <span className="whitespace-pre-wrap break-words">{entry.message}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>

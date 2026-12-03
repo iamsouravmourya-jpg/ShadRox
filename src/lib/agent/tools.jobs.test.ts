@@ -140,7 +140,7 @@ test('job_control has a native schema with the full action set, chars and an opt
     properties: Record<string, { enum?: string[]; properties?: Record<string, unknown> }>;
     required: string[];
   };
-  assert.deepEqual(parameters.properties.action.enum, ['list', 'read_output', 'status', 'stop', 'kill']);
+  assert.deepEqual(parameters.properties.action.enum, ['list', 'read_output', 'status', 'stop', 'kill', 'send_input']);
   assert.deepEqual(parameters.required, ['action']);
   assert.ok(parameters.properties.range.properties);
   assert.ok(parameters.properties.jobId);
@@ -426,6 +426,64 @@ test('job_control refuses cleanly when the bridge has no job channel yet', async
       assert.equal(outcome.ok, false);
       assert.equal(outcome.refused, true);
       assert.match(outcome.error ?? '', /jobControl/);
+    }
+  );
+});
+
+test('job_control send_input forwards the line to a running job and reports it', async () => {
+  const requests: Array<Record<string, unknown>> = [];
+  await withBridge(
+    {
+      runCommand: async () => ({ stdout: '', stderr: '', exitCode: 0 }),
+      jobControl: async (_ws: string, request: Record<string, unknown>) => {
+        requests.push(request);
+        return { ok: true, jobId: 'J1', status: 'running', message: 'Sent 2 byte(s) to job J1.' };
+      }
+    },
+    async () => {
+      const outcome = await runTool('ws', {
+        name: 'job_control',
+        args: { action: 'send_input', jobId: 'J1', input: 'y' }
+      });
+      assert.equal(outcome.ok, true);
+      assert.deepEqual(requests[0], { action: 'send_input', jobId: 'J1', input: 'y', range: undefined });
+      assert.match(outcome.content, /Sent 2 byte\(s\) to job J1/);
+    }
+  );
+});
+
+test('job_control send_input without input text is refused before reaching the bridge', async () => {
+  await withBridge(
+    {
+      runCommand: async () => ({ stdout: '', stderr: '', exitCode: 0 }),
+      jobControl: async () => ({ ok: true })
+    },
+    async () => {
+      const outcome = await runTool('ws', { name: 'job_control', args: { action: 'send_input', jobId: 'J1' } });
+      assert.equal(outcome.ok, false);
+      assert.equal(outcome.refused, true);
+      assert.match(outcome.error ?? '', /needs an "input" string/);
+    }
+  );
+});
+
+test('a failed run_command lifts structured file:line:col errors above the raw log', async () => {
+  reset();
+  await withBridge(
+    {
+      runCommand: async () => ({
+        stdout: 'src/app.ts(12,5): error TS2322: Type \'string\' is not assignable to type \'number\'.\nbuild failed\n',
+        stderr: '',
+        exitCode: 2
+      })
+    },
+    async () => {
+      const outcome = await runTool('ws', { name: 'run_command', args: { command: 'npm run build' } });
+      assert.equal(outcome.ok, false);
+      assert.match(outcome.content, /\[structured errors \(1\)\]/);
+      assert.match(outcome.content, /src\/app\.ts:12:5 \[TS2322\]/);
+      // The structured block precedes the raw stdout section.
+      assert.ok(outcome.content.indexOf('[structured errors') < outcome.content.indexOf('build failed'));
     }
   );
 });

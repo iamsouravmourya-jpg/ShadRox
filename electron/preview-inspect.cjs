@@ -358,6 +358,26 @@ function isLoopbackPreviewUrl(value) {
   return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
 }
 
+/** The normalized origin (scheme://host:port) of a URL, or null. */
+function originOfUrl(value) {
+  try {
+    return new URL(String(value)).origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Strict project-port binding: a frame/request URL is the workspace's managed
+ * preview only when its origin equals `projectPreviewOrigin`. External sites
+ * (https://google.com) and foreign loopback ports never match. A null/empty
+ * project origin means "no project dev server is running" → nothing matches.
+ */
+function isProjectPreviewOriginUrl(value, projectPreviewOrigin) {
+  if (typeof projectPreviewOrigin !== 'string' || !projectPreviewOrigin) return false;
+  return originOfUrl(value) === projectPreviewOrigin;
+}
+
 /** Map a frame/request URL to a workspace: runtime origins first, scheme second. */
 function matchPreviewFrameUrl(url, workspaceId, getWorkspaceIdForUrl) {
   if (typeof url !== 'string' || !url) return false;
@@ -403,12 +423,45 @@ function normalizeConsoleLevel(level) {
  * Wire the single 'preview-inspect:run' channel. Called from preview-runtime
  * with the real electron module; a no-op when ipcMain is unavailable (tests).
  */
-function registerPreviewInspect({ ipcMain, app, BrowserWindow, nativeImage, getWorkspaceIdForUrl, getMainWindow } = {}) {
+function registerPreviewInspect({ ipcMain, app, BrowserWindow, nativeImage, getWorkspaceIdForUrl, getProjectPreviewOrigin, getMainWindow } = {}) {
   if (!ipcMain || typeof ipcMain.handle !== 'function') return null;
 
   const buffersByWorkspace = new Map();
   const attachedContents = new WeakSet();
   let sessionAttached = false;
+
+  const hasProjectOriginProvider = typeof getProjectPreviewOrigin === 'function';
+
+  /**
+   * The managed project origin for a workspace:
+   * - `undefined` → no provider wired (legacy/tests): fall back to workspace-origin matching.
+   * - `null` → provider says NO project dev server is running.
+   * - string → the exact origin (scheme://host:port) the managed preview is bound to.
+   */
+  function projectOriginFor(workspaceId) {
+    if (!hasProjectOriginProvider) return undefined;
+    try {
+      const origin = getProjectPreviewOrigin(workspaceId);
+      return typeof origin === 'string' && origin ? origin : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * A URL belongs to the workspace's managed preview: it matches the workspace
+   * origin AND (when a project origin is known) is exactly that origin. When the
+   * provider reports no running server, nothing matches — external/foreign tabs
+   * are never inspected.
+   */
+  function frameUrlMatchesProject(url, workspaceId) {
+    if (!matchPreviewFrameUrl(url, workspaceId, getWorkspaceIdForUrl)) return false;
+    if (!isLoopbackPreviewUrl(url)) return false;
+    const projectOrigin = projectOriginFor(workspaceId);
+    if (projectOrigin === undefined) return true;
+    if (!projectOrigin) return false;
+    return isProjectPreviewOriginUrl(url, projectOrigin);
+  }
 
   function buffersFor(workspaceId) {
     let buffers = buffersByWorkspace.get(workspaceId);
@@ -543,8 +596,7 @@ function registerPreviewInspect({ ipcMain, app, BrowserWindow, nativeImage, getW
     for (const frame of frames) {
       let url = '';
       try { url = frame.url || ''; } catch { continue; }
-      if (!matchPreviewFrameUrl(url, workspaceId, getWorkspaceIdForUrl)) continue;
-      if (!isLoopbackPreviewUrl(url)) continue;
+      if (!frameUrlMatchesProject(url, workspaceId)) continue;
       try {
         if (typeof frame.isDestroyed === 'function' && frame.isDestroyed()) continue;
       } catch { continue; }
@@ -574,7 +626,7 @@ function registerPreviewInspect({ ipcMain, app, BrowserWindow, nativeImage, getW
       'preview geometry read'
     );
     const candidates = Array.isArray(rects) ? rects : [];
-    const match = candidates.find((entry) => entry && matchPreviewFrameUrl(entry.src, workspaceId, getWorkspaceIdForUrl));
+    const match = candidates.find((entry) => entry && frameUrlMatchesProject(entry.src, workspaceId));
     const bounds = clampRect(match?.rect);
     if (!bounds) {
       return { ok: false, error: 'The preview pane is not visible in the window, so there is nothing to capture.' };
@@ -630,7 +682,18 @@ function registerPreviewInspect({ ipcMain, app, BrowserWindow, nativeImage, getW
         ? await waitForPreviewFrame(win, workspaceId)
         : findPreviewFrame(win, workspaceId);
       if (!frame) {
-        return { ok: false, error: action === 'mobile'
+        // Strict project-port isolation: when the provider reports no managed dev
+        // server, never fall back to a random/external tab — fail closed with a
+        // structured code the agent can act on.
+        const projectOrigin = projectOriginFor(workspaceId);
+        if (hasProjectOriginProvider && !projectOrigin) {
+          return {
+            ok: false,
+            code: 'NO_PROJECT_PREVIEW_RUNNING',
+            error: 'NO_PROJECT_PREVIEW_RUNNING: no project dev server is running for this workspace, so there is nothing to inspect. Start the project preview first (preview_control start), then retry. External/foreign tabs are never inspected.'
+          };
+        }
+        return { ok: false, code: 'PREVIEW_FRAME_NOT_OPEN', error: action === 'mobile'
           ? 'Mobile frame failed: the preview pane for this workspace is not open. Start the preview first, then inspect it.'
           : 'The preview pane for this workspace is not open. Start the preview first, then inspect it.' };
       }
@@ -797,6 +860,8 @@ module.exports = {
   buildPreviewRectsScript,
   createInspectBuffers,
   isLoopbackPreviewUrl,
+  originOfUrl,
+  isProjectPreviewOriginUrl,
   matchPreviewFrameUrl,
   clampRect,
   normalizeConsoleLevel,

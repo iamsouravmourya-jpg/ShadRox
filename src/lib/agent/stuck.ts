@@ -158,3 +158,101 @@ export function perFileFailureBlockMessage(filePath: string): string {
   return `Blocked further edits to ${filePath} after 3 consecutive failed edit attempts this turn. Explain the blocker or continue remaining tasks without touching ${filePath}.`;
 }
 
+/* ------------------------------------------------------------------ *
+ * Stuck-turn detection: examines recent tool rounds and classifies
+ * whether the agent is looping (repeat), making no progress
+ * (no-progress), or exhausted (stalled tail). Returns null when the
+ * turn is healthy.
+ * ------------------------------------------------------------------ */
+
+export interface StuckRound {
+  calls: string[];
+  changedFiles: number;
+}
+
+export interface StuckSignal {
+  kind: 'repeat' | 'no-progress' | 'exhausted';
+  detail: string;
+}
+
+function setKey(calls: string[]): string {
+  return [...new Set(calls)].sort().join('|');
+}
+
+function isEmptyRound(r: StuckRound): boolean {
+  return r.calls.length === 0 && r.changedFiles === 0;
+}
+
+/**
+ * Classifies the most recent rounds:
+ * - 'exhausted': n >= 6, all rounds have no changes, calls are not all fresh
+ * - 'repeat': same non-empty call set appears 3+ consecutive times
+ * - 'no-progress': 4 rounds with no changes, and either a non-empty call
+ *   repeats or 3+ rounds are empty
+ * Returns null when nothing is stuck.
+ */
+export function detectStuck(rounds: StuckRound[]): StuckSignal | null {
+  const n = rounds.length;
+  if (n === 0) return null;
+
+  const keys = rounds.map((r) => setKey(r.calls));
+
+  // Exhausted: n >= 6, all rounds have no changes, calls are not all fresh
+  if (n >= 6) {
+    const allNoChanges = rounds.every((r) => r.changedFiles === 0);
+    if (allNoChanges && new Set(keys).size < n) {
+      return {
+        kind: 'exhausted',
+        detail: `rounds ${n - 1} and ${n} of ${n}`,
+      };
+    }
+  }
+
+  // Repeat: same non-empty call set 3+ consecutive times
+  for (let i = n - 3; i >= 0; i -= 1) {
+    if (keys[i] === '') continue;
+    let repeatLen = 1;
+    for (let j = i + 1; j < n; j += 1) {
+      if (keys[j] === keys[i] && keys[j] !== '') repeatLen += 1;
+      else break;
+    }
+    if (repeatLen >= 3) {
+      const uniqueCalls = [...new Set(rounds[i].calls)];
+      const extra = uniqueCalls.length > 3 ? `, +${uniqueCalls.length - 3} more` : '';
+      return {
+        kind: 'repeat',
+        detail: `rounds ${i + 1}-${i + repeatLen}: ${uniqueCalls.slice(0, 3).join(', ')}${extra}`,
+      };
+    }
+  }
+
+  // No-progress: last 4 rounds all have no changes, and either a non-empty
+  // call repeats or 3+ rounds are empty.
+  if (n >= 4) {
+    const last4 = rounds.slice(n - 4);
+    const allNoChanges = last4.every((r) => r.changedFiles === 0);
+    if (allNoChanges) {
+      const last4Keys = last4.map((r) => setKey(r.calls));
+      const nonEmptyKeys = last4Keys.filter((k) => k !== '');
+      const emptyCount = last4Keys.filter((k) => k === '').length;
+      const nonEmptyRepeats = new Set(nonEmptyKeys).size < nonEmptyKeys.length;
+      if (nonEmptyRepeats || emptyCount >= 3) {
+        return {
+          kind: 'no-progress',
+          detail: '4 rounds',
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
+export function stuckInstruction(signal: StuckSignal): string {
+  const base = `You are looping: ${signal.detail}. Stop calling tools and write the final answer now using what you have already observed.`;
+  if (signal.kind === 'repeat') {
+    return base + ' Name any file you did not get to instead of guessing about it.';
+  }
+  return base;
+}
+

@@ -68,6 +68,18 @@ test('the model\'s file list merges with the real changed set, deduped', () => {
   assert.match(text, /Files changed: a\.ts, b\.ts, extra\.ts/);
 });
 
+test('a staged (awaiting-Accept) note renders as its own line', () => {
+  const details = parseFinishDetails({ summary: 'x' })!;
+  const text = renderFinishSummary(details, {
+    verified: true,
+    filesChanged: ['a.ts'],
+    docsOnly: false,
+    stagedNote: 'Verified against staged changes (awaiting user Accept) — 1 staged file not yet written to disk.'
+  });
+  assert.match(text, /Verified against staged changes \(awaiting user Accept\)/);
+  assert.match(text, /Files changed: a\.ts/);
+});
+
 test('could_not_do, how_to_test and blocked render as their own lines', () => {
   const details = parseFinishDetails({ summary: 'x', could_not_do: 'c', how_to_test: 'h', blocked: 'b' })!;
   const text = renderFinishSummary(details, { verified: true, filesChanged: [], docsOnly: false });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { planVerification, parseVerifyOutput, formatVerifyReport, isVerifyCommand } from './verifyProject';
+import { planVerification, parseVerifyOutput, formatVerifyReport, isVerifyCommand, STAGED_VERIFICATION_MESSAGE, formatStagedVerifyNote } from './verifyProject';
 
 const pkg = (scripts: Record<string, string>) => JSON.stringify({ name: 'x', scripts });
 
@@ -82,6 +82,23 @@ test('pytest failures and jest failures parse to failed test names', () => {
 test('cargo and go errors parse', () => {
   assert.equal(parseVerifyOutput('  --> src/main.rs:12:5').errors[0].file, 'src/main.rs');
   assert.equal(parseVerifyOutput('./main.go:9:2: undefined: foo').errors[0].line, 9);
+});
+
+test('staged verify note states the exact awaiting-Accept phrase and stays honest about commands', () => {
+  assert.equal(STAGED_VERIFICATION_MESSAGE, 'Verified against staged changes (awaiting user Accept)');
+
+  const noCommands = formatStagedVerifyNote(2, 0);
+  assert.match(noCommands, /Verified against staged changes \(awaiting user Accept\)/);
+  assert.match(noCommands, /2 staged files not yet written to disk/);
+  assert.match(noCommands, /Nothing was written to disk/);
+  assert.doesNotMatch(noCommands, /Build\/test commands ran/);
+
+  const withCommands = formatStagedVerifyNote(1, 3);
+  assert.match(withCommands, /1 staged file not yet written to disk/);
+  assert.match(withCommands, /Build\/test commands ran against the on-disk version/);
+  assert.match(withCommands, /Accept the changes, then re-verify/);
+
+  assert.equal(formatStagedVerifyNote(0, 5), '', 'no staged files yields no note');
 });
 
 test('formatVerifyReport renders ok and failed states with the next step', () => {

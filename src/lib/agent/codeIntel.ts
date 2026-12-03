@@ -2,7 +2,7 @@ import { getDesktopBridge, type ShadRoxDesktopAPI, type WorkspaceTextEdit } from
 import { relativeToRoot } from '../diagnostics';
 import { groupEditsByFile, planFileEdits } from '../editor/edits';
 import type { MapInputFile } from '../repoMap';
-import { buildOryTree, dependentsFromGraph } from './repoMap';
+import { buildOryTree, dependentsFromGraph, getCachedOryGraph } from './repoMap';
 import { mapCandidates } from '../repoMap';
 import { getPendingChange } from './pendingChanges';
 import { enumerateWorkspaceFiles } from './semanticIndex';
@@ -401,23 +401,27 @@ export async function handleGetDependents(workspaceId: string, args: Record<stri
   const targets = [...new Set(rawTargets.map(normalizeDependentPath))];
   const limit = Math.min(Math.max(asNumber(args.limit) ?? 20, 1), 50);
   try {
-    const { paths } = await enumerateWorkspaceFiles(desktop, workspaceId);
-    const candidatePaths = mapCandidates(paths.map((path) => ({ path, size: 1 })));
-    const analysisPaths = candidatePaths.length > 0 ? candidatePaths : paths;
-    if (analysisPaths.length === 0) return { ok: true, content: 'No files to analyze in this workspace.' };
-    const files: MapInputFile[] = [];
-    for (let offset = 0; offset < analysisPaths.length && files.length < MAX_DEPENDENT_FILES; offset += DEPENDENT_LOAD_BATCH) {
-      const batch = analysisPaths.slice(offset, offset + DEPENDENT_LOAD_BATCH);
-      let loaded;
-      try {
-        loaded = await desktop.loadFiles(workspaceId, batch, { maxBytesPerFile: MAX_DEPENDENT_READ_BYTES, maxTotalBytes: MAX_DEPENDENT_BATCH_BYTES });
-      } catch {
-        continue;
+    let graph = getCachedOryGraph(workspaceId);
+    if (!graph) {
+      const { paths } = await enumerateWorkspaceFiles(desktop, workspaceId);
+      const candidatePaths = mapCandidates(paths.map((path) => ({ path, size: 1 })));
+      const analysisPaths = candidatePaths.length > 0 ? candidatePaths : paths;
+      if (analysisPaths.length === 0) return { ok: true, content: 'No files to analyze in this workspace.' };
+      const files: MapInputFile[] = [];
+      for (let offset = 0; offset < analysisPaths.length && files.length < MAX_DEPENDENT_FILES; offset += DEPENDENT_LOAD_BATCH) {
+        const batch = analysisPaths.slice(offset, offset + DEPENDENT_LOAD_BATCH);
+        let loaded;
+        try {
+          loaded = await desktop.loadFiles(workspaceId, batch, { maxBytesPerFile: MAX_DEPENDENT_READ_BYTES, maxTotalBytes: MAX_DEPENDENT_BATCH_BYTES });
+        } catch {
+          continue;
+        }
+        for (const file of loaded.files) files.push({ name: file.name, content: file.content });
       }
-      for (const file of loaded.files) files.push({ name: file.name, content: file.content });
+      const tree = await buildOryTree('', { files, workspaceId });
+      graph = tree.graph;
     }
-    const tree = await buildOryTree('', { files });
-    const dependents = dependentsFromGraph(tree.graph, targets, limit);
+    const dependents = dependentsFromGraph(graph, targets, limit);
     const targetList = targets.join(', ');
     if (dependents.length === 0) {
       return { ok: true, content: `No downstream dependents found for ${targetList} in the import graph (no other file references them, or the graph is empty). Treat them as safe to change, but confirm with find_references for symbol-level proof.` };

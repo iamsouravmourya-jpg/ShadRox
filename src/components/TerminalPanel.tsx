@@ -1032,7 +1032,11 @@ export function TerminalPanel({ desktop, workspaceId, workspaceName, onClose }: 
           <span className="hidden truncate text-[10px] font-mono text-ink-5 sm:inline" title={workspaceName}>{workspaceName}</span>
           <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${STATUS_TONE[statusKey]}`} />
           <span className="shrink-0 text-[10px] font-mono uppercase tracking-wider text-ink-4">
-            {active ? STATUS_LABEL[active.status] : 'No session'}
+            {active
+              ? active.status === 'connected'
+                ? (summary.isExecuting ? 'Running' : 'Ready')
+                : STATUS_LABEL[active.status]
+              : 'No session'}
           </span>
           <button
             type="button"

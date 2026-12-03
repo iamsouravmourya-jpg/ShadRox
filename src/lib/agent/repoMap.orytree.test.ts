@@ -11,15 +11,19 @@ import {
   classifyOryDomain,
   clearRepoMapCache,
   dependentsFromGraph,
+  extractFileTags,
   extractFileTagsCached,
+  getCachedOryGraph,
   hydrateFileTagsCache,
   hydrateFileTagsFromJson,
+  invalidateOryTreeCache,
   LARGE_REPO_THRESHOLD,
   persistFileTagsCache,
   renderOryTree,
   repoMapCacheSize,
   serializeFileTagsCache
 } from './repoMap';
+import { handleGetDependents } from './codeIntel';
 import { hashContent } from '../agents/targetLock';
 import { type MapInputFile } from '../repoMap';
 import type { ShadRoxDesktopAPI } from '../desktop';
@@ -250,6 +254,123 @@ test('FileTags cache persists beyond 1.5MB via workspace cache and validates FNV
     assert.equal(restored, 2_499, 'stale FNV-1a hash must be skipped while valid entries restore');
     assert.equal(repoMapCacheSize(), 2_499);
     assert.equal(hydrateFileTagsFromJson('not json'), 0);
+  } finally {
+    (globalThis as Record<string, unknown>).window = prevWindow;
+  }
+});
+
+test('import-anchored graph prevents false-positive symbol collisions and forwards barrel re-exports', async () => {
+  clearRepoMapCache();
+  const files: MapInputFile[] = [
+    { name: 'src/api/users.ts', content: 'export function handler() { return "users"; }\n' },
+    { name: 'src/billing/webhook.ts', content: 'export function handler() { return "webhook"; }\n' },
+    { name: 'src/ui/Button.tsx', content: 'export function PrimaryButton() { return "btn"; }\n' },
+    { name: 'src/ui/index.ts', content: "export { PrimaryButton } from './Button';\n" },
+    {
+      name: 'src/app/page.tsx',
+      content: [
+        "import { handler } from '@/api/users';",
+        "import { PrimaryButton } from './../ui';",
+        'export function Page() { handler(); return PrimaryButton(); }'
+      ].join('\n')
+    }
+  ];
+
+  const tree = await buildOryTree('', { files });
+  // Only src/api/users.ts is imported by page.tsx, NOT src/billing/webhook.ts.
+  assert.equal(tree.refCounts.get('src/api/users.ts'), 1);
+  assert.equal(tree.refCounts.get('src/billing/webhook.ts') ?? 0, 0);
+
+  // Barrel re-export forwards page.tsx -> src/ui/Button.tsx.
+  const buttonDeps = dependentsFromGraph(tree.graph, ['src/ui/Button.tsx'], 10);
+  assert.ok(buttonDeps.some((d) => d.file === 'src/app/page.tsx'), 'barrel consumer must link to underlying Button.tsx');
+
+  const webhookDeps = dependentsFromGraph(tree.graph, ['src/billing/webhook.ts'], 10);
+  assert.deepEqual(webhookDeps, [], 'unimported file with same symbol name must have 0 false dependents');
+});
+
+test('extractFileTags strips comments and string literals before counting refs', () => {
+  const code = [
+    '// helperToken mentioned in line comment',
+    '/* helperToken inside block comment */',
+    '# helperToken in hash comment',
+    "const msg = 'helperToken inside string literal';",
+    'export function realCaller() { return realTarget(); }'
+  ].join('\n');
+
+  const tags = extractFileTags('src/a.ts', 'src/a.ts', code);
+  assert.equal(tags.refs.has('helperToken'), false, 'comment/string tokens must not count as symbol refs');
+  assert.equal(tags.refs.get('realTarget'), 1, 'actual code reference must be counted');
+});
+
+test('renderOryTree sorts domains by query and activeFile relevance under tight budget', async () => {
+  clearRepoMapCache();
+  const files: MapInputFile[] = [
+    { name: 'src/landing/hero.ts', content: 'export function HeroBanner() { return 1; }\n' },
+    { name: 'src/landing/cta.ts', content: "import { HeroBanner } from './hero';\nexport function Cta() { return HeroBanner(); }\n" },
+    { name: 'src/settings/preferences.ts', content: 'export function updateThemePreference() { return true; }\n' },
+    { name: 'src/api/orders.ts', content: 'export function listOrders() { return []; }\n' }
+  ];
+
+  const tree = await buildOryTree('', {
+    files,
+    query: 'updateThemePreference',
+    activeFile: 'src/settings/preferences.ts'
+  });
+
+  const tight = renderOryTree(tree, 30);
+  assert.ok(tight.startsWith('[SETTINGS]'), `expected [SETTINGS] to render first, got:\n${tight}`);
+});
+
+test('auto-promotes architecture sub-domains when >40% of files fall into SHARED', async () => {
+  clearRepoMapCache();
+  const files: MapInputFile[] = [
+    { name: 'electron/main.ts', content: 'export function createMainWindow() {}\n' },
+    { name: 'electron/preload.ts', content: 'export function exposeBridge() {}\n' },
+    { name: 'cli/index.ts', content: 'export function runCli() {}\n' },
+    { name: 'cli/args.ts', content: 'export function parseArgs() {}\n' },
+    { name: 'packages/core/engine.ts', content: 'export function runEngine() {}\n' },
+    { name: 'crates/parser/lib.rs', content: 'pub fn parse_ast() {}\n' }
+  ];
+
+  const tree = await buildOryTree('', { files });
+  const labels = tree.domains.map((d) => d.label);
+  assert.ok(labels.includes('[ELECTRON]'), `expected [ELECTRON] domain, got ${labels.join(', ')}`);
+  assert.ok(labels.includes('[CLI]'), `expected [CLI] domain, got ${labels.join(', ')}`);
+  assert.ok(labels.includes('[PACKAGES / CORE]'), `expected [PACKAGES / CORE] domain, got ${labels.join(', ')}`);
+  assert.ok(labels.includes('[CRATES / PARSER]'), `expected [CRATES / PARSER] domain, got ${labels.join(', ')}`);
+});
+
+test('handleGetDependents reuses memoized OryTree graph and respects invalidation', async () => {
+  clearRepoMapCache();
+  const wsId = 'ws-memo-test';
+  const files: MapInputFile[] = [
+    { name: 'src/shared/math.ts', content: 'export function addNums(a: number, b: number) { return a + b; }\n' },
+    { name: 'src/app/calc.ts', content: "import { addNums } from '../shared/math';\nexport function calc() { return addNums(1, 2); }\n" }
+  ];
+
+  await buildOryTree('', { files, workspaceId: wsId });
+  assert.ok(getCachedOryGraph(wsId), 'buildOryTree with workspaceId must populate graph memo cache');
+
+  let loadFilesCalled = false;
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  (globalThis as Record<string, unknown>).window = {
+    shadroxDesktop: {
+      loadFiles: async () => {
+        loadFilesCalled = true;
+        return { files: [] };
+      }
+    } as unknown as ShadRoxDesktopAPI
+  };
+
+  try {
+    const res = await handleGetDependents(wsId, { path: 'src/shared/math.ts' });
+    assert.equal(res.ok, true);
+    assert.equal(loadFilesCalled, false, 'handleGetDependents must reuse cached graph without calling loadFiles');
+    assert.match(res.content, /src\/app\/calc\.ts/);
+
+    invalidateOryTreeCache(wsId);
+    assert.equal(getCachedOryGraph(wsId), null, 'invalidateOryTreeCache must clear workspace entry');
   } finally {
     (globalThis as Record<string, unknown>).window = prevWindow;
   }
