@@ -54,14 +54,45 @@ test('a paraphrased full-phrase miss falls back to ranked partial word matches',
   assert.ok(!calls.includes('all') && !calls.includes('the'), 'function words are not searched');
 });
 
-test('a regex miss stays a miss: no token fallback rewrote the pattern', async () => {
-  const calls: string[] = [];
-  await withBridge(paraphraseBridge(calls), async () => {
+test('a regex miss falls back once to literal search without partial word-token rewriting', async () => {
+  const calls: Array<{ query: string; regex?: boolean }> = [];
+  await withBridge({
+    searchContent: async (_id: string, options: { query: string; regex?: boolean }) => {
+      calls.push({ query: options.query, regex: options.regex });
+      return empty;
+    }
+  }, async () => {
     const outcome = await runTool('ws', { name: 'search_text', args: { query: PARAPHRASE, regex: true } });
     assert.equal(outcome.ok, true);
+    assert.match(outcome.content, /fell back to literal matching/);
     assert.match(outcome.content, /No text matches/);
   });
-  assert.deepEqual(calls, [PARAPHRASE]);
+  assert.deepEqual(calls, [
+    { query: PARAPHRASE, regex: true },
+    { query: PARAPHRASE, regex: false }
+  ]);
+});
+
+test('a regex syntax error falls back transparently to literal matching', async () => {
+  const calls: Array<{ query: string; regex?: boolean }> = [];
+  await withBridge({
+    searchContent: async (_id: string, options: { query: string; regex?: boolean }) => {
+      calls.push({ query: options.query, regex: options.regex });
+      if (options.regex) {
+        return { ...empty, error: 'Invalid regular expression: /[unclosed/: missing ]' };
+      }
+      return { ...empty, matches: [hit('src/parser.ts', 12, 'if (token === "[unclosed")')] };
+    }
+  }, async () => {
+    const outcome = await runTool('ws', { name: 'search_text', args: { query: '[unclosed', regex: true } });
+    assert.equal(outcome.ok, true);
+    assert.match(outcome.content, /fell back to literal matching/);
+    assert.match(outcome.content, /src\/parser\.ts/);
+  });
+  assert.deepEqual(calls, [
+    { query: '[unclosed', regex: true },
+    { query: '[unclosed', regex: false }
+  ]);
 });
 
 test('a single-word miss reports absence with a retry hint, not a fallback', async () => {

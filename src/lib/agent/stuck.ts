@@ -11,13 +11,14 @@ export interface FailureObservation {
   refused?: boolean;
   error?: string;
   content?: string;
+  scope?: 'file' | 'execute';
 }
 
 export type FailureVerdict = 'nudge' | 'block' | null;
 
 export function createFailureRepeatTracker() {
-  const runs = new Map<string, { signature: string; count: number }>();
-  const blocked = new Set<string>();
+  const runs = new Map<string, { signature: string; count: number; scope: 'file' | 'execute' }>();
+  const blocked = new Map<string, 'file' | 'execute'>();
 
   // Command failures embed per-run noise — a self-healing receipt id, the wall
   // duration, and timestamps in server output — so two runs of the same failing
@@ -35,17 +36,24 @@ export function createFailureRepeatTracker() {
 
   /** Feed one executed outcome; returns the verdict for THIS observation. */
   const note = (entry: FailureObservation): FailureVerdict => {
-    if (entry.ok || entry.refused) return null;
+    if (entry.ok) {
+      runs.delete(entry.key);
+      blocked.delete(entry.key);
+      return null;
+    }
+    if (entry.refused) return null;
+    const scope = entry.scope ?? 'file';
     const signature = signatureOf(entry);
     const previous = runs.get(entry.key);
     if (!previous || previous.signature !== signature) {
-      runs.set(entry.key, { signature, count: 1 });
+      runs.set(entry.key, { signature, count: 1, scope });
       return null;
     }
+    previous.scope = scope;
     previous.count += 1;
     if (previous.count === 2) return 'nudge';
     if (previous.count === 3) {
-      blocked.add(entry.key);
+      blocked.set(entry.key, scope);
       return 'block';
     }
     return null;
@@ -54,16 +62,28 @@ export function createFailureRepeatTracker() {
   const isBlocked = (key: string): boolean => blocked.has(key);
 
   /**
-   * A successful mutation means the turn moved: earlier failure runs (and
-   * blocks) described a stale disk state, so they clear. Without this, a
-   * verify that failed before a fix could stay blocked after the fix landed.
+   * Clears non-execute (file/edit) failure runs and blocks after a disk write,
+   * while preserving execute (verify/test_changed/run_command) failure streaks
+   * until they pass or their error signature changes.
+   */
+  const resetAfterWrite = (): void => {
+    for (const [key, entry] of runs) {
+      if (entry.scope !== 'execute') runs.delete(key);
+    }
+    for (const [key, scope] of blocked) {
+      if (scope !== 'execute') blocked.delete(key);
+    }
+  };
+
+  /**
+   * A full reset clears all runs and blocks.
    */
   const reset = (): void => {
     runs.clear();
     blocked.clear();
   };
 
-  return { note, isBlocked, reset };
+  return { note, isBlocked, resetAfterWrite, reset };
 }
 
 export function failureNudge(label: string): string {

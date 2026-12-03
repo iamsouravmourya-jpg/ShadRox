@@ -52,7 +52,7 @@ test('read_file defaults to reading up to 400 lines in one call (main agent)', a
 });
 
 test('read_files batches reads via loadFiles, falls back on missing, masks .env, and enforces traversal guard', async () => {
-  const longLines = Array.from({ length: 300 }, (_, i) => `const line${i + 1} = ${i + 1};`).join('\n');
+  const longLines = Array.from({ length: 450 }, (_, i) => `const line${i + 1} = ${i + 1};`).join('\n');
   let loadFilesCalled = 0;
   await withBridge({
     loadFiles: async (_id: string, paths: string[]) => {
@@ -71,14 +71,14 @@ test('read_files batches reads via loadFiles, falls back on missing, masks .env,
       name: 'read_files',
       args: {
         paths: ['src/long.ts', '.env', 'src/missing.ts'],
-        ranges: [{ path: 'src/long.ts', start_line: 260, end_line: 265 }]
+        ranges: [{ path: 'src/long.ts', start_line: 410, end_line: 415 }]
       }
     });
     assert.equal(outcome.ok, true);
     assert.equal(loadFilesCalled, 1, 'uses batch loadFiles once instead of sequential RPCs');
-    assert.ok(outcome.content.includes('[File: src/long.ts | Total lines: 300 | Showing lines 1-250]'));
-    assert.ok(outcome.content.includes('showing first 250 of 300 lines'));
-    assert.ok(outcome.content.includes('[File: src/long.ts | Total lines: 300 | Showing lines 260-265]'));
+    assert.ok(outcome.content.includes('[File: src/long.ts | Total lines: 450 | Showing lines 1-400]'));
+    assert.ok(outcome.content.includes('showing first 400 of 450 lines'));
+    assert.ok(outcome.content.includes('[File: src/long.ts | Total lines: 450 | Showing lines 410-415]'));
     assert.ok(!outcome.content.includes('super-secret-token-value'), '.env secrets are masked');
     assert.ok(outcome.content.includes('[File: src/missing.ts | Error: ENOENT]'));
 
@@ -162,6 +162,29 @@ test('find_by_glob uses desktop.globFiles fast path when available and avoids BF
     assert.equal(listDirectoryCalls, 0, 'fast path skips BFS directory listing');
     assert.match(outcome.content, /src\/App\.tsx/);
     assert.match(outcome.content, /src\/lib\/ai\.ts/);
+  });
+});
+
+test('find_files filters workspace paths via globFiles and never calls content-searching searchFiles', async () => {
+  let globPattern = '';
+  let searchFilesCalled = 0;
+  await withBridge({
+    globFiles: async (_id: string, pattern: string) => {
+      globPattern = pattern;
+      return { files: ['src/hooks/useAuth.ts', 'src/App.tsx', 'tests/auth.test.ts'], truncated: false };
+    },
+    searchFiles: async () => {
+      searchFilesCalled += 1;
+      return { matches: [], truncated: false };
+    }
+  }, async () => {
+    const found = await runTool('ws', { name: 'find_files', args: { query: 'auth' } });
+    assert.equal(found.ok, true);
+    assert.equal(globPattern, '**/*', 'uses recursive **/* pattern so nested files are included');
+    assert.equal(searchFilesCalled, 0, 'never invokes content-only searchFiles for path lookup');
+    assert.match(found.content, /src\/hooks\/useAuth\.ts/);
+    assert.match(found.content, /tests\/auth\.test\.ts/);
+    assert.doesNotMatch(found.content, /src\/App\.tsx/);
   });
 });
 

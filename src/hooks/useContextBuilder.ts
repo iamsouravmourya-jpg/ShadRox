@@ -9,7 +9,7 @@ import { CHAT_PROMPT_CORE, TOOL_DISCIPLINE_RULES } from '../lib/agent/promptDisc
 import { buildConversationalSystemContext, isConversationalTurn } from '../lib/agent/conversationalContext';
 import type { TurnIntentResult } from '../lib/agent/runPolicy';
 import { DEFAULT_MAX_TOOL_ROUNDS } from '../lib/agent/toolLoop';
-import { describeExternalTools, describeTools } from '../lib/agent/tools';
+import { describeExternalTools, describeNativeToolNotes, describeTools } from '../lib/agent/tools';
 import type { WorkspaceToolContext } from '../lib/agent/toolGatekeeper';
 import { formatWorkspaceManifestBlock, parseWorkspaceManifest } from '../lib/agents/workspaceManifest';
 import {
@@ -427,7 +427,7 @@ export function useContextBuilder({
           core.push(
             'FILE EDIT PROTOCOL:',
             '- Choose real files from the workspace; never invent paths or leave placeholders (`// ...`, `TODO`).',
-            '- Use `read_file` (with `start_line`/`end_line` on >400-line files), `edit_file` / `apply_patch` / `write_file`, `verify`, and `preview_control` before calling `finish`.',
+            '- Prefer `read_files` to inspect multiple files in one call (or `read_file` with `start_line`/`end_line` on >400-line files), `edit_file` (or `patch_lines` / `write_file`; `apply_patch` when enabled), and run `verify` (plus `preview_control` when enabled) before calling `finish`.',
             '- Call `unlock_tools` whenever you need specialized bundles (e.g. `preview`, `git`, `delete`, `web`, `memory`, `code_intel`, `review`, `jobs`, `terminal`, `interaction`, `apply_patch`, `mcp`).',
             '- ROUTING & NAVIGATION GUARDRAILS: creating any new page in `src/pages/*` requires registering its `<Route>` in `App.tsx` in the same turn; when adding links to `Navbar.tsx`, always preserve proper flex gap/margin spacing so links never collide with the brand logo.'
           );
@@ -624,7 +624,7 @@ export function useContextBuilder({
             optionalCoreCap
           );
         }
-        if (nativeWorkspaceId && !useNativeTools) {
+        if (nativeWorkspaceId) {
           const baseToolContext =
             contextSelection?.toolContext ?? (getToolContext ? await getToolContext() : undefined);
           const toolContext =
@@ -635,18 +635,21 @@ export function useContextBuilder({
           // less verbose guidance, so it spends fewer tokens and stays on track.
           const toolProfile: 'full' | 'lean' =
             classifyTier(byok.activeProvider, byok.selectedModel) === 'pro' ? 'full' : 'lean';
-          const cacheKey = serializeDescribeToolsCacheKey(
+          const modeTag = useNativeTools ? 'native' : 'text';
+          const cacheKey = `${serializeDescribeToolsCacheKey(
             DEFAULT_MAX_TOOL_ROUNDS,
             mcpDiscovery.tools,
             mcpNotes,
             toolContext,
             toolProfile
-          );
+          )}|${modeTag}`;
           let toolLines: string[];
           if (describeToolsCacheRef.current?.key === cacheKey) {
             toolLines = describeToolsCacheRef.current.lines;
           } else {
-            toolLines = describeTools(DEFAULT_MAX_TOOL_ROUNDS, mcpDiscovery.tools, mcpNotes, toolContext, toolProfile);
+            toolLines = useNativeTools
+              ? describeNativeToolNotes(DEFAULT_MAX_TOOL_ROUNDS, mcpDiscovery.tools, mcpNotes, toolContext, toolProfile)
+              : describeTools(DEFAULT_MAX_TOOL_ROUNDS, mcpDiscovery.tools, mcpNotes, toolContext, toolProfile);
             describeToolsCacheRef.current = { key: cacheKey, lines: toolLines };
           }
           core.push(...toolLines);

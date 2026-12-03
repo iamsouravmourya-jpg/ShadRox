@@ -8,6 +8,7 @@ import {
   promptCacheMode,
   promptCacheReport,
   renderCacheableContent,
+  renderPlainOrMultimodalContent,
   shapeStablePrefix,
   supportsPromptCacheKey,
   type RenderedContent
@@ -55,7 +56,7 @@ function buildMessages(request: StreamRequest, withMarkers: boolean): Array<{ ro
   }
   shaped.forEach((message) => messages.push({
     role: message.role,
-    content: withMarkers ? renderCacheableContent(message) : message.content
+    content: withMarkers ? renderCacheableContent(message) : renderPlainOrMultimodalContent(message)
   }));
   return messages;
 }

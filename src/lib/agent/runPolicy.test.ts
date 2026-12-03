@@ -232,3 +232,26 @@ test('explicit remember and memory prompts keep the memory bundle enabled', () =
   const plainMemory = classifyTurnIntent({ prompt: 'remember that this repo uses pnpm', workspaceOpen: true });
   assert.equal(plainMemory.enabledBundles.has('memory'), true);
 });
+
+test('code_intel and apply_patch bundles auto-unlock cleanly for refactor/architecture/multi-file cues without bloating simple edits', () => {
+  const refactorIntent = classifyTurnIntent({
+    prompt: 'refactor extract auth helper and trace dependents across src/auth/session.ts and api/ai/chat.ts',
+    workspaceOpen: true
+  });
+  assert.equal(refactorIntent.enabledBundles.has('code_intel'), true);
+  assert.equal(refactorIntent.enabledBundles.has('apply_patch'), true);
+
+  const wireIntent = classifyTurnIntent({
+    prompt: 'wire the new settings endpoint in server.ts and client',
+    workspaceOpen: true
+  });
+  assert.equal(wireIntent.enabledBundles.has('code_intel'), true);
+  assert.equal(wireIntent.enabledBundles.has('apply_patch'), true);
+
+  const simpleEdit = classifyTurnIntent({
+    prompt: 'fix typo in src/App.tsx header text',
+    workspaceOpen: true
+  });
+  assert.equal(simpleEdit.enabledBundles.has('code_intel'), false);
+  assert.equal(simpleEdit.enabledBundles.has('apply_patch'), false);
+});

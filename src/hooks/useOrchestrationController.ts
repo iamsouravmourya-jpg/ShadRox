@@ -83,6 +83,26 @@ import type { ChatMessage, ExternalFileAttachment, PatchSet, RefineMode, Refined
 import { useAutonomyRun } from './useAutonomyRun';
 import type { useWorkspace } from './useWorkspace';
 
+const STATE_CHANGING_TOOL_NAMES = new Set([
+  'unlock_tools',
+  'run_command',
+  'preview_control',
+  'job_control',
+  'terminal_answer',
+  'write_file',
+  'edit_file',
+  'patch_lines',
+  'apply_patch',
+  'delete_file',
+  'rename_symbol'
+]);
+
+function hasStateChangingToolCall(text: string): boolean {
+  return parseToolBlocks(text).some((block) =>
+    block.calls.some((call) => STATE_CHANGING_TOOL_NAMES.has(call.name))
+  );
+}
+
 export interface UseOrchestrationControllerOptions {
   desktop: ShadRoxDesktopAPI | null;
   desktopBridge: (ShadRoxDesktopAPI & AutomationDesktopApi) | null;
@@ -752,6 +772,9 @@ export function useOrchestrationController({
     const recordAttempt = (record: AttemptRecord) => { turnAttempts.push(record); };
     let repairRoundSeq = DEFAULT_MAX_TOOL_ROUNDS + 100;
 
+    let cachedRoundBaseToolContext: WorkspaceToolContext | undefined = baseToolContext;
+    let toolContextStale = false;
+
     const streamOnce = async (loopMessages: ChatTurn[], round: number): Promise<{ text: string; error: string | null }> => {
       let roundText = '';
       let roundError: string | null = null;
@@ -764,10 +787,13 @@ export function useOrchestrationController({
         )));
       };
       try {
-        // Re-resolve the tool context every round so job_control, preview_inspect,
-        // terminal_*, and unlock_tools expansions appear on the very next round.
-        const roundBaseToolContext = getToolContextRef.current ? await getToolContextRef.current() : undefined;
-        const roundToolContext = buildRoundToolContext(roundBaseToolContext);
+        // Reuse the cached base tool context across read-only rounds; refresh only
+        // after unlock_tools or state-changing tool calls (jobs/preview/terminal/disk).
+        if (toolContextStale || cachedRoundBaseToolContext === undefined) {
+          cachedRoundBaseToolContext = getToolContextRef.current ? await getToolContextRef.current() : cachedRoundBaseToolContext;
+          toolContextStale = false;
+        }
+        const roundToolContext = buildRoundToolContext(cachedRoundBaseToolContext);
         const roundNativeTools = nativeToolDefinitions(Boolean(nativeWorkspaceId), roundToolContext);
 
         // BYOK fallback ladder for transient provider/rate-limit failures: try the
@@ -1160,6 +1186,7 @@ export function useOrchestrationController({
           onAttempt: recordAttempt,
           onUnlockTools: (unlocked) => {
             for (const bundle of unlocked) unlockedBundles.add(bundle);
+            toolContextStale = true;
           },
           loopContextBudgetChars: computeLoopContextBudgetChars(
             contextWindow,
@@ -1169,10 +1196,17 @@ export function useOrchestrationController({
           ),
           existingWorkspace: (workspace.workspace?.diskFileTree?.length ?? workspace.files.length) > 0,
           stream: streamOnce,
-          applyRoundPatches,
+          applyRoundPatches: async (roundText: string) => {
+            const visible = stripToolBlocks(roundText);
+            if (visible.trim()) toolContextStale = true;
+            await applyRoundPatches(roundText);
+          },
           onRound: (_round, text) => {
             const asked = parseToolBlocks(text).flatMap((block) => block.calls);
             if (asked.length === 0) return;
+            if (asked.some((call) => STATE_CHANGING_TOOL_NAMES.has(call.name))) {
+              toolContextStale = true;
+            }
             setMessages((previous) => previous.map((message) => (
               message.id === modelMessage.id
                 ? {
@@ -1510,6 +1544,8 @@ export function useOrchestrationController({
       const runPolicy = { mode: permissionMode };
       const runId = makeId('run');
       const requireFileMutation = milestoneCategory === 'file_mutation' && request.milestone.expectedFiles.length > 0;
+      let cachedAutonomyBaseCtx: WorkspaceToolContext | undefined = baseToolContext;
+      let autonomyContextStale = false;
       const outcome = await runAgentTurn({
           instruction,
           expectedFiles: request.milestone.expectedFiles,
@@ -1535,6 +1571,7 @@ export function useOrchestrationController({
                 ...loopInput,
                 onUnlockTools: (unlocked) => {
                   for (const bundle of unlocked) unlockedBundles.add(bundle);
+                  autonomyContextStale = true;
                 }
               }),
             extractPatches: (text) => extractUnifiedPatches(text, workspace.files),
@@ -1553,6 +1590,7 @@ export function useOrchestrationController({
               return buffered ? buffered.content : null;
             },
             writePatches: async (patches) => {
+              autonomyContextStale = true;
               const review: ReviewPatch[] = patches.map((patch) => ({
                 path: patch.path,
                 kind: patch.kind,
@@ -1566,15 +1604,18 @@ export function useOrchestrationController({
               let text = '';
               let error: string | null = null;
               try {
+                if (autonomyContextStale || cachedAutonomyBaseCtx === undefined) {
+                  cachedAutonomyBaseCtx = getToolContextRef.current ? await getToolContextRef.current() : cachedAutonomyBaseCtx;
+                  autonomyContextStale = false;
+                }
+                const roundNativeTools = nativeToolDefinitions(
+                  Boolean(nativeWorkspaceId),
+                  buildAutonomyToolContext(cachedAutonomyBaseCtx)
+                );
                 const attemptResult = await withCoordinatorBackoff(
                   async () => {
                     let roundText = '';
                     let streamErr: string | null = null;
-                    const roundBaseCtx = getToolContextRef.current ? await getToolContextRef.current() : undefined;
-                    const roundNativeTools = nativeToolDefinitions(
-                      Boolean(nativeWorkspaceId),
-                      buildAutonomyToolContext(roundBaseCtx)
-                    );
                     await streamChat({
                       provider: byok.activeProvider,
                       baseUrl: byok.baseUrl,
@@ -1611,6 +1652,9 @@ export function useOrchestrationController({
                 );
                 text = attemptResult.text;
                 error = attemptResult.error;
+                if (hasStateChangingToolCall(text)) {
+                  autonomyContextStale = true;
+                }
               } catch (cause) {
                 error = cause instanceof Error ? cause.message : String(cause);
               }
@@ -2354,6 +2398,9 @@ export function useOrchestrationController({
         chatDispatchLockRef.current = true;
         let toolLoopDone = false;
 
+        let cachedResumeBaseCtx: WorkspaceToolContext | undefined = baseToolContext;
+        let resumeContextStale = false;
+
         try {
           const loopResult = await runToolRounds({
             messages: toolLoopResume.messages,
@@ -2365,6 +2412,7 @@ export function useOrchestrationController({
             signal: controller.signal,
             onUnlockTools: (unlocked) => {
               for (const bundle of unlocked) unlockedBundles.add(bundle);
+              resumeContextStale = true;
             },
             loopContextBudgetChars: computeLoopContextBudgetChars(
               contextWindow,
@@ -2377,10 +2425,13 @@ export function useOrchestrationController({
               let roundError: string | null = null;
               let streamedVisible = '';
               try {
-                const roundBaseCtx = getToolContextRef.current ? await getToolContextRef.current() : undefined;
+                if (resumeContextStale || cachedResumeBaseCtx === undefined) {
+                  cachedResumeBaseCtx = getToolContextRef.current ? await getToolContextRef.current() : cachedResumeBaseCtx;
+                  resumeContextStale = false;
+                }
                 const roundNativeTools = nativeToolDefinitions(
                   Boolean(nativeWorkspaceId),
-                  buildResumeToolContext(roundBaseCtx)
+                  buildResumeToolContext(cachedResumeBaseCtx)
                 );
                 await streamChat({
                   provider: byok.activeProvider,
@@ -2437,12 +2488,16 @@ export function useOrchestrationController({
             applyRoundPatches: async (roundText: string) => {
               const visible = stripToolBlocks(roundText);
               if (visible.trim()) {
+                resumeContextStale = true;
                 await applyPatchesFromReply(messageId, visible, mode);
               }
             },
             onRound: (_round, text) => {
               const asked = parseToolBlocks(text).flatMap((block) => block.calls);
               if (asked.length === 0) return;
+              if (asked.some((call) => STATE_CHANGING_TOOL_NAMES.has(call.name))) {
+                resumeContextStale = true;
+              }
               setMessages((previous) => previous.map((message) => (
                 message.id === messageId
                   ? { ...message, toolActivity: asked.map((call) => ({ name: call.name, label: summarizeCall(call), ok: true, stage: 'planning' })) }

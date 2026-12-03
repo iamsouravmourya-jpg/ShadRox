@@ -97,3 +97,25 @@ test('per-file 3-strike circuit breaker nudges at 2, blocks at 3, ignores refusa
   assert.match(perFileFailureNudge('src/App.tsx'), /twice this turn/);
   assert.match(perFileFailureBlockMessage('src/App.tsx'), /3 consecutive failed edit/);
 });
+
+test('resetAfterWrite clears file failure streaks while preserving execute streaks (verify/test_changed)', () => {
+  const tracker = createFailureRepeatTracker();
+  tracker.note({ key: 'edit_file:a.ts', ok: false, error: 'not found', scope: 'file' });
+  tracker.note({ key: 'edit_file:a.ts', ok: false, error: 'not found', scope: 'file' });
+  tracker.note({ key: 'edit_file:a.ts', ok: false, error: 'not found', scope: 'file' });
+  assert.equal(tracker.isBlocked('edit_file:a.ts'), true);
+
+  tracker.note({ key: 'verify', ok: false, error: 'TS2322 boom', scope: 'execute' });
+  tracker.note({ key: 'verify', ok: false, error: 'TS2322 boom', scope: 'execute' });
+  assert.equal(tracker.isBlocked('verify'), false);
+
+  // An intervening unrelated file write resets file streaks but does not clear execute streaks.
+  tracker.resetAfterWrite();
+  assert.equal(tracker.isBlocked('edit_file:a.ts'), false, 'file streak cleared on write');
+  assert.equal(tracker.note({ key: 'verify', ok: false, error: 'TS2322 boom', scope: 'execute' }), 'block', 'execute streak survived until 3rd identical verify failure');
+  assert.equal(tracker.isBlocked('verify'), true);
+
+  // Full reset clears everything (e.g., when a targeted error changes or explicitly reset).
+  tracker.reset();
+  assert.equal(tracker.isBlocked('verify'), false);
+});

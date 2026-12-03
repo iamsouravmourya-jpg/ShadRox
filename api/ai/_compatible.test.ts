@@ -260,3 +260,32 @@ test('custom endpoint swaps max_tokens to max_completion_tokens on newer OpenAI-
   assert.ok(typeof captured[1].body.max_completion_tokens === 'number');
   assert.deepEqual(result.droppedFeatures, ['max_tokens->max_completion_tokens']);
 });
+
+test('custom endpoint serializes multimodal imageData into image_url content parts on plain and Claude endpoints', async () => {
+  const sampleImage = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const plain = await outbound(() => okWithUsage(), {
+    model: 'openai/gpt-4o',
+    messages: [{ role: 'user', content: 'inspect screenshot', imageData: sampleImage }]
+  });
+  assert.equal(plain.error, null);
+  const plainMsgs = plain.captured[0].body.messages as Array<{ role: string; content: unknown }>;
+  assert.deepEqual(plainMsgs[0].content, [
+    { type: 'text', text: 'inspect screenshot' },
+    { type: 'image_url', image_url: { url: sampleImage } }
+  ]);
+
+  const marked = await outbound(() => okWithUsage(), {
+    model: 'anthropic/claude-sonnet-4.5',
+    messages: [
+      { role: 'user', content: 'prior turn', imageData: sampleImage },
+      { role: 'assistant', content: 'looks clean' },
+      { role: 'user', content: 'next step' }
+    ]
+  });
+  assert.equal(marked.error, null);
+  const markedMsgs = marked.captured[0].body.messages as Array<{ role: string; content: unknown }>;
+  assert.deepEqual(markedMsgs[0].content, [
+    { type: 'text', text: 'prior turn' },
+    { type: 'image_url', image_url: { url: sampleImage } }
+  ]);
+});

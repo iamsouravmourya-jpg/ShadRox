@@ -27,9 +27,13 @@ function cacheShaped(request: StreamRequest): ChatMessage[] {
   return shapeStablePrefix(request.provider, request.model, request.messages).messages;
 }
 
+function isInlineSystemInstruction(message: ChatMessage): boolean {
+  return message.role === 'system' && !message.content.trimStart().startsWith('[WORKING MEMORY');
+}
+
 function buildSystemInstruction(request: StreamRequest, shaped: readonly ChatMessage[]): string {
   const inline = shaped
-    .filter((message) => message.role === 'system')
+    .filter(isInlineSystemInstruction)
     .map((message) => message.content);
   return [request.systemInstruction, ...inline]
     .filter((value): value is string => Boolean(value && value.trim()))
@@ -38,7 +42,7 @@ function buildSystemInstruction(request: StreamRequest, shaped: readonly ChatMes
 
 function buildContents(request: StreamRequest, shaped: readonly ChatMessage[]) {
   const entries = shaped
-    .filter((message) => message.role !== 'system')
+    .filter((message) => !isInlineSystemInstruction(message))
     .map((message) => ({
       role: message.role === 'assistant' ? 'model' : 'user',
       parts: [

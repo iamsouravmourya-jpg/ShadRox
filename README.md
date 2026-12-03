@@ -59,15 +59,15 @@ ShadRox is a native Electron desktop IDE that brings a CodeMirror 6 editor, BYOK
 |    +-------------------+---------------------------------------+  |- edit_file / patch_lines       |
 |                        | TERMINAL [Shell 1] [+]   Clear  Reset |  `- verify: 0 type errors        |
 |                        | $ npm test                            +----------------------------------+
-| (U)|                   | 2537 passed (0 failed)                | [Accept All / Reject] (Auto OFF) |
+| (U)|                   | All suites passed (0 failed)          | [Accept All / Reject] (Auto OFF) |
 |    |                   |                                       | [@] [Clip] [Img] [Wand]  [Send]  |
 +----+-------------------+---------------------------------------+----------------------------------+
   ^          ^                              ^                                     ^
   |          |                              |                                     |
 Rail:   Sidebar:                       Main Stage:                           Unified AI Panel:
-Code    Explorer / Quick Search /      CodeMirror 6 Split Tabs, Ctrl+K,      Searchable Models, Accept/Reject
-Preview Git SCM (Push/Pull/Sync/       Live Preview Pane, or Multi-Tab       Bar with Auto-Save, File &
-Search  Stage/Discard/AI Commit)       xterm.js + node-pty Dock              Image Paste / Attachments
+Code    Explorer (Noise-Filtered) /    CodeMirror 6 Split Tabs, Ctrl+K,      Searchable Models, Staged Diff
+Preview Search / Git SCM (Push/Pull/   Staged Diff Review Overlay, Live      Review Bar with Auto-Save, File &
+Search  Sync/Stage/Discard/AI Commit)  Preview, or Multi-Tab xterm + PTY     Image Paste / Attachments
 Git
 Account
 ```
@@ -75,10 +75,10 @@ Account
 ### Autonomous Agent & Security Execution Pipeline
 
 ```text
-  User Prompt (Text, @Mentions, External Files, Pasted Snippets, Image)
+  User Prompt (Text, @Mentions, External Files, Pasted Snippets, Image — dynamically budgeted up to model window)
          |
          v
-  [Intent Router: classifyTurnIntent]
+  [Intent Router: classifyTurnIntent + detectIntentToolBundles]
          |
          +--> Pure Conversational ("hi", thanks, Q&A) ---> Lightweight Context (<250 tok), 0 Tools
          |
@@ -89,20 +89,22 @@ Account
          +--------------------------------------------------------+
          |
          v
-  [toolLoop: Up to 16 Parallel Calls/Round]
-   |- Parallel Read & Code Intel: read_files (<=12), find_by_glob, semantic_search, get_dependents
-   |- Resilient Editing: strips accidental "N| " line prefixes; 2-fail -> unlocks clean write_file
-   |- Output Guardrails: 24k char balanced head+tail clip, structured error lift (file:line:col), .env* secret masking
-   '- On-Demand Tool Bundles: unlock_tools activates preview, git, code_intel, delete, memory, web
+  [toolLoop: Up to 16 Parallel Calls/Round + Native Tool Guidance + Working Memory]
+   |- Round-1 Pre-Unlock: detectIntentToolBundles enables preview, code_intel, apply_patch, git, jobs by intent
+   |- Parallel Read & Code Intel: read_files (<=12), find_files (**/* glob), find_by_glob, semantic_search, get_dependents
+   |- Resilient Editing: shiftNormalizedIndent, atomic multi-hunk edit_file.edits, bottom-to-top patch_lines,
+   |                     post-edit/patch OryTree dependent diagnostics, 2-fail -> unlocks fallback write_file
+   |- Prompt-Cache & Memory: [WORKING MEMORY] pinned at volatile tail (diagnostics-first); reads deduplicated on compaction
+   |- Output Guardrails: 24k balanced head+tail clip, TS/compiler error lift, config-scoped secret masking
+   '- Visual Preview Loop: preview_inspect screenshot forwards multimodal imageData straight into next turn
           |
           v
   [Electron Main-Process Safety & Audit Boundary]
-   |- Verified Atomic Writes: path-traversal/symlink block, Windows reserved device guard (CON/NUL)
+   |- Verified Atomic Writes & Staging: path-traversal/symlink block, Windows reserved device guard (CON/NUL), Auto-Save OFF staging
    |- Risk-Tiered Shell: READ / BUILD_TEST / INSTALL auto-run (up to 2 parallel terminals)
    |                     MUTATE / NETWORK -> consent dialog | DANGEROUS -> red warning dialog
    |- Persistent Agent PTY: one long-lived shell/folder (cd, venv/conda, nvm, env persist); interactive
-   |                       prompts answered via job_control send_input; Windows .cmd/.bat shims (pnpm/yarn/
-   |                       bun/vitest) spawn safely (no EINVAL)
+   |                       prompts answered via job_control send_input; Windows .cmd/.bat shims spawn cleanly (no EINVAL)
    |- Full Command Logs: 100% ANSI-stripped output spooled to .shadrox/logs/<job>.log (searchable by
    |                     job_control read_output range/query) + 200 KB in-memory ring + Ed25519 proof ledger
    '- Signed Audit Trail: Ed25519 command proof ledger (proof-ledgers/) + local flight recorder
@@ -112,13 +114,14 @@ Account
 
 ## Core Capabilities
 
-- **Unified Autonomous Agent (Zero Mode-Switching Friction)** — `classifyTurnIntent` automatically scales each turn: pure greetings run on a lightweight conversational path with zero tool schemas, read-only questions run in safe inspection mode, and build/fix requests enter the bounded agent tool loop.
-- **37 Native Tools + On-Demand Bundle Gatekeeper** — Up to `16` parallel tool calls per round across filesystem (`read_files`, `find_by_glob`, `patch_lines`), compiler code-intel (`go_to_definition`, `find_references`, `rename_symbol`, `get_dependents`), local BM25 `semantic_search`, `test_changed`, `git_diff`, `preview_inspect`, and `diff_review`.
-- **Accept/Reject Bar with Auto-Save** — Toggle **Auto-Save ON** to write verified edits directly to disk, or **OFF** to stage diffs in the Pending Changes bar above the chat composer and click **Accept All / Reject** per file or hunk.
-- **CodeMirror 6 + TypeScript 5.9 + Auto-Save** — Split editor groups, pinned/reorderable tabs, color-coded Explorer tree, go-to-definition (`F12`), find references (`Shift+F12`), rename (`F2`), quick fixes (`Ctrl+.`), inline AI diff edits (`Ctrl+K`), ghost-text FIM completions, and a persistent top-bar **Auto-Save** toggle (1.2s debounce).
-- **Full Git Source Control (`ScmPanel`)** — Stage/unstage individual files, **Stage All**, **Unstage All**, **Discard** unstaged changes cleanly, generate AI commit messages, commit, switch local branches, resolve merge conflicts, and run **Push**, **Pull**, or **Sync** against upstream remotes alongside GitHub repository creation/push.
-- **2-Terminal Parallel Command Execution & Live Preview** — Agents can run up to `2` safe commands concurrently across managed terminal/job sessions while keeping interactive user shells isolated. Embedded Preview detects static, Vite, Next.js, Nuxt, Astro, SvelteKit, Remix, and Python/Go/PHP/Java/.NET apps, tagging runtime errors with their active route pathname (e.g., `[Route: /dashboard]`).
-- **Focused Composer & Searchable Models** — Filter configured models instantly (`Search models...`), pin files/symbols with `@`, invoke workspace skills with `/`, paste images (`Ctrl+V`) or external files (`Paperclip`, up to 512 KB text / 10 MB image), auto-collapse `4000+`-char pastes into `.txt` chips, refine drafts (`Wand2`), and queue up to 5 follow-up messages mid-run.
+- **Unified Autonomous Agent & Intent Pre-Unlocking** — `classifyTurnIntent` scales each turn automatically (conversational `0`-tool fast path, read-only advisory inspection, or full execution), while `detectIntentToolBundles` pre-unlocks specialized tool bundles (`code_intel`, `apply_patch`, `preview`, `git`, `jobs`) on Round 1 alongside persistent `NATIVE_TOOL_NOTES` guidance.
+- **37 Native Tools + Prompt-Cache Working Memory** — Up to `16` parallel tool calls per round, backed by `[WORKING MEMORY]` pinned across compaction at the volatile tail (diagnostics/failures first so compiler errors never drop, without invalidating provider prefix hashes) and automatic deduplication of superseded file reads.
+- **Resilient Edits & OryTree Blast-Radius Diagnostics** — `edit_file` preserves disk indentation (`shiftNormalizedIndent`), supports atomic multi-hunk `edits`, unlocks `write_file` after repeat failures without blocking via `perFileTracker`, executes multiple `patch_lines` spans bottom-to-top per file to prevent line drift, and automatically runs diagnostics across touched files and downstream OryTree dependents.
+- **Staged Diff Review Overlay & Accept/Reject Bar** — Toggle **Auto-Save ON** to write verified edits directly to disk, or **OFF** to stage diffs in the Pending Changes bar above chat and inspect line-by-line additions/removals inside `StagedReviewOverlay` before clicking **Accept** or **Reject**.
+- **CodeMirror 6 + Explorer Noise Filter + TypeScript 5.9** — Split editor groups, pinned/reorderable tabs, Explorer noise toggle hiding lockfiles/`*.tsbuildinfo`/`next-env.d.ts`, go-to-definition (`F12`), find references (`Shift+F12`), atomic `rename_symbol` (`F2`), quick fixes (`Ctrl+.`), inline AI diff edits (`Ctrl+K`), and ghost-text FIM completions.
+- **Full Git Source Control (`ScmPanel`)** — Stage/unstage individual files, **Stage All**, **Unstage All**, **Discard** unstaged changes, generate AI commit messages (automatically excluding lockfiles and binaries from AI diffs), commit, switch branches, resolve merge conflicts, and **Push / Pull / Sync** alongside GitHub repo creation/push.
+- **2-Terminal Parallel Execution & Multimodal Live Preview** — Agents run up to `2` safe commands concurrently across managed PTYs/jobs while keeping user shells isolated. Embedded Preview detects static, Vite, Next.js, Nuxt, Astro, SvelteKit, Remix, Python, Go, PHP, Java, and .NET apps, tags runtime logs with route pathnames, and feeds `preview_inspect` screenshots back to multimodal models.
+- **High-Context Composer & Searchable Models** — Dynamic model-window budgeting supporting `100k–150k+` token prompts cleanly (`50k–150k+` context with code-aware token estimation), searchable model picker, `@` file/symbol pinning, `/` skills, image paste (`Ctrl+V`), external file attachments (up to 512 KB text / 10 MB image), auto-collapsed `4000+`-char pastes, draft refinement (`Wand2`), and 5-message mid-run queueing.
 
 ---
 
@@ -140,26 +143,26 @@ Base Tier-1 tools load immediately for execution turns; specialized bundles unlo
 | `list_directory` | Core (FS) | List folder entries with sizes (depth <= 3, respects `.gitignore`) |
 | `read_file` | Core (FS) | Read files in 400-line recommended chunks (`start_line`/`end_line`; `.env*` secrets masked) |
 | `read_files` | Core (FS) | Batch-read up to 12 files or line ranges in a single call |
-| `find_files` | Core (FS) | Fast path substring search across workspace files |
+| `find_files` | Core (FS) | Fast workspace path substring search via recursive `**/*` globbing |
 | `find_by_glob` | Core (FS) | Bounded workspace glob matching (e.g., `src/**/*.test.ts`), respecting `.gitignore` |
-| `search_text` | Core (FS) | Content search with automatic paraphrase-tolerant token ranking fallback |
-| `write_file` | Core (FS) | Create new files or rewrite existing files (guarded against accidental large erasures) |
-| `edit_file` | Core (FS) | Replace an exact unique snippet; strips accidental `N\| ` line prefixes; 2-fail unlocks `write_file` |
-| `patch_lines` | Core (FS) | Replace inclusive 1-based `[start_line, end_line]` lines with optional `expected_anchor` |
-| `apply_patch` | `apply_patch` | Atomically apply multi-file `{path, old, new}` hunks with rollback on error |
+| `search_text` | Core (FS) | Exact/regex content search with automatic single literal fallback on invalid regex |
+| `write_file` | Core (FS) | Create new files or rewrite existing files (erasure-guarded; unlocked after 2 failed edits) |
+| `edit_file` | Core (FS) | Replace an exact unique or indent-shifted snippet (`shiftNormalizedIndent`), or atomic multi-hunk `edits`, with OryTree dependent diagnostics |
+| `patch_lines` | Core (FS) | Replace inclusive 1-based `[start_line, end_line]` spans with trimmed `expected_anchor` and bottom-to-top per-file ordering |
+| `apply_patch` | `apply_patch` | Atomically apply multi-file `{path, old, new}` hunks with rollback on error + post-patch diagnostics |
 | `verify` | Core (Quality) | Run detected project checks (`typecheck`/`build`/`test`) and evaluate verification gates |
 | `test_changed` | Quality / Testing | Run tests scoped to the files modified this turn |
 | `problems` | Core (Diagnostics) | Inspect compiler diagnostics project-wide or for touched files |
 | `outline` | Core (Code) | List classes, functions, and symbol line numbers in a file |
-| `update_tasks` | Core (Workflow) | Track structured multi-step turn tasks (`pending`, `doing`, `done`, `blocked`) |
+| `update_tasks` | Core (Workflow) | Track structured multi-step turn tasks (`pending`, `doing`, `done`, `blocked`) in Working Memory |
 | `finish` | Core (Workflow) | Complete the turn with summary, touched files, and gate-enforced verification status |
-| `unlock_tools` | Core (Meta) | Dynamically unlock specialized tool categories on demand |
+| `unlock_tools` | Core (Meta) | Dynamically unlock specialized tool categories when not already pre-unlocked by intent |
 | `run_command` | Core (Exec) | Run shell commands in a persistent per-folder PTY (cd/venv/env persist) under risk-tier rules; `>120s` becomes a background job with a full on-disk log |
 | `job_control` | `jobs` | List jobs, read/search the full saved `.shadrox/logs` output (range/query), `send_input` to a running prompt, or stop a process tree |
 | `terminal_state` | `terminal` | Inspect active shell cwd, exit code, silence timer, and waiting-for-input state |
 | `terminal_answer` | `terminal` | Send an approved single-line reply to an interactive prompt waiting for input |
 | `preview_control` | `preview` | `start`, `stop`, `restart`, `reload`, or `status` for embedded preview and route-tagged logs |
-| `preview_inspect` | `preview` | Inspect/interact with localhost preview (`screenshot`, `console`, `network`, `dom`, `click`, `type`, `mobile` 375x812 check) |
+| `preview_inspect` | `preview` | Inspect/interact with localhost preview (`screenshot` with multimodal image attachment, `console`, `network`, `dom`, `click` with Pointer+Mouse dispatch, `type` supporting `<select>`/checkboxes, `mobile` 375x812 check) |
 | `git_state` | `git` | Inspect working-tree `git status` plus staged/unstaged diffs |
 | `git_diff` | `git` | Inspect diff for a single path without loading the whole repo diff |
 | `diff_review` | `git` | Read-only audit of working-tree diffs for secrets, debug prints, TODOs, and scope |
@@ -168,7 +171,7 @@ Base Tier-1 tools load immediately for execution turns; specialized bundles unlo
 | `memory_note` | `memory` | Append a verified project note (secrets refused) |
 | `find_references` | `code_intel` | Find TS/JS symbol references via the compiler language service |
 | `go_to_definition` | `code_intel` | Resolve symbol declaration file:line and snippet |
-| `rename_symbol` | `code_intel` | Compute an atomic multi-file rename edit set for a TS/JS symbol |
+| `rename_symbol` | `code_intel` | Verify and stage (`Auto-Save OFF`) or atomically commit multi-file TS/JS symbol renames |
 | `get_dependents` | `code_intel` | Compute downstream blast radius (`src -> dst` importers) via the import-anchored, memoized OryTree v2 graph |
 | `semantic_search` | `code_intel` | Search indexed workspace chunks with concept-synonym BM25 + optional embeddings |
 | `web_search` | `web` | Search public web documentation (results wrapped as untrusted data) |
@@ -210,8 +213,8 @@ Base Tier-1 tools load immediately for execution turns; specialized bundles unlo
 
 | Data Type | Destination | Notes |
 |---|---|---|
-| Project files & `.env*` secrets | Nowhere (stays on local disk) | No ShadRox cloud sync; `.env*` secret values are masked (`<set>`/`<empty>`) before context assembly |
-| Prompt + selected context | Your configured AI provider only | Compact **OryTree v2** repo map (import-anchored hybrid graph, query/active-file domain priority, auto-promoted arch domains, up to 25k tree files), explicitly read/`@`-attached files, rules (`SHADROX.md`, `AGENTS.md`, `.cursorrules`), dynamically budgeted to `contextWindow` (<= 120 messages) |
+| Project files & `.env*` secrets | Nowhere (stays on local disk) | No ShadRox cloud sync; `.env*` / config secrets and high-entropy tokens are masked (`<set>`/`<empty>`) without corrupting source code literals |
+| Prompt + selected context | Your configured AI provider only | Compact **OryTree v2** repo map (import-anchored hybrid graph, query/active-file domain priority, up to 25k tree files), explicitly read/`@`-attached files, rules (`SHADROX.md`, `AGENTS.md`, `.cursorrules`), dynamically budgeted to model `contextWindow` (supporting `100k–150k+` token prompts cleanly) |
 | Provider API key | Direct to your configured provider | Encrypted on desktop via OS `safeStorage`; never sent to ShadRox |
 | Account profile | Supabase (Auth only) | Email, name, avatar, version, platform — zero code or prompts |
 | Feedback submission | Maintainer's private Google Sheet | Triggered only when clicking **Send** in the Feedback drawer (`kind`, `message`, server timestamp) |
@@ -256,9 +259,9 @@ Requires **Node.js 22.12+**, npm, and Supabase env keys in `.env` (copy `.env.ex
 | `npm run dist:win` / `npm run dist:mac` | Package Windows NSIS installer or macOS DMG in `dist_desktop/` |
 
 ```text
-electron/    Main process: IPC, consent, command risk tiers, preview runtime, terminal PTY, MCP, proofs
-src/         React UI (components/, hooks/) and core engines (lib/agent/, lib/editor/, lib/history, etc.)
-api/         Local Express endpoints: ai/, byok/, github/, prompt/
+electron/    Main process: IPC, consent, command risk tiers, verify allowlist, preview runtime/inspect, PTY & job logs, MCP, proofs
+src/         React UI (components/, hooks/) and core engines (lib/agent/, lib/editor/, lib/stagedDiff, lib/generatedFiles, etc.)
+api/         Local Express endpoints: ai/, byok/, github/, prompt/ (dynamically budgeted up to model contextWindow)
 benchmark/   Model-free fixture cases for offline agent pipeline verification
 scripts/     Packaging (Bytenode/obfuscation), test runner, benchmark runner, proof verifier
 server.ts    Express server entry point (port 3000, CSRF loopback/origin checks)

@@ -217,5 +217,21 @@ test('handlePreviewInspect validates actions and refuses without the bridge', as
   assert.match(mobile.content, /div\.hero/);
   const missing = await wt.handlePreviewInspect('ws', { action: 'screenshot' });
   assert.equal(missing.ok, false);
+
+  (globalThis as unknown as Record<string, unknown>).window = {
+    shadroxDesktop: {
+      previewInspect: async (_id: string, request: { action: string }) => {
+        if (request.action === 'screenshot') {
+          return { ok: true, dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', width: 800, height: 600 };
+        }
+        return { ok: false, error: 'unsupported' };
+      }
+    }
+  };
+  const shot = await wt.handlePreviewInspect('ws', { action: 'screenshot' });
+  assert.equal(shot.ok, true);
+  assert.ok(shot.imageData?.startsWith('data:image/png;base64,'));
+  assert.match(shot.content, /800[x×]600/);
+
   (globalThis as unknown as Record<string, unknown>).window = { shadroxDesktop: null };
 });

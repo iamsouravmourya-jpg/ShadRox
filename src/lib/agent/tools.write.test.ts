@@ -291,7 +291,10 @@ test('edit_file safely matches unique multi-line indentation differences while r
     assert.equal(duplicateDisk.writes.length, 0);
   });
 
-  assert.equal(locateUniqueMatch('  const x = 1;\n', '    const x = 1;').status, 'not_found');
+  const singleLine = locateUniqueMatch('  const x = 1;\n', '    const x = 1;');
+  assert.equal(singleLine.status, 'found');
+  if (singleLine.status === 'found') assert.equal(singleLine.mode, 'indent-normalized');
+  assert.equal(locateUniqueMatch('  const x = 1;\n  const x = 1;\n', '    const x = 1;').status, 'ambiguous');
 });
 
 test('large existing file rewrite uses backupFile outside workspace and never writes shadrox-backups into disk', async () => {
@@ -703,4 +706,162 @@ test('verify detects monorepo package manifests in modified subdirectories when 
     assert.ok(ranCommands.some((cmd) => cmd.includes('frontend') && cmd.includes('typecheck')), `expected subdir verify command, got ${ranCommands.join(', ')}`);
   });
   resetTurns();
+});
+
+test('edit_file preserves disk indentation via shiftNormalizedIndent for both 1-line and multi-line indent-normalized matches', async () => {
+  const source = 'function run() {\n    const a = 1;\n    const b = 2;\n    return a + b;\n}\n';
+  const disk = diskStub({ 'src/shift.ts': source });
+  await withBridge(disk.bridge, async () => {
+    const single = await runTool('ws', {
+      name: 'edit_file',
+      args: {
+        path: 'src/shift.ts',
+        original: 'const a = 1;',
+        updated: 'const a = 10;'
+      }
+    });
+    assert.equal(single.ok, true);
+    assert.match(disk.files.get('src/shift.ts')?.content ?? '', /\n    const a = 10;\n/);
+
+    const multi = await runTool('ws', {
+      name: 'edit_file',
+      args: {
+        path: 'src/shift.ts',
+        original: '  const b = 2;\n  return a + b;',
+        updated: '  const b = 20;\n  return a * b;'
+      }
+    });
+    assert.equal(multi.ok, true);
+    assert.equal(
+      disk.files.get('src/shift.ts')?.content,
+      'function run() {\n    const a = 10;\n    const b = 20;\n    return a * b;\n}\n'
+    );
+  });
+});
+
+test('edit_file applies multi-hunk edits atomically and aborts cleanly if any hunk fails', async () => {
+  const source = 'export const alpha = 1;\nexport const beta = 2;\nexport const gamma = 3;\n';
+  const disk = diskStub({ 'src/multi.ts': source });
+  await withBridge(disk.bridge, async () => {
+    const failed = await runTool('ws', {
+      name: 'edit_file',
+      args: {
+        path: 'src/multi.ts',
+        edits: [
+          { original: 'export const alpha = 1;', updated: 'export const alpha = 10;' },
+          { original: 'export const missing = 999;', updated: 'export const missing = 0;' }
+        ]
+      }
+    });
+    assert.equal(failed.ok, false);
+    assert.match(failed.error ?? '', /Hunk 2:/);
+    assert.equal(disk.writes.length, 0, 'failed second hunk never partially writes first hunk');
+    assert.equal(disk.files.get('src/multi.ts')?.content, source);
+
+    const applied = await runTool('ws', {
+      name: 'edit_file',
+      args: {
+        path: 'src/multi.ts',
+        edits: [
+          { original: 'export const alpha = 1;', updated: 'export const alpha = 10;' },
+          { original: 'export const gamma = 3;', updated: 'export const gamma = 30;' }
+        ]
+      }
+    });
+    assert.equal(applied.ok, true);
+    assert.match(applied.content, /2 hunks/);
+    assert.equal(
+      disk.files.get('src/multi.ts')?.content,
+      'export const alpha = 10;\nexport const beta = 2;\nexport const gamma = 30;\n'
+    );
+  });
+});
+
+test('patch_lines ignores phantom trailing newline line count and matches whitespace-trimmed expected_anchor', async () => {
+  const disk = diskStub({ 'src/trail.ts': '  const one = 1;\n  const two = 2;\n' });
+  await withBridge(disk.bridge, async () => {
+    const oob = await runTool('ws', {
+      name: 'patch_lines',
+      args: { path: 'src/trail.ts', start_line: 3, end_line: 3, replacement: 'const three = 3;' }
+    });
+    assert.equal(oob.ok, false);
+    assert.match(oob.error ?? '', /has 2 line\(s\)/, 'trailing newline does not invent line 3');
+
+    const ok = await runTool('ws', {
+      name: 'patch_lines',
+      args: {
+        path: 'src/trail.ts',
+        start_line: 2,
+        end_line: 2,
+        expected_anchor: 'const two = 2;',
+        replacement: '  const two = 22;'
+      }
+    });
+    assert.equal(ok.ok, true);
+    assert.equal(disk.files.get('src/trail.ts')?.content, '  const one = 1;\n  const two = 22;\n');
+  });
+});
+
+test('edit_file checks downstream OryTree dependents and apply_patch reports clean compiler summary', async () => {
+  const { buildOryTree, clearRepoMapCache } = await import('./repoMap');
+  clearRepoMapCache();
+  await buildOryTree('', {
+    workspaceId: 'ws-ory-diag',
+    files: [
+      { name: 'src/core.ts', content: 'export function getValue() { return 1; }\n' },
+      { name: 'src/consumer.ts', content: "import { getValue } from './core';\nexport function getDoubled() { return getValue() * 2; }\n" }
+    ]
+  });
+
+  const files = new Map<string, { content: string; version: string }>([
+    ['src/core.ts', { content: 'export function getValue() { return 1; }\n', version: 'v1' }],
+    ['src/consumer.ts', { content: "import { getValue } from './core';\nexport function getDoubled() { return getValue() * 2; }\n", version: 'v1' }]
+  ]);
+  const diagnosticTargetCalls: Array<string[] | undefined> = [];
+  const bridge = {
+    readFile: async (_id: string, p: string) => {
+      const entry = files.get(p);
+      if (!entry) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return { name: p, content: entry.content, version: entry.version };
+    },
+    verifyChangeSet: async () => ({ ok: true, checked: 1, issues: [], skipped: [] }),
+    saveFiles: async (_id: string, targets: Array<{ name: string; content: string }>) => {
+      for (const t of targets) files.set(t.name, { content: t.content, version: 'v2' });
+      return { saved: targets.map((t) => t.name), errors: [] };
+    },
+    stageFiles: async (_id: string, targets: Array<{ name: string; content: string }>) => {
+      (bridge as { _staged?: Array<{ name: string; content: string }> })._staged = targets;
+      return { transactionId: 'tx-1' };
+    },
+    commitTransaction: async () => {
+      const staged = (bridge as { _staged?: Array<{ name: string; content: string }> })._staged ?? [];
+      for (const t of staged) files.set(t.name, { content: t.content, version: 'v3' });
+      return { saved: staged.map((t) => t.name), errors: [] };
+    },
+    diagnostics: async (_id: string, _overrides: unknown, targetPaths?: string[]) => {
+      diagnosticTargetCalls.push(targetPaths);
+      return { diagnostics: [], truncated: false };
+    }
+  };
+
+  try {
+    await withBridge(bridge, async () => {
+      const editRes = await runTool('ws-ory-diag', {
+        name: 'edit_file',
+        args: { path: 'src/core.ts', original: 'return 1;', updated: 'return 2;' }
+      });
+      assert.equal(editRes.ok, true);
+      assert.ok(diagnosticTargetCalls[0]?.includes('src/core.ts'));
+      assert.ok(diagnosticTargetCalls[0]?.includes('src/consumer.ts'), 'downstream dependent from OryTree is checked');
+
+      const patchRes = await runTool('ws-ory-diag', {
+        name: 'apply_patch',
+        args: { patches: [{ path: 'src/core.ts', old: 'return 2;', new: 'return 3;' }] }
+      });
+      assert.equal(patchRes.ok, true);
+      assert.match(patchRes.content, /No compiler problems in touched files after the patch\./);
+    });
+  } finally {
+    clearRepoMapCache();
+  }
 });

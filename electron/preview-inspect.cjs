@@ -77,7 +77,7 @@ function buildDomScript(selector) {
   })()`;
 }
 
-/** Click: explicitly dispatch a cancelable event, then wait two frames/paints. */
+/** Click: explicitly dispatch pointer + mouse sequence, then wait two frames/paints. */
 function buildClickScript(selector) {
   const sel = JSON.stringify(selector);
   return `(async () => {
@@ -86,7 +86,16 @@ function buildClickScript(selector) {
       if (!el) return { found: false };
       if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center' });
       const beforeUrl = String(window.location.href || '');
-      const event = new MouseEvent('click', { bubbles: true, cancelable: true, view: window });
+      const opts = { bubbles: true, cancelable: true, view: window };
+      if (typeof PointerEvent === 'function') {
+        el.dispatchEvent(new PointerEvent('pointerdown', opts));
+      }
+      el.dispatchEvent(new MouseEvent('mousedown', opts));
+      if (typeof PointerEvent === 'function') {
+        el.dispatchEvent(new PointerEvent('pointerup', opts));
+      }
+      el.dispatchEvent(new MouseEvent('mouseup', opts));
+      const event = new MouseEvent('click', opts);
       const dispatched = el.dispatchEvent(event);
       const defaultPrevented = event.defaultPrevented === true;
       const paintWaited = await new Promise((resolve, reject) => {
@@ -110,9 +119,9 @@ function buildClickScript(selector) {
 }
 
 /**
- * Type: native value setter (React-compatible) + input/change events for
- * form controls, textContent + input event for contenteditable. The text is
- * JSON-stringified so it can never terminate the script.
+ * Type: native value/checked setter (React-compatible) + input/change events for
+ * form controls (input, textarea, select, checkbox/radio, contenteditable). The
+ * text is JSON-stringified so it can never terminate the script.
  */
 function buildTypeScript(selector, text) {
   const sel = JSON.stringify(selector);
@@ -122,6 +131,32 @@ function buildTypeScript(selector, text) {
       const el = document.querySelector(${sel});
       if (!el) return { found: false };
       const tag = el.tagName ? el.tagName.toLowerCase() : '';
+      if (tag === 'input' && (el.type === 'checkbox' || el.type === 'radio')) {
+        const lower = String(${value}).trim().toLowerCase();
+        const wantChecked = lower === 'false' || lower === '0' || lower === 'no' || lower === 'off' || lower === 'unchecked' ? false : true;
+        if (Boolean(el.checked) !== wantChecked) {
+          if (typeof el.click === 'function') {
+            el.click();
+          } else {
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'checked')?.set;
+            if (setter) setter.call(el, wantChecked); else el.checked = wantChecked;
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        }
+        return { found: true, typed: true, tag };
+      }
+      if (tag === 'select') {
+        const rawVal = String(${value});
+        const options = Array.prototype.slice.call(el.options || []);
+        const match = options.find((opt) => opt.value === rawVal) || options.find((opt) => String(opt.text || '').trim() === rawVal.trim());
+        const nextVal = match ? match.value : rawVal;
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value')?.set;
+        if (setter) setter.call(el, nextVal); else el.value = nextVal;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return { found: true, typed: Boolean(match) || el.value === nextVal, tag };
+      }
       if (tag === 'input' || tag === 'textarea') {
         const proto = tag === 'input' ? window.HTMLInputElement.prototype : window.HTMLTextAreaElement.prototype;
         const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
@@ -135,7 +170,7 @@ function buildTypeScript(selector, text) {
         el.dispatchEvent(new Event('input', { bubbles: true }));
         return { found: true, typed: true, tag };
       }
-      return { found: true, typed: false, error: 'Element is not an input, textarea or contenteditable.' };
+      return { found: true, typed: false, error: 'Element is not an input, textarea, select, or contenteditable.' };
     } catch (error) {
       return { found: false, error: String(error && error.message || error) };
     }
@@ -678,21 +713,22 @@ function registerPreviewInspect({ ipcMain, app, BrowserWindow, nativeImage, getW
         return { ok: true, errors: buffers.networkErrors(), previewRunId: buffers.previewRunId ?? 1 };
       }
 
-      const frame = action === 'mobile'
-        ? await waitForPreviewFrame(win, workspaceId)
-        : findPreviewFrame(win, workspaceId);
+      const knownFrameActions = new Set(['screenshot', 'get_dom', 'click', 'type', 'mobile']);
+      if (!knownFrameActions.has(action)) {
+        return { ok: false, error: `Unknown preview inspect action "${clipText(action, 60)}".` };
+      }
+
+      const projectOrigin = projectOriginFor(workspaceId);
+      if (hasProjectOriginProvider && !projectOrigin) {
+        return {
+          ok: false,
+          code: 'NO_PROJECT_PREVIEW_RUNNING',
+          error: 'NO_PROJECT_PREVIEW_RUNNING: no project dev server is running for this workspace, so there is nothing to inspect. Start the project preview first (preview_control start), then retry. External/foreign tabs are never inspected.'
+        };
+      }
+
+      const frame = await waitForPreviewFrame(win, workspaceId);
       if (!frame) {
-        // Strict project-port isolation: when the provider reports no managed dev
-        // server, never fall back to a random/external tab — fail closed with a
-        // structured code the agent can act on.
-        const projectOrigin = projectOriginFor(workspaceId);
-        if (hasProjectOriginProvider && !projectOrigin) {
-          return {
-            ok: false,
-            code: 'NO_PROJECT_PREVIEW_RUNNING',
-            error: 'NO_PROJECT_PREVIEW_RUNNING: no project dev server is running for this workspace, so there is nothing to inspect. Start the project preview first (preview_control start), then retry. External/foreign tabs are never inspected.'
-          };
-        }
         return { ok: false, code: 'PREVIEW_FRAME_NOT_OPEN', error: action === 'mobile'
           ? 'Mobile frame failed: the preview pane for this workspace is not open. Start the preview first, then inspect it.'
           : 'The preview pane for this workspace is not open. Start the preview first, then inspect it.' };

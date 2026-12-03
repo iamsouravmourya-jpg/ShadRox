@@ -1,10 +1,12 @@
+import { isProtectedAgentWritePath } from '../agents/applyPolicy';
 import { getDesktopBridge, type ShadRoxDesktopAPI, type WorkspaceTextEdit } from '../desktop';
 import { relativeToRoot } from '../diagnostics';
 import { groupEditsByFile, planFileEdits } from '../editor/edits';
 import type { MapInputFile } from '../repoMap';
 import { buildOryTree, dependentsFromGraph, getCachedOryGraph } from './repoMap';
 import { mapCandidates } from '../repoMap';
-import { getPendingChange } from './pendingChanges';
+import { getPendingChange, isAutoSaveEnabled, listPendingOverrides, stagePendingChange } from './pendingChanges';
+import { placeholderDiagnostics } from './placeholderLint';
 import { enumerateWorkspaceFiles } from './semanticIndex';
 import type { ToolDefinition, ToolOutcome } from './tools';
 
@@ -16,11 +18,9 @@ import type { ToolDefinition, ToolOutcome } from './tools';
  * (electron/ts-service.cjs, TypeScript compiler API) and the desktop bridge
  * exposes it as definition/references/rename/workspaceSymbols. This module is
  * the agent-facing half: it resolves a symbol or a 1-based file:line into the
- * 0-based position the service wants, calls the real service, and formats
- * honest results. Nothing is guessed: a non-TS/JS file gets an explicit
- * "not supported yet", and a rename returns a multi-file EDIT SET (full new
- * contents + pinned versions + positioned hunks) that the host applies
- * atomically — this tool never writes to disk itself.
+ * 0-based position the service wants, calls the real service, validates with
+ * verifyChangeSet + placeholderDiagnostics, and atomically stages or commits
+ * renames directly.
  */
 
 const TS_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
@@ -265,7 +265,7 @@ export async function handleGoToDefinition(workspaceId: string, args: Record<str
 }
 
 /* ------------------------------------------------------------------ *
- * rename_symbol — produces an atomic multi-file edit SET, writes nothing.
+ * rename_symbol — verifies and atomically stages/commits all renames.
  * ------------------------------------------------------------------ */
 
 export interface RenameEditSet {
@@ -297,7 +297,15 @@ export async function handleRenameSymbol(workspaceId: string, args: Record<strin
     const read = await readEffective(desktop, workspaceId, file);
     const position = declarationPosition(read.content, symbol);
     if (!position) return refusal(`Symbol "${symbol}" does not occur in ${file}. Read the file and check the exact name.`);
-    const result = await desktop.rename(workspaceId, file, position.line, position.character, newName);
+    const overrides = listPendingOverrides(workspaceId);
+    const result = await desktop.rename(
+      workspaceId,
+      file,
+      position.line,
+      position.character,
+      newName,
+      overrides.length > 0 ? overrides : undefined
+    );
     if (!result.canRename) {
       return { ok: false, content: '', error: result.reason ?? 'The language service refused this rename.', refused: true };
     }
@@ -307,57 +315,145 @@ export async function handleRenameSymbol(workspaceId: string, args: Record<strin
     // is dropped rather than guessed at.
     const relativeEdits: WorkspaceTextEdit[] = [];
     for (const edit of result.edits) {
-      const path = relativeToRoot(workspaceRoot, edit.file);
-      if (!path) continue;
-      relativeEdits.push({ ...edit, file: path.replace(/\\/g, '/') });
+      const relPath = relativeToRoot(workspaceRoot, edit.file);
+      if (!relPath) continue;
+      relativeEdits.push({ ...edit, file: relPath.replace(/\\/g, '/') });
     }
     if (relativeEdits.length === 0) return { ok: false, content: '', error: 'Every rename target resolved outside the workspace root; nothing was produced.' };
 
-    // Read every touched file at its current version, then compute full new
-    // contents with the same back-to-front applier the editor uses.
-    const contents = new Map<string, { content: string; version: string }>();
-    for (const path of groupEditsByFile(relativeEdits).keys()) {
-      try {
-        const current = await desktop.readFile(workspaceId, path);
-        contents.set(path.toLowerCase(), { content: current.content, version: current.version });
-      } catch {
-        return { ok: false, content: '', error: `Could not read rename target ${path}; the edit set would be incomplete, so none was produced.` };
+    const groupedTargets = [...groupEditsByFile(relativeEdits).keys()];
+    for (const targetPath of groupedTargets) {
+      if (isProtectedAgentWritePath(targetPath)) {
+        return refusal(`${targetPath}: agent edits to plugin and automation manifests are blocked. NOTHING was written.`);
       }
     }
-    const planned = planFileEdits(relativeEdits, (path) => contents.get(path.toLowerCase())?.content ?? null);
-    const files = planned.map((plan) => ({
-      path: plan.file,
-      expectedVersion: contents.get(plan.file.toLowerCase())?.version ?? '',
-      content: plan.content
-    }));
-    const editSet: RenameEditSet = {
-      kind: 'shadrox-edit-set',
-      tool: 'rename_symbol',
-      symbol,
-      newName,
-      files,
-      edits: relativeEdits.map((edit) => ({
-        path: edit.file,
-        line: edit.line,
-        character: edit.character,
-        endLine: edit.endLine,
-        endCharacter: edit.endCharacter,
-        newText: edit.newText
-      })),
-      apply: 'Apply atomically: stageFiles + commitTransaction (or saveFiles with each expectedVersion). Nothing was written by this tool.'
+
+    // Read every touched file from pending buffer or disk, then compute full
+    // new contents back-to-front.
+    const contents = new Map<string, { content: string; version: string }>();
+    for (const targetPath of groupedTargets) {
+      try {
+        const current = await readEffective(desktop, workspaceId, targetPath);
+        contents.set(targetPath.toLowerCase(), { content: current.content, version: current.version });
+      } catch {
+        return { ok: false, content: '', error: `Could not read rename target ${targetPath}; NOTHING was written.` };
+      }
+    }
+    const planned = planFileEdits(relativeEdits, (targetPath) => contents.get(targetPath.toLowerCase())?.content ?? null);
+    const writes = planned
+      .map((plan) => ({
+        path: plan.file,
+        expectedVersion: contents.get(plan.file.toLowerCase())?.version ?? '',
+        content: plan.content
+      }))
+      .filter((entry) => entry.content !== (contents.get(entry.path.toLowerCase())?.content ?? null));
+
+    if (writes.length === 0) {
+      return { ok: true, content: 'Rename produced no changes — nothing to apply.' };
+    }
+
+    if (typeof desktop.verifyChangeSet === 'function') {
+      try {
+        const verdict = await desktop.verifyChangeSet(
+          workspaceId,
+          writes.map((w) => ({ path: w.path, content: w.content }))
+        );
+        if (!verdict.ok) {
+          const issue = verdict.issues.find((entry) => entry.severity === 'error') ?? verdict.issues[0];
+          return {
+            ok: false,
+            content: '',
+            error: issue ? `Not written — ${issue.path}:${issue.line + 1} ${issue.message}` : 'Not written — the rename failed pre-apply verification.'
+          };
+        }
+      } catch (error) {
+        return {
+          ok: false,
+          content: '',
+          error: `Not written — the rename could not be verified: ${error instanceof Error ? error.message : String(error)}`
+        };
+      }
+    }
+
+    const prePlaceholderIssues = writes.flatMap((w) => placeholderDiagnostics(w.path, w.content));
+    if (prePlaceholderIssues.length > 0) {
+      const first = prePlaceholderIssues[0];
+      return {
+        ok: false,
+        content: '',
+        error: `Not written — ${first.path}:${first.line} ${first.message} (${prePlaceholderIssues.length} placeholder issue(s) found; NOTHING was written).`
+      };
+    }
+
+    const changedPaths = writes.map((w) => w.path);
+    let summary: string;
+    if (!isAutoSaveEnabled(workspaceId)) {
+      for (const write of writes) {
+        const prev = contents.get(write.path.toLowerCase());
+        stagePendingChange(workspaceId, {
+          path: write.path,
+          content: write.content,
+          originalContent: prev?.content ?? null,
+          originalVersion: prev?.version && prev.version !== 'staged' ? prev.version : null,
+          created: false
+        });
+      }
+      summary = `Renamed "${symbol}" → "${newName}" across ${writes.length} file(s) (${relativeEdits.length} edit(s)) — staged pending review (Auto-Save OFF): ${changedPaths.join(', ')}.`;
+    } else if (typeof desktop.stageFiles === 'function' && typeof desktop.commitTransaction === 'function') {
+      const staged = await desktop.stageFiles(
+        workspaceId,
+        writes.map((w) => ({
+          name: w.path,
+          content: w.content,
+          expectedVersion: w.expectedVersion && w.expectedVersion !== 'staged' ? w.expectedVersion : null
+        }))
+      );
+      const committed = await desktop.commitTransaction(workspaceId, staged.transactionId);
+      if (committed.errors.length > 0 || committed.saved.length !== writes.length) {
+        const message = committed.errors[0]?.message ?? 'the commit returned no confirmation';
+        const rollback = committed.rolledBack
+          ? ' The partial write was rolled back; every file is at its pre-rename content.'
+          : committed.rollbackErrors && committed.rollbackErrors.length > 0
+            ? ` ROLLBACK INCOMPLETE: ${committed.rollbackErrors.map((e) => `${e.name}: ${e.message}`).join('; ')}.`
+            : '';
+        return { ok: false, content: '', error: `rename_symbol was not committed: ${message}.${rollback}` };
+      }
+      summary = `Renamed "${symbol}" → "${newName}" atomically across ${writes.length} file(s) (${relativeEdits.length} edit(s)): ${changedPaths.join(', ')}.`;
+    } else {
+      const saved = await desktop.saveFiles(
+        workspaceId,
+        writes.map((w) => ({
+          name: w.path,
+          content: w.content,
+          expectedVersion: w.expectedVersion && w.expectedVersion !== 'staged' ? w.expectedVersion : null
+        }))
+      );
+      if (saved.errors.length > 0 || saved.saved.length !== writes.length) {
+        const message = saved.errors[0]?.message ?? 'the save returned no confirmation';
+        return { ok: false, content: '', error: `rename_symbol was not saved: ${message}.` };
+      }
+      summary = `Renamed "${symbol}" → "${newName}" across ${writes.length} file(s) (${relativeEdits.length} edit(s)): ${changedPaths.join(', ')}.`;
+    }
+
+    if (typeof desktop.diagnostics === 'function') {
+      try {
+        const nextOverrides = listPendingOverrides(workspaceId);
+        const diagnostics = await desktop.diagnostics(workspaceId, nextOverrides.length > 0 ? nextOverrides : undefined, changedPaths);
+        const errors = diagnostics.diagnostics.filter((entry) => entry.severity === 'error');
+        summary += errors.length > 0
+          ? `\nDiagnostics after patch (${errors.length} error(s)):\n${errors.slice(0, 10).map((entry) => `  ${entry.file}:${entry.line + 1} ${entry.message}`).join('\n')}`
+          : '\nNo compiler problems in touched files after the rename.';
+      } catch {
+        /* diagnostics are a bonus */
+      }
+    }
+
+    return {
+      ok: true,
+      content: clip(summary),
+      changedFiles: writes.length,
+      changedPaths
     };
-    const json = JSON.stringify(editSet);
-    const summary = `Rename "${symbol}" → "${newName}": ${files.length} file(s), ${relativeEdits.length} edit(s). The edit set below is NOT applied — apply it atomically (version-pinned) or discard it.`;
-    if (json.length <= MAX_OUTPUT_CHARS) {
-      return { ok: true, content: `${summary}\n\`\`\`shadrox:edit-set\n${json}\n\`\`\`` };
-    }
-    // Too many files for full contents in one result: the positioned hunks are
-    // still a complete, applicable set — say so honestly instead of truncating.
-    const lean = JSON.stringify({ ...editSet, files: files.map((entry) => ({ path: entry.path, expectedVersion: entry.expectedVersion })) });
-    if (lean.length <= MAX_OUTPUT_CHARS) {
-      return { ok: true, content: `${summary}\nFull contents exceed the output cap; apply the positioned edits (0-based spans, back-to-front per file) atomically.\n\`\`\`shadrox:edit-set\n${lean}\n\`\`\`` };
-    }
-    return { ok: false, content: '', error: `The rename touches ${files.length} files — too many for one bounded result. Rename in narrower scopes (per directory) instead.` };
   } catch (error) {
     return { ok: false, content: '', error: error instanceof Error ? error.message : String(error) };
   }
@@ -455,7 +551,7 @@ export const CODE_INTEL_TOOLS: ToolDefinition[] = [
   },
   {
     name: 'rename_symbol',
-    description: 'Compute an atomic multi-file EDIT SET to rename a TS/JS symbol across references.',
+    description: 'Rename a TS/JS symbol atomically across all references on disk (or staged review when Auto-Save is OFF).',
     parameters: 'file: string, symbol: string, newName: string'
   },
   {

@@ -19,6 +19,9 @@ const files: Record<string, { content: string; version: string }> = {
   'src/b.ts': { content: B_CONTENT, version: 'hash-b' }
 };
 const writeAttempts: string[] = [];
+const committedWrites: Array<{ name: string; content: string; expectedVersion: string | null }> = [];
+let verifyOk = true;
+let stagedTxEntries: Array<{ name: string; content: string; expectedVersion: string | null }> = [];
 let renameResult: unknown = {
   canRename: true,
   displayName: 'greet',
@@ -37,10 +40,30 @@ const fakeBridge = {
     if (!file) throw new Error(`not found: ${path}`);
     return { name: path, content: file.content, version: file.version };
   },
-  saveFiles: async (_id: string, targets: Array<{ name: string }>) => {
-    writeAttempts.push(...targets.map((entry) => entry.name));
-    return { saved: [], errors: [] };
+  verifyChangeSet: async () =>
+    verifyOk
+      ? { ok: true, checked: 2, issues: [], skipped: [] }
+      : { ok: false, checked: 2, issues: [{ path: 'src/a.ts', line: 0, severity: 'error', message: 'broken syntax' }], skipped: [] },
+  stageFiles: async (_id: string, targets: Array<{ name: string; content: string; expectedVersion: string | null }>) => {
+    stagedTxEntries = targets;
+    return { transactionId: 'tx-rename-1' };
   },
+  commitTransaction: async () => {
+    for (const entry of stagedTxEntries) {
+      committedWrites.push(entry);
+      writeAttempts.push(entry.name);
+      files[entry.name] = { content: entry.content, version: 'hash-next' };
+    }
+    return { saved: stagedTxEntries.map((entry) => entry.name), errors: [] };
+  },
+  saveFiles: async (_id: string, targets: Array<{ name: string; content: string; expectedVersion: string | null }>) => {
+    for (const entry of targets) {
+      writeAttempts.push(entry.name);
+      files[entry.name] = { content: entry.content, version: 'hash-next' };
+    }
+    return { saved: targets.map((entry) => entry.name), errors: [] };
+  },
+  diagnostics: async () => ({ diagnostics: [], truncated: false }),
   workspaceSymbols: async (_id: string, query: string) =>
     query === 'greet' ? [{ name: 'greet', kind: 'function', file: '/proj/src/a.ts', line: 0, character: 16 }] : [],
   references: async (_id: string, path: string, line: number, character: number) => {
@@ -61,12 +84,6 @@ const fakeBridge = {
 
 const ci = await import('./codeIntel');
 ci.setCodeIntelRoot('/proj');
-
-function editSetFrom(content: string): { kind: string; files: Array<{ path: string; expectedVersion: string; content: string }>; edits: Array<{ path: string; line: number; character: number; endLine: number; endCharacter: number; newText: string }> } {
-  const match = /```shadrox:edit-set\n([\s\S]*?)\n```/.exec(content);
-  assert.ok(match, 'expected a shadrox:edit-set fence');
-  return JSON.parse(match[1]);
-}
 
 test('non-TS files are refused honestly, never guessed', async () => {
   const refs = await ci.handleFindReferences('ws', { file: 'main.py', line: 1 });
@@ -106,17 +123,46 @@ test('go_to_definition returns the definition with a snippet', async () => {
   assert.equal(noArgs.refused, true);
 });
 
-test('rename_symbol produces a version-pinned atomic edit SET and writes nothing', async () => {
+test('rename_symbol verifies, atomically commits multi-file renames, and supports Auto-Save OFF staging', async () => {
+  const pc = await import('./pendingChanges');
+  files['src/a.ts'] = { content: A_CONTENT, version: 'hash-a' };
+  files['src/b.ts'] = { content: B_CONTENT, version: 'hash-b' };
+  writeAttempts.length = 0;
+  committedWrites.length = 0;
+
+  // Verification failure aborts before touching disk.
+  verifyOk = false;
+  const blocked = await ci.handleRenameSymbol('ws', { file: 'src/a.ts', symbol: 'greet', newName: 'salute' });
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.error ?? '', /Not written/);
+  assert.equal(writeAttempts.length, 0);
+  verifyOk = true;
+
+  // Auto-Save OFF stages changes into pendingChanges without writing disk.
+  pc.clearWorkspacePendingChanges('ws-rename-stage');
+  pc.setWorkspaceAutoSave('ws-rename-stage', false);
+  try {
+    const stagedResult = await ci.handleRenameSymbol('ws-rename-stage', { file: 'src/a.ts', symbol: 'greet', newName: 'salute' });
+    assert.equal(stagedResult.ok, true);
+    assert.match(stagedResult.content, /staged pending review/);
+    assert.equal(writeAttempts.length, 0);
+    assert.equal(pc.listPendingChanges('ws-rename-stage').length, 2);
+  } finally {
+    pc.clearWorkspacePendingChanges('ws-rename-stage');
+    pc.setWorkspaceAutoSave('ws-rename-stage', true);
+  }
+
+  // Auto-Save ON commits atomically via stageFiles/commitTransaction and runs clean diagnostics.
   const result = await ci.handleRenameSymbol('ws', { file: 'src/a.ts', symbol: 'greet', newName: 'salute' });
   assert.equal(result.ok, true);
-  assert.equal(writeAttempts.length, 0); // the tool never writes
   assert.deepEqual(renameCalls.at(-1), { path: 'src/a.ts', line: 0, character: 16, newName: 'salute' });
+  assert.equal(result.changedFiles, 2);
+  assert.deepEqual(result.changedPaths, ['src/a.ts', 'src/b.ts']);
+  assert.match(result.content, /atomically across/);
+  assert.match(result.content, /No compiler problems in touched files after the rename/);
 
-  const set = editSetFrom(result.content);
-  assert.equal(set.kind, 'shadrox-edit-set');
-  assert.equal(set.files.length, 2);
-  const a = set.files.find((file) => file.path === 'src/a.ts');
-  const b = set.files.find((file) => file.path === 'src/b.ts');
+  const a = committedWrites.find((w) => w.name === 'src/a.ts');
+  const b = committedWrites.find((w) => w.name === 'src/b.ts');
   assert.ok(a && b);
   assert.equal(a.expectedVersion, 'hash-a');
   assert.equal(b.expectedVersion, 'hash-b');
@@ -124,26 +170,10 @@ test('rename_symbol produces a version-pinned atomic edit SET and writes nothing
   assert.ok(!a.content.includes('greet'));
   assert.ok(b.content.includes("import { salute } from './a';"));
   assert.ok(b.content.includes("const x = salute('world');"));
-  assert.equal(set.edits.length, 3);
-  assert.ok(set.edits.every((edit) => edit.newText === 'salute' && edit.line >= 0));
 
-  // Applying the positioned hunks back-to-front reproduces the full contents.
-  const applySpans = (before: string, spans: typeof set.edits) => {
-    const lines = before.split('\n');
-    const offsets: number[] = [];
-    let total = 0;
-    for (const line of lines) { offsets.push(total); total += line.length + 1; }
-    const sorted = [...spans].sort((left, right) => (right.line - left.line) || (right.character - left.character));
-    let out = before;
-    for (const span of sorted) {
-      const start = offsets[span.line] + span.character;
-      const end = offsets[span.endLine] + span.endCharacter;
-      out = out.slice(0, start) + span.newText + out.slice(end);
-    }
-    return out;
-  };
-  assert.equal(applySpans(A_CONTENT, set.edits.filter((edit) => edit.path === 'src/a.ts')), a.content);
-  assert.equal(applySpans(B_CONTENT, set.edits.filter((edit) => edit.path === 'src/b.ts')), b.content);
+  // Restore fixtures for subsequent tests.
+  files['src/a.ts'] = { content: A_CONTENT, version: 'hash-a' };
+  files['src/b.ts'] = { content: B_CONTENT, version: 'hash-b' };
 });
 
 test('rename_symbol validates names and reports service refusals', async () => {

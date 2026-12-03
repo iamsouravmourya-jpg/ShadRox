@@ -173,12 +173,12 @@ const BUNDLE_RULES: Array<[ToolBundleCategory, RegExp]> = [
   ['delete', /\b(?:delete|remove|rm|unlink|drop\s+file)\b/i],
   ['web', /\b(?:web|search\s+(?:online|web|google|docs)|internet|url|https?:\/\/|fetch|documentation|mdn|npm\s+package|latest\s+version)\b/i],
   ['memory', MEMORY_INTENT_RE],
-  ['code_intel', /\b(?:references?|usages?|definition|go\s+to\s+def|rename\s+symbol|semantic\s+search|callers|where\s+is\s+\S+\s+used|refactor)\b/i],
+  ['code_intel', /\b(?:references?|usages?|definition|go\s+to\s+def|rename\s+symbol|semantic\s+search|callers|where\s+is\s+\S+\s+used|refactor|symbols?|signatures?|dependents?|dependencies|architecture|trace|audit|extract|split|decompose|wire)\b/i],
   ['review', /\b(?:diff\s*review|code\s*review|review\s+(?:my|the|this)\s+(?:diff|changes)|audit\s+diff)\b/i],
   ['jobs', /\b(?:background\s+job|jobs|job_control|running\s+server|dev\s+server|port\s+already\s+in\s+use|eaddrinuse|kill\s+server)\b/i],
   ['terminal', /\b(?:terminal|pty|stdin|waiting\s+for\s+input|interactive\s+prompt|answer\s+prompt)\b/i],
   ['interaction', INTERACTION_INTENT_RE],
-  ['apply_patch', /\b(?:multi[-\s]?file|across\s+files|refactor|migrate|patch|apply_patch|full[-\s]?stack|end[-\s]?to[-\s]?end)\b/i],
+  ['apply_patch', /\b(?:multi[-\s]?file|across\s+files|refactor|migrate|patch|apply_patch|full[-\s]?stack|end[-\s]?to[-\s]?end|rename|wire|extract|split|decompose)\b|\b(?:frontend|client).*(?:backend|server|api)|\b(?:backend|server|api).*(?:frontend|client)/i],
   ['mcp', /\b(?:mcp|external\s+tool|connector|plugin)\b/i]
 ];
 
@@ -269,8 +269,15 @@ export function detectIntentToolBundles(input: TurnIntentInput): Set<ToolBundleC
   if (input.previewActive) bundles.add('preview');
   if ((input.activeJobCount ?? 0) > 0) bundles.add('jobs');
   if (input.terminalAwaitingInput) bundles.add('terminal');
-  const multiCue = Boolean(input.multiFileSignal) || hasMultiDirectoryOrModuleCue(prompt);
-  if (multiCue) bundles.add('apply_patch');
+  if ((input.pinnedSymbols?.length ?? 0) > 0) bundles.add('code_intel');
+  const multiCue =
+    Boolean(input.multiFileSignal) ||
+    (input.attachedFiles?.length ?? 0) > 1 ||
+    hasMultiDirectoryOrModuleCue(prompt);
+  if (multiCue) {
+    bundles.add('apply_patch');
+    bundles.add('code_intel');
+  }
 
   for (const [bundle, pattern] of BUNDLE_RULES) {
     if (!pattern.test(prompt)) continue;

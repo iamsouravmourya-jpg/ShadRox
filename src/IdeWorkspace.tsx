@@ -312,6 +312,26 @@ export function IdeWorkspace() {
     setContract: setBehaviorContract
   });
 
+  const gitRepoCacheRef = useRef<{ workspaceId: string | null; isRepo: boolean } | null>(null);
+
+  useEffect(() => {
+    if (!desktop || !nativeWorkspaceId || typeof desktop.gitConflicts !== 'function') {
+      gitRepoCacheRef.current = null;
+      return;
+    }
+    let cancelled = false;
+    desktop.gitConflicts(nativeWorkspaceId)
+      .then((res) => {
+        if (!cancelled) {
+          gitRepoCacheRef.current = { workspaceId: nativeWorkspaceId, isRepo: Boolean(res?.isRepo) };
+        }
+      })
+      .catch(() => {
+        /* fallback handles absence */
+      });
+    return () => { cancelled = true; };
+  }, [desktop, nativeWorkspaceId]);
+
   const getToolContext = useCallback(async (): Promise<WorkspaceToolContext> => {
     let activeJobCount = 0;
     if (desktop && nativeWorkspaceId && typeof desktop.jobControl === 'function') {
@@ -337,6 +357,18 @@ export function IdeWorkspace() {
     }
     const termSummary = terminalStateManager.getSummary();
     const filePaths = workspace.workspace?.diskFileTree?.map((entry) => entry.path) ?? workspace.files.map((file) => file.name);
+    let hasGitRepo = filePaths.some((p) => p.includes('.git'));
+    if (nativeWorkspaceId && gitRepoCacheRef.current?.workspaceId === nativeWorkspaceId) {
+      hasGitRepo = gitRepoCacheRef.current.isRepo;
+    } else if (desktop && nativeWorkspaceId && typeof desktop.gitConflicts === 'function') {
+      try {
+        const gitRes = await desktop.gitConflicts(nativeWorkspaceId);
+        hasGitRepo = Boolean(gitRes?.isRepo);
+        gitRepoCacheRef.current = { workspaceId: nativeWorkspaceId, isRepo: hasGitRepo };
+      } catch {
+        /* keep fallback */
+      }
+    }
     return buildWorkspaceToolContext({
       workspaceOpen: Boolean(nativeWorkspaceId && workspace.workspace?.kind === 'folder'),
       filePaths,
@@ -345,7 +377,7 @@ export function IdeWorkspace() {
       terminalAwaitingInput: termSummary.awaitingInput,
       hasActiveTerminal: terminalStateManager.getSessionIds().length > 0,
       hasMultiFileEdit: filePaths.length > 1,
-      hasGitRepo: filePaths.some((p) => p.includes('.git')),
+      hasGitRepo,
       webAvailable: true
     });
   }, [

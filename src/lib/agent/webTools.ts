@@ -439,7 +439,8 @@ export interface PreviewInspectBridge {
   previewInspect?: (workspaceId: string, request: PreviewInspectRequest) => Promise<PreviewInspectResponse>;
 }
 
-const MAX_INLINE_SCREENSHOT_CHARS = 20_000;
+const MAX_INLINE_SCREENSHOT_CHARS = 40_000;
+const MAX_ATTACHMENT_SCREENSHOT_CHARS = 250_000;
 const MAX_SELECTOR_CHARS = 200;
 const MAX_TYPE_CHARS = 2_000;
 
@@ -524,14 +525,18 @@ export async function handlePreviewInspect(workspaceId: string, args: Record<str
       let note = '';
       if (dataUrl.length > MAX_INLINE_SCREENSHOT_CHARS) {
         const smaller = await downscaleDataUrl(dataUrl);
-        if (smaller && smaller.length <= MAX_INLINE_SCREENSHOT_CHARS) {
+        if (smaller && smaller.length <= MAX_ATTACHMENT_SCREENSHOT_CHARS) {
           dataUrl = smaller;
-          note = ' (downscaled to fit the inline bound)';
-        } else {
-          return { ok: false, content: '', error: `The screenshot is too large to inline (${dataUrl.length} chars > ${MAX_INLINE_SCREENSHOT_CHARS}). Nothing was truncated into a broken image.` };
+          note = ' (downscaled)';
+        } else if (dataUrl.length > MAX_ATTACHMENT_SCREENSHOT_CHARS) {
+          return { ok: false, content: '', error: `The screenshot is too large to attach (${dataUrl.length} chars > ${MAX_ATTACHMENT_SCREENSHOT_CHARS}). Nothing was truncated into a broken image.` };
         }
       }
-      return { ok: true, content: `Preview screenshot ${response.width ?? '?'}x${response.height ?? '?'}${note}:\n${dataUrl}` };
+      return {
+        ok: true,
+        content: `Preview screenshot ${response.width ?? '?'}x${response.height ?? '?'}${note} attached as an image.`,
+        imageData: dataUrl
+      };
     }
     if (action === 'console') {
       const logs = Array.isArray(response.logs) ? response.logs : [];

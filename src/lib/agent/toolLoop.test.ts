@@ -1978,8 +1978,112 @@ test('read-only prompts are not trapped by prose file-work finish refusals and c
   });
 });
 
+test('write_file bypasses perFileTracker 3-strike edit block once fallback unlocks while edit_file stays blocked', async () => {
+  const original = 'export const keep = 1;\nexport const value = 2;\n';
+  const replacement = 'export const keep = 1;\nexport const value = 99;\n';
+  const files = new Map<string, string>([['src/target.ts', original]]);
+  await withBridge({
+    readFile: async (_id: string, p: string) => {
+      if (!files.has(p)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return { name: p, content: files.get(p)!, version: 'v1' };
+    },
+    verifyChangeSet: async () => ({ ok: true, issues: [] }),
+    saveFiles: async (_id: string, entries: Array<{ name: string; content: string }>) => {
+      for (const entry of entries) files.set(entry.name, entry.content);
+      return { errors: [], saved: entries.map((e) => e.name) };
+    }
+  }, async () => {
+    const model = scripted([
+      toolBlock([{ name: 'edit_file', args: { path: 'src/target.ts', original: 'MISS_1', updated: 'x' } }]),
+      toolBlock([{ name: 'edit_file', args: { path: 'src/target.ts', original: 'MISS_2', updated: 'x' } }]),
+      toolBlock([{ name: 'edit_file', args: { path: 'src/target.ts', original: 'MISS_3', updated: 'x' } }]),
+      toolBlock([
+        { name: 'edit_file', args: { path: 'src/target.ts', original: 'MISS_4', updated: 'x' } },
+        { name: 'write_file', args: { path: 'src/target.ts', content: replacement } }
+      ]),
+      'Finished with write_file fallback.'
+    ]);
+    const result = await runToolRounds({
+      messages: [{ role: 'user', content: 'update src/target.ts' }],
+      workspaceId: 'ws-perfile-bypass',
+      aborted: () => false,
+      stream: model.stream
+    });
+    assert.equal(files.get('src/target.ts'), replacement);
+    const blockedEdit = result.activity.find((a) => a.name === 'edit_file' && a.refused && /3 consecutive failed edit/i.test(a.error ?? ''));
+    assert.ok(blockedEdit, 'edit_file remains blocked at 3 consecutive failures');
+    const savedWrite = result.activity.find((a) => a.name === 'write_file' && a.ok);
+    assert.ok(savedWrite, 'write_file escapes perFileTracker block once edit fallback unlocks');
+  });
+});
 
+test('multiple patch_lines calls on the same file execute bottom-to-top to prevent line drift', async () => {
+  const initial = 'line1\nline2\nline3\nline4\nline5\n';
+  const files = new Map<string, string>([['src/lines.ts', initial]]);
+  await withBridge({
+    readFile: async (_id: string, p: string) => {
+      if (!files.has(p)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return { name: p, content: files.get(p)!, version: 'v1' };
+    },
+    verifyChangeSet: async () => ({ ok: true, issues: [] }),
+    saveFiles: async (_id: string, entries: Array<{ name: string; content: string }>) => {
+      for (const entry of entries) files.set(entry.name, entry.content);
+      return { errors: [], saved: entries.map((e) => e.name) };
+    }
+  }, async () => {
+    const model = scripted([
+      toolBlock([
+        { name: 'patch_lines', args: { path: 'src/lines.ts', start_line: 2, end_line: 2, expected_anchor: 'line2', replacement: 'line2a\nline2b\nline2c' } },
+        { name: 'patch_lines', args: { path: 'src/lines.ts', start_line: 4, end_line: 4, expected_anchor: 'line4', replacement: 'LINE_FOUR' } }
+      ]),
+      'Patched both spans cleanly.'
+    ]);
+    const result = await runToolRounds({
+      messages: [{ role: 'user', content: 'patch two non-overlapping regions in src/lines.ts' }],
+      workspaceId: 'ws-patch-sort',
+      aborted: () => false,
+      stream: model.stream
+    });
+    assert.equal(result.activity.filter((a) => a.name === 'patch_lines' && a.ok).length, 2);
+    assert.equal(files.get('src/lines.ts'), 'line1\nline2a\nline2b\nline2c\nline3\nLINE_FOUR\nline5\n');
+  });
+});
 
-
-
-
+test('toolLoop syncs update_tasks and read_files into Working Memory and attaches preview screenshot imageData to observation turns', async () => {
+  const sampleImage = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  await withBridge({
+    loadFiles: async (_id: string, paths: string[]) => ({
+      files: paths.map((name) => ({ name, content: 'export const ok = 1;\nexport const two = 2;\n', version: 'v1' })),
+      missing: []
+    }),
+    previewInspect: async () => ({ ok: true, dataUrl: sampleImage, width: 1024, height: 640 })
+  }, async () => {
+    const model = scripted([
+      toolBlock([
+        { name: 'update_tasks', args: { tasks: [{ subject: 'Verify preview screenshot', status: 'doing' }, { subject: 'Old task', status: 'done' }] } },
+        { name: 'read_files', args: { paths: ['src/one.ts'] } }
+      ]),
+      toolBlock([{ name: 'read_files', args: { paths: ['src/two.ts'] } }]),
+      toolBlock([{ name: 'read_files', args: { paths: ['src/three.ts'] } }]),
+      toolBlock([{ name: 'preview_inspect', args: { action: 'screenshot' } }]),
+      toolBlock([{ name: 'update_tasks', args: { tasks: [{ subject: 'Verify preview screenshot', status: 'done' }] } }]),
+      'Inspected file and preview.'
+    ]);
+    const result = await runToolRounds({
+      messages: [{ role: 'user', content: 'check src/one.ts and inspect preview' }],
+      workspaceId: 'ws-wm-screenshot',
+      aborted: () => false,
+      stream: model.stream
+    });
+    assert.equal(result.rounds, 6);
+    const round5Messages = model.seen[4];
+    const wmMsg = round5Messages.find((m) => m.role === 'system' && m.content.includes('WORKING MEMORY'));
+    assert.ok(wmMsg, 'working memory is injected once round >= 4');
+    assert.match(wmMsg.content, /Verify preview screenshot/);
+    assert.doesNotMatch(wmMsg.content, /Old task/);
+    assert.match(wmMsg.content, /src\/one\.ts \(lines 1-3 of 3\)/);
+    const lastTurn = round5Messages[round5Messages.length - 1];
+    assert.equal(lastTurn.role, 'user');
+    assert.equal(lastTurn.imageData, sampleImage, 'screenshot imageData rides multimodal on the observation turn');
+  });
+});

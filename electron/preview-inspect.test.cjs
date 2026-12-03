@@ -436,3 +436,33 @@ test('console and network rings are readable per workspace', async () => {
   assert.equal(afterResetNet.previewRunId, 2);
   assert.equal(afterResetNet.errors.length, 0);
 });
+
+test('get_dom waits for delayed preview frame mount when project server is running', async () => {
+  const { electron, handlers, trustedEvent } = fakeElectron({
+    frameDelayMs: 60,
+    frameResult: { found: true, tag: 'main', html: '<main>mounted</main>' }
+  });
+  registerPreviewInspect({
+    ...electron,
+    getWorkspaceIdForUrl: () => 'ws-1',
+    getProjectPreviewOrigin: () => 'http://localhost:5173'
+  });
+  const result = await handlers.get('preview-inspect:run')(trustedEvent, 'ws-1', { action: 'get_dom', selector: 'main' });
+  assert.equal(result.ok, true);
+  assert.equal(result.tag, 'main');
+  assert.equal(result.html, '<main>mounted</main>');
+});
+
+test('click and type scripts include pointer/mouse sequences plus select and checkbox support', () => {
+  const clickScript = buildClickScript('#submit');
+  assert.ok(clickScript.includes("PointerEvent('pointerdown'"));
+  assert.ok(clickScript.includes("MouseEvent('mousedown'"));
+  assert.ok(clickScript.includes("PointerEvent('pointerup'"));
+  assert.ok(clickScript.includes("MouseEvent('mouseup'"));
+  assert.ok(clickScript.includes("MouseEvent('click'"));
+
+  const selectScript = buildTypeScript('select#country', 'India');
+  assert.ok(selectScript.includes('HTMLSelectElement'));
+  assert.ok(selectScript.includes("tag === 'select'"));
+  assert.ok(selectScript.includes("el.type === 'checkbox'"));
+});

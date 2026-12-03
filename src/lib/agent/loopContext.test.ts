@@ -205,3 +205,66 @@ test('hardCapChatHistory never leaves an orphaned shadrox:results without its sh
     }
   }
 });
+
+test('upsertWorkingMemory emits system role with diagnostics ordered first before requirements and ranges', () => {
+  const base: ChatTurn[] = [
+    { role: 'user', content: 'fix build' },
+    { role: 'assistant', content: 'checking' },
+    observation('ok')
+  ];
+  const updated = upsertWorkingMemory(base, {
+    inspectedRanges: [{ path: 'src/a.ts', startLine: 1, endLine: 20 }],
+    completedEdits: [{ path: 'src/a.ts', op: 'edit_file' }],
+    pendingRequirements: ['Pass typecheck'],
+    latestDiagnostics: ['src/a.ts:4 TS2322 Type string is not assignable to number']
+  });
+  const wm = updated[updated.length - 2];
+  assert.equal(wm.role, 'system');
+  assert.ok(wm.content.startsWith(WORKING_MEMORY_HEADER));
+  const diagPos = wm.content.indexOf('Latest diagnostics/failures:');
+  const reqPos = wm.content.indexOf('Pending requirements:');
+  const editPos = wm.content.indexOf('Completed edits:');
+  const rangePos = wm.content.indexOf('Inspected files/ranges:');
+  assert.ok(diagPos > 0 && diagPos < reqPos && reqPos < editPos && editPos < rangePos);
+});
+
+test('compactToolObservations deduplicates superseded read_file observations and compactBodyPreview preserves signatures/errors', () => {
+  const padding = '// spacer line for test\n'.repeat(25);
+  const firstRead = serializeResults([{
+    name: 'read_file',
+    ok: true,
+    path: 'src/auth.ts',
+    content: `${padding}export function authenticateUser(token: string) { return token; }`
+  }]);
+  const newerRead = serializeResults([{
+    name: 'read_files',
+    ok: true,
+    content: `[File: src/auth.ts | Total lines: 30 | Showing lines 1-30]\nexport function authenticateUser(token: string) { return token; }\n${padding}`
+  }]);
+  const messages: ChatTurn[] = [
+    { role: 'user', content: 'audit auth' },
+    { role: 'assistant', content: 'r0' },
+    { role: 'user', content: firstRead },
+    { role: 'assistant', content: 'r1' },
+    observation(`${'a'.repeat(500)} 1`),
+    { role: 'assistant', content: 'r2' },
+    observation(`${'b'.repeat(500)} 2`),
+    { role: 'assistant', content: 'r3' },
+    { role: 'user', content: newerRead },
+    { role: 'assistant', content: 'r4' },
+    observation(`${'c'.repeat(500)} 4`)
+  ];
+  const compacted = compactToolObservations(messages, 1_000);
+  assert.ok(compacted.compacted > 0);
+  assert.match(compacted.messages[2].content, /read_file src\/auth\.ts → ok: \[superseded by newer read\]/);
+
+  const diagSummary = summarizeObservation(
+    serializeResults([{
+      name: 'run_command',
+      ok: false,
+      content: '',
+      error: `${' noise '.repeat(40)}\nsrc/auth.ts:14 - error TS2345: Argument of type 'number' is not assignable.`
+    }])
+  );
+  assert.match(diagSummary, /\[key: .*TS2345/);
+});

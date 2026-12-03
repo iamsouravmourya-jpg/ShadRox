@@ -55,8 +55,12 @@ export interface CacheContentPart {
   cache_control: { type: 'ephemeral' };
 }
 
-/** Serialized form of one shaped message: plain string, or a marked content part. */
-export type RenderedContent = string | Array<{ type: 'text'; text: string; cache_control?: { type: 'ephemeral' } }>;
+export type RenderedContentPart =
+  | { type: 'text'; text: string; cache_control?: { type: 'ephemeral' } }
+  | { type: 'image_url'; image_url: { url: string } };
+
+/** Serialized form of one shaped message: plain string, or content parts (cache_control and/or image_url). */
+export type RenderedContent = string | RenderedContentPart[];
 
 export interface StablePrefixPlan {
   /** Shaped copy of the messages: stable prefix first, volatile turn last. */
@@ -177,8 +181,10 @@ export function shapeStablePrefix(
   // actually on the wire, not what was originally planned.
   const mode: PromptCacheMode = wireMode === 'cache_control' && !wantsMarkers ? 'auto_prefix' : wireMode;
 
-  const system = messages.filter((message) => message.role === 'system');
-  const history = messages.filter((message) => message.role !== 'system');
+  const isLeadingSystem = (message: ChatMessage) =>
+    message.role === 'system' && !message.content.trimStart().startsWith('[WORKING MEMORY');
+  const system = messages.filter(isLeadingSystem);
+  const history = messages.filter((message) => !isLeadingSystem(message));
   const shaped: ChatMessage[] = [...system, ...history];
 
   const breakpoints: number[] = [];
@@ -189,10 +195,13 @@ export function shapeStablePrefix(
     if (lastSystem >= 0 && lastSystem < shaped.length - 1) breakpoints.push(lastSystem);
 
     // End of the stable history prefix: everything except the final volatile
-    // turn. aider marks its last cacheable chunk (chat_files) the same way.
+    // turn (and any pinned Working Memory right before it). aider marks its last cacheable chunk (chat_files) the same way.
     const lastVolatile = shaped.length - 1;
-    const prefixEnd = lastVolatile - 1;
-    if (prefixEnd >= 0 && shaped[prefixEnd].role !== 'system') {
+    let prefixEnd = lastVolatile - 1;
+    while (prefixEnd >= 0 && shaped[prefixEnd].content.trimStart().startsWith('[WORKING MEMORY')) {
+      prefixEnd -= 1;
+    }
+    if (prefixEnd >= 0 && isLeadingSystem(shaped[prefixEnd]) === false) {
       if (breakpoints[breakpoints.length - 1] !== prefixEnd) breakpoints.push(prefixEnd);
     }
   }
@@ -255,16 +264,29 @@ function prefixMessages(plan: Pick<StablePrefixPlan, 'messages' | 'cacheBreakpoi
     : plan.messages.slice(0, last + 1);
 }
 
+/** OpenAI-compatible content for unmarked messages: plain string unless imageData is attached. */
+export function renderPlainOrMultimodalContent(message: ChatMessage): RenderedContent {
+  if (!message.imageData) return message.content;
+  return [
+    { type: 'text', text: message.content },
+    { type: 'image_url', image_url: { url: message.imageData } }
+  ];
+}
+
 /**
  * OpenAI-compatible content for one shaped message. Flagged messages become a
  * text part carrying `cache_control: {type:'ephemeral'}` (the exact payload
  * aider's `add_cache_control` builds); everything else serializes as the plain
- * string it always was, so an unflagged request is byte-identical to the old
- * wire format.
+ * string it always was (or multimodal text + image_url when imageData is present),
+ * so an unflagged text request is byte-identical to the old wire format.
  */
 export function renderCacheableContent(message: ChatMessage): RenderedContent {
-  if (!message.cacheEphemeral) return message.content;
-  return markStableText(message.content);
+  if (!message.cacheEphemeral) return renderPlainOrMultimodalContent(message);
+  if (!message.imageData) return markStableText(message.content);
+  return [
+    { type: 'text', text: message.content, cache_control: { type: 'ephemeral' } },
+    { type: 'image_url', image_url: { url: message.imageData } }
+  ];
 }
 
 /** A `cache_control` text part for a stable block that is not a shaped message — the system instruction. */

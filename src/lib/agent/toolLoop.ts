@@ -1,5 +1,5 @@
 import type { ChatTurn } from '../ai';
-import { availableToolNames, classifyToolEffect, isControlTool, isKnownTool, MAX_CALLS_PER_ROUND, resetToolTurnTracking, runTool, summarizeCall, TOOL_DEFINITIONS, type RunToolOptions, type ToolCall, type ToolOutcome } from './tools';
+import { availableToolNames, classifyToolEffect, isControlTool, isKnownTool, isWriteFileAllowedAfterEditFailure, MAX_CALLS_PER_ROUND, resetToolTurnTracking, runTool, summarizeCall, TOOL_DEFINITIONS, type RunToolOptions, type ToolCall, type ToolOutcome } from './tools';
 import type { McpToolHandle } from './mcpTools';
 import { parseToolBlocks, serializeCallKey, serializeResults, stripToolBlocks } from './toolProtocol';
 import { applyTaskUpdates, completionGuard, renderTaskPlan, type TaskPlan } from './taskPlan';
@@ -357,8 +357,17 @@ function createProgressTracker() {
       if (tried.length > 10) tried.shift();
       if (cached) continue;
       const key = serializeCallKey(call);
-      const signature = hashText(`${outcome.ok ? 'ok' : 'err'}|${outcome.ok ? outcome.content : outcome.error ?? ''}`);
-      if (resultSignatures.get(key) !== signature) newInfo = true;
+      const rawBody = outcome.ok ? outcome.content : (outcome.error ?? '');
+      const normalizedBody = outcome.ok
+        ? rawBody
+        : rawBody
+            .replace(/ran in the opened folder · \d+ ms|proof-\d+-[a-z0-9]+|\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?Z?|\b\d{1,2}:\d{2}:\d{2}\b/gi, '')
+            .replace(/:\d+:\d+/g, ':L:C')
+            .replace(/\bline \d+\b/gi, 'line N')
+            .replace(/already failed \d+ times/gi, 'already failed N times');
+      const signature = hashText(`${outcome.ok ? 'ok' : 'err'}|${normalizedBody}`);
+      const isRepeatedFailureRefusal = Boolean(!outcome.ok && outcome.refused && /already failed \d+ times/i.test(rawBody));
+      if (!isRepeatedFailureRefusal && resultSignatures.get(key) !== signature) newInfo = true;
       resultSignatures.set(key, signature);
       if (!outcome.ok || isControlTool(call.name)) continue;
       const path = normalizePath(call.args.path);
@@ -964,7 +973,13 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
         }
         const key = serializeCallKey(call);
         if (call.name === 'edit_file' || call.name === 'patch_lines' || call.name === 'write_file' || call.name === 'apply_patch') {
-          const blockedPath = writePathsOf(call).find((targetPath) => perFileTracker.isBlocked(targetPath));
+          const blockedPath = writePathsOf(call).find((targetPath) => {
+            if (!perFileTracker.isBlocked(targetPath)) return false;
+            if (call.name === 'write_file' && input.workspaceId && isWriteFileAllowedAfterEditFailure(input.workspaceId, targetPath)) {
+              return false;
+            }
+            return true;
+          });
           if (blockedPath) {
             const message = perFileFailureBlockMessage(blockedPath);
             problems.push(message);
@@ -1125,6 +1140,11 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
       const handled = controlOutcome(call, plan, guardUsed, turn, stagedFinishNote(input.workspaceId));
       guardUsed = guardUsed || !handled.outcome.ok;
       plan = handled.plan;
+      if (call.name === 'update_tasks' && handled.outcome.ok) {
+        workingMemory.pendingRequirements = plan
+          .filter((item) => item.status === 'pending' || item.status === 'doing' || item.status === 'blocked')
+          .map((item) => `[${item.status}] ${item.subject}`);
+      }
       outcomes[index] = handled.outcome;
     }
     input.onPlan?.(plan);
@@ -1224,6 +1244,42 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
             continue;
           }
 
+          const isPatchRun = !isExternal[position] && batch[position].name === 'patch_lines';
+          if (isPatchRun) {
+            let patchEnd = position + 1;
+            while (
+              patchEnd < batch.length &&
+              !isExternal[patchEnd] &&
+              batch[patchEnd].name === 'patch_lines'
+            ) {
+              patchEnd += 1;
+            }
+            const patchIndices: number[] = [];
+            for (let idx = position; idx < patchEnd; idx += 1) patchIndices.push(idx);
+            const pathOfPatch = (idx: number): string => normalizePath(batch[idx].args.path) ?? '';
+            const startLineOf = (idx: number): number => {
+              const raw = batch[idx].args.start_line ?? batch[idx].args.startLine;
+              return typeof raw === 'number' && Number.isFinite(raw) ? raw : 0;
+            };
+            // Execute multiple patch_lines on the same file bottom-to-top so earlier edits never shift later line numbers.
+            const groupedIndices: number[] = [];
+            const seenPaths = new Set<string>();
+            for (const idx of patchIndices) {
+              const p = pathOfPatch(idx);
+              if (seenPaths.has(p)) continue;
+              seenPaths.add(p);
+              const forPath = patchIndices
+                .filter((candidate) => pathOfPatch(candidate) === p)
+                .sort((a, b) => startLineOf(b) - startLineOf(a) || a - b);
+              groupedIndices.push(...forPath);
+            }
+            for (const batchIdx of groupedIndices) {
+              batchOutcomes[batchIdx] = await executeTool(batch[batchIdx]);
+            }
+            position = patchEnd;
+            continue;
+          }
+
           const call = batch[position];
           batchOutcomes[position] = isExternal[position] && external
             ? await external.call(call)
@@ -1285,9 +1341,13 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
       // Same-call-same-error tracking: the second identical failure nudges, the
       // third blocks. Guard refusals never count; a successful disk write resets.
       if (!isControlTool(call.name)) {
+        const failureScope: 'file' | 'execute' =
+          call.name === 'verify' || call.name === 'test_changed' || call.name === 'run_command'
+            ? 'execute'
+            : 'file';
         const verdict = failureTracker.note({
           key: serializeCallKey(call), ok: outcome.ok, refused: outcome.refused,
-          error: outcome.error, content: outcome.content
+          error: outcome.error, content: outcome.content, scope: failureScope
         });
         if (verdict === 'nudge' || verdict === 'block') {
           const base = verdict === 'nudge' ? failureNudge(summarizeCall(call)) : failureBlockMessage(summarizeCall(call));
@@ -1376,8 +1436,25 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
       }
       if (!outcome.ok || isControlTool(call.name)) {
         if (!outcome.ok && !outcome.refused && (classifyToolEffect(call.name) === 'write' || call.name === 'verify' || call.name === 'run_command')) {
-          const line = (outcome.error ?? outcome.content).split('\n')[0]?.trim();
-          if (line) workingMemory.latestDiagnostics = [...workingMemory.latestDiagnostics.slice(-9), `${call.name}: ${line}`];
+          if (call.name === 'verify' && outcome.verifyReport && outcome.verifyReport.errors.length > 0) {
+            workingMemory.latestDiagnostics = outcome.verifyReport.errors
+              .slice(0, 6)
+              .map((err) => `${err.file}:${err.line} ${err.msg}`);
+          } else {
+            const rawLines = (outcome.error ?? outcome.content)
+              .split(/\r?\n/)
+              .map((l) => l.trim())
+              .filter((l) => l.length > 0 && !l.startsWith('$ '));
+            const meaningful = rawLines.find((l) =>
+              /\berror\b|\bTS\d+\b|FAIL|AssertionError|TypeError|SyntaxError|ReferenceError|exception|ENOENT|exit code [1-9]/i.test(l)
+            ) ?? rawLines[0] ?? (outcome.error ?? outcome.content).split('\n')[0]?.trim();
+            if (meaningful) {
+              workingMemory.latestDiagnostics = [
+                ...workingMemory.latestDiagnostics.slice(-9),
+                `${call.name}: ${meaningful}`
+              ];
+            }
+          }
         }
         if (call.name === 'run_command' && outcome.refused && /not approved|blocked|blacklist|not allowed/i.test(outcome.error ?? '')) {
           flightRecorder.record('command_decision', {
@@ -1408,12 +1485,10 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
       if (mutating) {
         epoch += 1;
         if (effect === 'write') {
-          // Only a real disk write earns the fresh slate: earlier failure runs
-          // described a stale state, so a fix must unblock them. A successful
-          // kill or restart (execute) changes nothing the failed calls read —
-          // resetting there would erase the same-error counter every round and
-          // a kill/restart loop that keeps failing identically would never block.
-          failureTracker.reset();
+          // A real disk write clears stale file/edit failures while preserving
+          // identical verify/test_changed/run_command failure streaks until they pass
+          // or their normalized error signature changes.
+          failureTracker.resetAfterWrite();
         }
         const effectiveChanged = outcome.changedPaths && outcome.changedPaths.length > 0 ? outcome.changedPaths : paths;
         const effectiveCreated = outcome.createdPaths ?? [];
@@ -1428,10 +1503,16 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
             createdPathsSet.add(norm);
             changedPathsSet.add(norm);
           }
-          if (/Diagnostics after edit/.test(outcome.content)) {
-            const diagLines = outcome.content.split('\n').slice(1).filter((l) => l.trim()).slice(0, 4);
+          const diagHeaderMatch = /Diagnostics after (?:edit|patch)/.exec(outcome.content);
+          if (diagHeaderMatch) {
+            const diagLines = outcome.content
+              .slice(diagHeaderMatch.index)
+              .split('\n')
+              .slice(1)
+              .filter((l) => l.trim())
+              .slice(0, 6);
             workingMemory.latestDiagnostics = diagLines;
-          } else if (/No compiler problems in this file/.test(outcome.content)) {
+          } else if (/No compiler problems in (?:this file|touched files)/.test(outcome.content)) {
             workingMemory.latestDiagnostics = [];
           }
         }
@@ -1511,9 +1592,32 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
         );
       } else if (call.name === 'read_files' && paths.length > 0) {
         contentHash = hashText(outcome.content);
-        for (const p of paths) {
-          if (turn) noteRead(turn, p);
-          workingMemory.inspectedRanges.push({ path: p });
+        const batchBlockRe = /\[File: ([^\n|]+) \| Total lines: (\d+) \| Showing lines (\d+)-(\d+)\]\r?\n([\s\S]*?)(?=\r?\n\r?\n\[File: |$)/g;
+        let matchedCount = 0;
+        let blockMatch: RegExpExecArray | null;
+        while ((blockMatch = batchBlockRe.exec(outcome.content)) !== null) {
+          matchedCount += 1;
+          const filePath = normalizePath(blockMatch[1].trim()) ?? blockMatch[1].trim();
+          const totalLines = Number.parseInt(blockMatch[2], 10);
+          const startLine = Number.parseInt(blockMatch[3], 10);
+          const endLine = Number.parseInt(blockMatch[4], 10);
+          const bodyHash = hashText(blockMatch[5]);
+          const previous = pathHashes.get(filePath);
+          if (previous !== undefined && previous !== bodyHash) invalidatePath(filePath);
+          pathHashes.set(filePath, bodyHash);
+          if (turn) noteRead(turn, filePath, bodyHash);
+          workingMemory.inspectedRanges.push({
+            path: filePath,
+            startLine,
+            endLine,
+            totalLines
+          });
+        }
+        if (matchedCount === 0) {
+          for (const p of paths) {
+            if (turn) noteRead(turn, p);
+            workingMemory.inspectedRanges.push({ path: p });
+          }
         }
       }
       if (isCacheableCall(call)) {
@@ -1557,9 +1661,15 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
     if (isAborted()) return stamp({ text: stripToolBlocks(streamed.text), rounds: round, activity, capped: false, error: null, plan, stopReason: 'aborted' });
 
     messages.push({ role: 'assistant', content: streamed.text });
+    let roundImageData: string | undefined;
+    for (const outcome of outcomes) {
+      if (typeof outcome?.imageData === 'string' && outcome.imageData) {
+        roundImageData = outcome.imageData;
+      }
+    }
     const observation = serializeResults([
       ...usable.map((call, index) => {
-        const { proof: _proof, ...rest } = outcomes[index];
+        const { proof: _proof, imageData: _imageData, ...rest } = outcomes[index];
         const rereadPath = unchangedRereads.get(index);
         const callPath = normalizePath(call.args.path) ?? undefined;
         return {
@@ -1582,7 +1692,11 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
     ]);
     // A call that was refused or cut still needs saying when the round ran
     // something: dropping the note is how a model keeps re-asking blind.
-    messages.push({ role: 'user', content: problems.length > 0 ? `${observation}\n\nAlso: ${problems.join(' ')}` : observation });
+    messages.push({
+      role: 'user',
+      content: problems.length > 0 ? `${observation}\n\nAlso: ${problems.join(' ')}` : observation,
+      ...(roundImageData ? { imageData: roundImageData } : {})
+    });
 
     if (finished) {
       if (mayNudgeExploration()) {

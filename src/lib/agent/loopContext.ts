@@ -148,8 +148,53 @@ export function summarizeAssistantToolPayload(content: string): string {
   return mutated ? compacted : content;
 }
 
+const DIAGNOSTIC_OR_SYMBOL_RE = /\bTS\d{3,5}\b|\berror\b:|AssertionError|TypeError|SyntaxError|ReferenceError|\bFAIL\b|\bexport\s+(?:async\s+)?(?:function|const|class|interface|type|enum)\s+\w+|[\w/.-]+\.[cm]?[jt]sx?:\d+/i;
+
+function compactBodyPreview(body: string, limit: number): string {
+  const flat = flatHead(body, limit);
+  if (body.length <= limit) return flat;
+  const highlights: string[] = [];
+  for (const rawLine of body.split(/\r?\n/)) {
+    const clean = rawLine.replace(/^\d+\|\s*/, '').replace(DATA_MARKERS, '').trim();
+    if (!clean || !DIAGNOSTIC_OR_SYMBOL_RE.test(clean)) continue;
+    highlights.push(clean.slice(0, 72));
+    if (highlights.length >= 2) break;
+  }
+  if (highlights.length === 0) return flat;
+  const hint = ` [key: ${highlights.join(' | ')}]`;
+  const headBudget = Math.max(48, limit - hint.length);
+  const head = flatHead(body, headBudget);
+  const combined = `${head}${hint}`;
+  return combined.length <= limit ? combined : `${combined.slice(0, limit - 1)}…`;
+}
+
+function extractObservationReadPaths(content: string): string[] {
+  const match = content.match(OBSERVATION_FENCE);
+  if (!match) return [];
+  const out: string[] = [];
+  try {
+    const parsed = JSON.parse(match[1]) as Array<{ tool?: string; ok?: boolean; path?: string; result?: string }>;
+    if (!Array.isArray(parsed)) return out;
+    for (const entry of parsed) {
+      if (!entry.ok) continue;
+      if (entry.tool === 'read_file' && typeof entry.path === 'string' && entry.path.trim()) {
+        out.push(entry.path.trim());
+      } else if (entry.tool === 'read_files' && typeof entry.result === 'string') {
+        const re = /\[File: ([^\n|]+) \| Total lines:/g;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(entry.result)) !== null) {
+          out.push(m[1].trim());
+        }
+      }
+    }
+  } catch {
+    /* ignore malformed observation fence */
+  }
+  return out;
+}
+
 /** One observation → "[compacted] tool → ok/err: head of what it said". */
-export function summarizeObservation(content: string): string {
+export function summarizeObservation(content: string, supersededPaths?: ReadonlySet<string>): string {
   const match = content.match(OBSERVATION_FENCE);
   const lines: string[] = [];
   if (match) {
@@ -161,8 +206,13 @@ export function summarizeObservation(content: string): string {
           const body = entry.ok ? entry.result ?? '' : entry.error ?? '';
           // Keep the exact path verbatim so the agent can see which file it
           // already read/edited and never spends tokens re-reading it.
-          const path = typeof entry.path === 'string' && entry.path.trim() ? ` ${entry.path.trim()}` : '';
-          lines.push(`${name}${path} → ${entry.ok ? 'ok' : 'error'}: ${flatHead(String(body), SUMMARY_ENTRY_CHARS)}`);
+          const trimmedPath = typeof entry.path === 'string' && entry.path.trim() ? entry.path.trim() : '';
+          const path = trimmedPath ? ` ${trimmedPath}` : '';
+          if (entry.ok && name === 'read_file' && trimmedPath && supersededPaths?.has(trimmedPath)) {
+            lines.push(`${name}${path} → ok: [superseded by newer read]`);
+          } else {
+            lines.push(`${name}${path} → ${entry.ok ? 'ok' : 'error'}: ${compactBodyPreview(String(body), SUMMARY_ENTRY_CHARS)}`);
+          }
         }
       }
     } catch {
@@ -216,6 +266,14 @@ export function isWorkingMemoryMessage(turn: Pick<ChatTurn, 'role' | 'content'>)
 export function formatWorkingMemoryMessage(state: WorkingMemoryState): string {
   const sections: string[] = [WORKING_MEMORY_HEADER];
 
+  // Prioritize active diagnostics/failures FIRST so budget trimming never drops errors.
+  if (state.latestDiagnostics.length > 0) {
+    sections.push(
+      'Latest diagnostics/failures:\n' +
+        state.latestDiagnostics.slice(-10).map((line) => `- ${line.slice(0, 200)}`).join('\n')
+    );
+  }
+
   if (state.pendingRequirements.length > 0) {
     sections.push(
       'Pending requirements:\n' +
@@ -250,13 +308,6 @@ export function formatWorkingMemoryMessage(state: WorkingMemoryState): string {
     sections.push(`Inspected files/ranges:\n${items.join('\n')}`);
   }
 
-  if (state.latestDiagnostics.length > 0) {
-    sections.push(
-      'Latest diagnostics/failures:\n' +
-        state.latestDiagnostics.slice(-10).map((line) => `- ${line.slice(0, 200)}`).join('\n')
-    );
-  }
-
   const text = sections.join('\n\n');
   return text.length <= MAX_WORKING_MEMORY_CHARS
     ? text
@@ -266,13 +317,13 @@ export function formatWorkingMemoryMessage(state: WorkingMemoryState): string {
 export function upsertWorkingMemory(messages: ChatTurn[], state: WorkingMemoryState): ChatTurn[] {
   const content = formatWorkingMemoryMessage(state);
   const existingIndex = messages.findIndex((turn) => isWorkingMemoryMessage(turn));
-  if (existingIndex >= 0 && messages[existingIndex].content === content) {
+  if (existingIndex >= 0 && messages[existingIndex].content === content && messages[existingIndex].role === 'system') {
     return messages;
   }
   const withoutMemory = existingIndex >= 0
     ? messages.filter((_, index) => index !== existingIndex)
     : messages;
-  const entry: ChatTurn = { role: 'user', content };
+  const entry: ChatTurn = { role: 'system', content };
   if (withoutMemory.length <= 1) {
     return [...withoutMemory, entry];
   }
@@ -305,13 +356,27 @@ export function compactToolObservations(messages: ChatTurn[], budget = LOOP_CONT
   const recentObs = new Set(observationIndices.slice(recentObsStart));
   const recentAssistantStart = Math.max(0, assistantToolIndices.length - KEEP_RECENT_OBSERVATIONS);
   const compactableAssistant = new Set(assistantToolIndices.slice(0, recentAssistantStart));
+
+  // Track which file paths are read in later observations so stale earlier reads deduplicate cleanly.
+  const seenLaterPaths = new Set<string>();
+  const supersededAt = new Map<number, Set<string>>();
+  for (let i = observationIndices.length - 1; i >= 0; i -= 1) {
+    const obsIndex = observationIndices[i];
+    if (seenLaterPaths.size > 0 && compactableObs.has(obsIndex)) {
+      supersededAt.set(obsIndex, new Set(seenLaterPaths));
+    }
+    for (const p of extractObservationReadPaths(messages[obsIndex].content)) {
+      seenLaterPaths.add(p);
+    }
+  }
+
   let compacted = 0;
   const next = messages.map((turn, index) => {
     if (turn.content.length < MIN_COMPACT_CHARS) return turn;
     if (compactableObs.has(index)) {
       // Old observations → summarized to what was found/decided.
       compacted += 1;
-      return { ...turn, content: summarizeObservation(turn.content) };
+      return { ...turn, content: summarizeObservation(turn.content, supersededAt.get(index)) };
     }
     if (recentObs.has(index)) {
       // Newest observations stay but are individually capped.

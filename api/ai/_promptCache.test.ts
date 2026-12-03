@@ -581,3 +581,38 @@ test('usage frames with cached-token fields surface cache hits', () => {
   assert.equal(carried.cached, 0);
   assert.deepEqual(usageFields(carried).cachedInputTokens, 0);
 });
+
+test('WORKING MEMORY system block stays unhoisted at the volatile tail and never busts prefix or Gemini systemInstruction cache', async () => {
+  const wmV1 = '[WORKING MEMORY — PINNED ACROSS COMPACTION]\nCompleted edits:\n- src/a.ts (edit_file)';
+  const wmV2 = '[WORKING MEMORY — PINNED ACROSS COMPACTION]\nCompleted edits:\n- src/a.ts (edit_file)\n- src/b.ts (edit_file)';
+  const makeTranscript = (wm: string): ChatMessage[] => [
+    { role: 'system', content: RULES },
+    { role: 'user', content: 'implement feature' },
+    { role: 'assistant', content: 'step 1' },
+    { role: 'system', content: wm },
+    { role: 'user', content: 'continue' }
+  ];
+
+  const p1 = shapeStablePrefix('groq', 'llama-3.3-70b-versatile', makeTranscript(wmV1));
+  const p2 = shapeStablePrefix('groq', 'llama-3.3-70b-versatile', makeTranscript(wmV2));
+  assert.equal(p1.messages[0].content, RULES);
+  assert.equal(p1.messages[3].role, 'system');
+  assert.equal(p1.messages[3].content, wmV1, 'working memory stays in tail position instead of hoisting');
+  assert.equal(p1.messages[4].content, 'continue');
+  assert.equal(p2.prefixHash, p1.prefixHash, 'mutating working memory does not bust stable prefix hash');
+
+  const g1 = await outbound(
+    streamGemini,
+    request({ provider: 'gemini', model: 'gemini-3-flash', baseUrl: undefined, messages: makeTranscript(wmV1) }),
+    () => geminiSse(400)
+  );
+  const g2 = await outbound(
+    streamGemini,
+    request({ provider: 'gemini', model: 'gemini-3-flash', baseUrl: undefined, messages: makeTranscript(wmV2) }),
+    () => geminiSse(400)
+  );
+  const sys1 = JSON.stringify((g1.captured[0].body as { systemInstruction: { parts: Array<{ text: string }> } }).systemInstruction);
+  const sys2 = JSON.stringify((g2.captured[0].body as { systemInstruction: { parts: Array<{ text: string }> } }).systemInstruction);
+  assert.equal(sys1.includes('PINNED ACROSS COMPACTION'), false, 'Gemini keeps mutable working memory out of systemInstruction');
+  assert.equal(sys1, sys2, 'Gemini systemInstruction stays byte-identical when working memory updates');
+});
