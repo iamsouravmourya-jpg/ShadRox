@@ -68,7 +68,7 @@ Rail:   Sidebar:                       Main Stage:                           Uni
 Code    Explorer (Noise-Filtered) /    CodeMirror 6 Split Tabs, Ctrl+K,      Searchable Models, Staged Diff
 Preview Search / Git SCM (Push/Pull/   Staged Diff Review Overlay, Live      Review Bar with Auto-Save, File &
 Search  Sync/Stage/Discard/AI Commit)  Preview, or Multi-Tab xterm + PTY     Image Paste / Attachments
-Git
+Git                                     (ptyBusy isolation, 45s silent-hang)  Tool progress (timer + Background/Stop buttons)
 Account
 ```
 
@@ -105,6 +105,10 @@ Account
    |                     MUTATE / NETWORK -> consent dialog | DANGEROUS -> red warning dialog
    |- Persistent Agent PTY: one long-lived shell/folder (cd, venv/conda, nvm, env persist); interactive
    |                       prompts answered via job_control send_input; Windows .cmd/.bat shims spawn cleanly (no EINVAL)
+   |                       ptyBusy flag blocks reusing a busy PTY — fresh slot spawned for concurrent run_command
+   |                       runId carried on every terminal:run-command for job_control stop/background/send_input targeting
+   |- Silent-Hang Watchdog: non-server jobs with 0 stdout/stderr for 45s are killed (SILENT_HANG_TIMEOUT); auto-background at 120s;
+   |                       ready dev servers exempt up to the 30-minute ceiling; full ANSI-stripped log on disk per job
    |- Full Command Logs: 100% ANSI-stripped output spooled to .shadrox/logs/<job>.log (searchable by
    |                     job_control read_output range/query) + 200 KB in-memory ring + Ed25519 proof ledger
    '- Signed Audit Trail: Ed25519 command proof ledger (proof-ledgers/) + local flight recorder
@@ -157,7 +161,7 @@ Base Tier-1 tools load immediately for execution turns; specialized bundles unlo
 | `update_tasks` | Core (Workflow) | Track structured multi-step turn tasks (`pending`, `doing`, `done`, `blocked`) in Working Memory |
 | `finish` | Core (Workflow) | Complete the turn with summary, touched files, and gate-enforced verification status |
 | `unlock_tools` | Core (Meta) | Dynamically unlock specialized tool categories when not already pre-unlocked by intent |
-| `run_command` | Core (Exec) | Run shell commands in a persistent per-folder PTY (cd/venv/env persist) under risk-tier rules; `>120s` becomes a background job with a full on-disk log |
+| `run_command` | Core (Exec) | Run shell commands in a persistent per-folder PTY (cd/venv/env persist) under risk-tier rules; `>120s` foreground waiting auto-backgrounds the job, silent non-server jobs (0 output for 45s) are killed, and every job keeps a full on-disk log |
 | `job_control` | `jobs` | List jobs, read/search the full saved `.shadrox/logs` output (range/query), `send_input` to a running prompt, or stop a process tree |
 | `terminal_state` | `terminal` | Inspect active shell cwd, exit code, silence timer, and waiting-for-input state |
 | `terminal_answer` | `terminal` | Send an approved single-line reply to an interactive prompt waiting for input |
@@ -193,7 +197,7 @@ Base Tier-1 tools load immediately for execution turns; specialized bundles unlo
 | `NETWORK` | Native approval dialog | `curl`, `wget`, `git push`, `git clone`, `ssh`, `npm publish` |
 | `DANGEROUS` | **Always** red warning dialog | `rm -rf` at/outside root, writes outside root, `sudo`/`runas`, `curl \| sh`, `-EncodedCommand`, `format`/`diskpart`/`mkfs`, `shutdown`, `Invoke-Expression`, fork-bomb functions |
 
-**Fail-safe protections:** Unrecognized commands fail closed to `MUTATE`. Reading sensitive credential files (`.env*` other than templates, `.ssh`, `.aws`, `.gnupg`, `.npmrc`, `$env:`/registry stores) via shell read/search commands escalates to `MUTATE`, and reading outside the workspace root escalates to `DANGEROUS`. Windows current-directory binary shadowing (`.cmd`/`.bat` shims in workspace root overriding `PATH` executables) is blocked before spawn, and sibling `.env` credential variables are stripped from shell environments. On Windows, `.cmd`/`.bat` shims (`pnpm`, `yarn`, `bun`, `vitest`, `tsc`, …) are spawned through `cmd.exe` so modern Node/Electron never throws `EINVAL` (CVE-2024-27980). Background non-server jobs terminate after **120 seconds of output silence**, ready dev servers stay exempt up to the **30-minute hard ceiling**, and each job keeps a **200 KB** in-memory ring plus a **full ANSI-stripped log on disk** (`.shadrox/logs/<job>.log`, 20 MB/job, auto-pruned) that `job_control` can read by range or search by query.
+**Fail-safe protections:** Unrecognized commands fail closed to `MUTATE`. Reading sensitive credential files (`.env*` other than templates, `.ssh`, `.aws`, `.gnupg`, `.npmrc`, `$env:`/registry stores) via shell read/search commands escalates to `MUTATE`, and reading outside the workspace root escalates to `DANGEROUS`. Windows current-directory binary shadowing (`.cmd`/`.bat` shims in workspace root overriding `PATH` executables) is blocked before spawn, and sibling `.env` credential variables are stripped from shell environments. On Windows, `.cmd`/`.bat` shims (`pnpm`, `yarn`, `bun`, `vitest`, `tsc`, …) are spawned through `cmd.exe` so modern Node/Electron never throws `EINVAL` (CVE-2024-27980). Background non-server jobs terminate after **45 seconds of output silence** (silent-hang watchdog), ready dev servers stay exempt up to the **30-minute hard ceiling**, auto-background at **120 seconds** of foreground waiting, and each job keeps a **200 KB** in-memory ring plus a **full ANSI-stripped log on disk** (`.shadrox/logs/<job>.log`, 20 MB/job, auto-pruned) that `job_control` can read by range or search by query. Each job carries a `runId` so `job_control` can `stop`, `background`, or `send_input` to a specific running job without ambiguity.
 
 ---
 
@@ -225,7 +229,7 @@ Base Tier-1 tools load immediately for execution turns; specialized bundles unlo
 
 - **Live Preview (`PreviewPane`)** — Supports static HTML sites (with click-to-source), Node web frameworks (Vite, Next.js, Nuxt, Astro, Angular, SvelteKit, Remix, webpack, Parcel), and installed Python, Go, PHP, Java, and .NET runtimes. Occupies conflicting ports safely by relocating upward rather than killing foreign processes, and attaches active URL pathnames (e.g., `[Route: /settings]`) to runtime errors.
 - **Integrated Terminal (`TerminalPanel`)** — Multi-tab & split-pane `xterm.js` + `node-pty` shells rooted in the workspace with OSC 133/633 cwd, exit-code, and configurable hung-silence indicators (PowerShell/bash). Up to `2` agent-managed terminal/background commands can run in parallel without hijacking your active typing tab.
-- **Persistent Agent Shell & Full Logs** — Agent `run_command` reuses one long-lived PTY per folder, so `cd`, `venv`/`conda` activation, `nvm` use, and exported env vars carry across commands; colors and progress bars render correctly. Interactive prompts (`[y/N]`, name/password) stay running as jobs and are answered with `job_control` `send_input`. Every command's **entire** ANSI-stripped output is spooled to `.shadrox/logs/<job>.log` (searchable via `job_control` `read_output` `range`/`query`, with a 200 KB in-memory ring as fallback), and failed builds/tests lift structured `file:line:col — message` diagnostics above the raw log so the agent fixes the real error fast.
+- **Persistent Agent Shell & Full Logs** — Agent `run_command` reuses one long-lived PTY per folder, so `cd`, `venv`/`conda` activation, `nvm` use, and exported env vars carry across commands; colors and progress bars render correctly. Each PTY session carries a `ptyBusy` flag so a command still running is never overwritten by a new `run_command` — a fresh PTY slot is spawned instead. Interactive prompts (`[y/N]`, name/password) stay running as jobs and are answered with `job_control` `send_input`. Every command's **entire** ANSI-stripped output is spooled to `.shadrox/logs/<job>.log` (searchable via `job_control` `read_output` `range`/`query`, with a 200 KB in-memory ring as fallback), and failed builds/tests lift structured `file:line:col — message` diagnostics above the raw log so the agent fixes the real error fast.
 
 ---
 
@@ -240,7 +244,7 @@ Base Tier-1 tools load immediately for execution turns; specialized bundles unlo
 | Terminal | `xterm.js` 5.5 + `node-pty` 1.1 |
 | Local Server | Express 4 (`server.ts` + canonical `api/_routes.ts`: `ai`, `auth`, `billing`, `admin`, `usage`, `byok`, `github`, `prompt`) |
 | Auth | Email/Password, Firebase Google Sign-In & Supabase / GitHub OAuth |
-| Packaging & Updates | `electron-builder` (Windows NSIS / macOS DMG) & `electron-updater` |
+| Packaging & Updates | `electron-builder` (Windows NSIS / macOS DMG) & `electron-updater`; Windows icon `assets/icon.ico` (multi-resolution 16–256 px), `appx` target removed (MSIX handled by `scripts/build-msix.mjs` which auto-discovers the installed Windows SDK `makeappx.exe`) |
 
 ### Requirements & Local Commands
 
