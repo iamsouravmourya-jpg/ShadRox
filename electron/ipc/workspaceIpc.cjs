@@ -8,6 +8,7 @@ const { sanitizeProjectName } = require('../project-scaffold.cjs');
 const { resolveFileReopen, resolveFolderReopen } = require('../workspace-consent.cjs');
 const { verifyChangeSet } = require('../change-verify.cjs');
 const { getDefaultBetaLogger } = require('../beta-logger.cjs');
+const { safeSend } = require('../error-utils.cjs');
 
 function createWorkspaceService({
   app,
@@ -75,7 +76,7 @@ function createWorkspaceService({
     const flush = () => {
       timer = null;
       if (!changes.size) return;
-      getMainWindow()?.webContents.send('workspace:change', {
+      safeSend(getMainWindow(), 'workspace:change', {
         workspaceId,
         changes: [...changes.values()]
       });

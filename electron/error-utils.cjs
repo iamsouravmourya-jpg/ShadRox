@@ -110,5 +110,22 @@ function unwrapErrorMessage(error, seen = new Set()) {
 }
 
 module.exports = {
-  unwrapErrorMessage
+  unwrapErrorMessage,
+  safeSend
 };
+
+/**
+ * Safely sends an IPC message to the renderer window. Returns true if the
+ * send was attempted, false when the window or its webContents is gone /
+ * destroyed. Never throws for late PTY / job events after a window close
+ * or renderer reload.
+ */
+function safeSend(win, channel, payload) {
+  try {
+    if (!win || win.isDestroyed?.() || !win.webContents || win.webContents.isDestroyed?.()) return false;
+    win.webContents.send(channel, payload);
+    return true;
+  } catch {
+    return false;
+  }
+}

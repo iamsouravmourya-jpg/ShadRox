@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { isPathInsideDirectory } = require('../desktop-security.cjs');
 const { mergePreviewVerdict } = require('../preview-assert.cjs');
-const { unwrapErrorMessage } = require('../error-utils.cjs');
+const { unwrapErrorMessage, safeSend } = require('../error-utils.cjs');
 const {
   findMissingDependencies,
   findPreviewProjects,
@@ -224,7 +224,7 @@ function registerPreviewRuntimeHandlers({
 
     const mainWindow = getMainWindow();
     const reportStatus = (message) => {
-      mainWindow?.webContents.send('preview:output', { workspaceId, type: 'status', message });
+      safeSend(mainWindow, 'preview:output', { workspaceId, type: 'status', message });
     };
     reportStatus(`Checking ${path.basename(workspace.root)} for a runnable web project...`);
 
@@ -351,7 +351,7 @@ function registerPreviewRuntimeHandlers({
     if (!mainWindow || mainWindow.isDestroyed()) {
       return { ok: false, error: 'No ShadRox window is open to reload the preview in.' };
     }
-    mainWindow.webContents.send('preview:reload', { workspaceId });
+    safeSend(mainWindow, 'preview:reload', { workspaceId });
     return { ok: true, reloaded: true };
   });
 

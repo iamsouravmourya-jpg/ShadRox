@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { randomUUID } = require('node:crypto');
+const { safeSend } = require('./error-utils.cjs');
 
 // main.cjs boots Electron when required, so the terminal output forwarder and
 // the terminal IPC handlers are extracted from source and evaluated with their
@@ -195,6 +196,7 @@ function bootTerminalHandlers() {
     normalizeTerminalSessionKey: (key) => (typeof key === 'string' && key ? key : null),
     clampTerminalSize: (cols, rows) => ({ cols, rows }),
     randomUUID,
+    safeSend,
     mainWindow,
     path,
     terminalDescriptor,

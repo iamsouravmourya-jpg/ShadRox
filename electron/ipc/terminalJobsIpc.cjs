@@ -12,7 +12,7 @@ const { sanitizeRiskNotice } = require('../command-risk-notice.cjs');
 const { findPlantedShim, WINDOWS_CMD_SHIMS } = require('../verify-allowlist.cjs');
 const { resolveTerminalPlan, systemEnvironment, clampTerminalSize, normalizeTerminalSessionKey, isSafeExternalUrl } = require('../terminal-modes.cjs');
 const { applyShellIntegration } = require('../shell-integration.cjs');
-const { unwrapErrorMessage } = require('../error-utils.cjs');
+const { unwrapErrorMessage, safeSend } = require('../error-utils.cjs');
 const { acquireInstallLock, isPackageInstallCommand } = require('../install-lock.cjs');
 const { createJobLogWriter, readJobLog, stripAnsi } = require('../job-log.cjs');
 
@@ -335,12 +335,12 @@ function checkReadyUrl(url, timeoutMs = 1500) {
 function emitJobEvent(payload) {
   try {
     const channel = payload && payload.type === 'output' ? 'terminal:job-output' : 'terminal:job';
-    runtimeBridge.getMainWindow()?.webContents.send(channel, payload);
+    safeSend(runtimeBridge.getMainWindow(), channel, payload);
   } catch { /* window gone */ }
 }
 
 function emitJobOutput(payload) {
-  try { runtimeBridge.getMainWindow()?.webContents.send('terminal:job-output', payload); } catch { /* window gone */ }
+  try { safeSend(runtimeBridge.getMainWindow(), 'terminal:job-output', payload); } catch { /* window gone */ }
 }
 
 const agentPtySessions = new Map();
@@ -1011,7 +1011,7 @@ function registerTerminalAndJobHandlers({
     });
     const sessionInfo = { workspaceId, mode: plan.mode, label: plan.label, launchCwd: workspace.root, terminal };
     const forwarder = createTerminalOutputForwarder(
-      (data) => mainWindow?.webContents.send('terminal:output', { workspaceId, sessionId, type: 'data', data }),
+      (data) => safeSend(mainWindow, 'terminal:output', { workspaceId, sessionId, type: 'data', data }),
       { pause: () => terminal.pause(), resume: () => terminal.resume() }
     );
     sessionInfo.forwarder = forwarder;
@@ -1020,7 +1020,7 @@ function registerTerminalAndJobHandlers({
     terminal.onExit(({ exitCode }) => {
       forwarder.dispose();
       terminalSessions.delete(sessionId);
-      mainWindow?.webContents.send('terminal:output', { workspaceId, sessionId, type: 'exit', exitCode });
+      safeSend(mainWindow, 'terminal:output', { workspaceId, sessionId, type: 'exit', exitCode });
     });
     return terminalDescriptor(sessionId, sessionInfo, workspace);
   });
@@ -1167,7 +1167,7 @@ function registerTerminalAndJobHandlers({
     const run = approval.approved
       ? approval.result
       : { stdout: '', stderr: approval.reason, exitCode: 1, timedOut: false, deniedReason: approval.reason, tier: approval.tier };
-    mainWindow?.webContents.send('terminal:run', {
+    safeSend(mainWindow, 'terminal:run', {
       workspaceId,
       command,
       ...run,
@@ -1332,11 +1332,31 @@ function registerTerminalAndJobHandlers({
   });
 }
 
+function disposeAllTerminalResources() {
+  // Dispose all interactive terminal sessions: detach forwarders and kill PTYs
+  // so late pipe events can no longer try to send to a destroyed webContents.
+  for (const [sessionId, sessionInfo] of [...terminalSessions]) {
+    terminalSessions.delete(sessionId);
+    try { sessionInfo?.forwarder?.dispose?.(); } catch { /* ignore */ }
+    try { sessionInfo?.terminal?.kill?.(); } catch { /* ignore */ }
+  }
+
+  // Dispose all persistent agent PTY sessions: detach data/exit listeners and
+  // kill the underlying node-pty process.
+  for (const [workspaceId, session] of [...agentPtySessions]) {
+    agentPtySessions.delete(workspaceId);
+    try { session.dataSub?.dispose?.(); } catch { /* ignore */ }
+    try { session.exitSub?.dispose?.(); } catch { /* ignore */ }
+    try { session.ptyProcess?.kill?.(); } catch { /* ignore */ }
+  }
+}
+
 module.exports = {
   commandJobs,
   killProcessTree,
   executeCommand,
   disposeAgentPty,
+  disposeAllTerminalResources,
   registerTerminalAndJobHandlers,
   resolveWindowsExecutable,
   spawnWindowsSimpleCommand

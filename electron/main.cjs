@@ -29,7 +29,7 @@ const { registerSecureStoreHandlers, registerAuthHandlers, registerAppAndAutomat
 const { registerMcpHandlers } = require('./ipc/mcpIpc.cjs');
 const { registerPreviewRuntimeHandlers } = require('./ipc/previewRuntimeIpc.cjs');
 const { createWorkspaceService } = require('./ipc/workspaceIpc.cjs');
-const { commandJobs, killProcessTree, registerTerminalAndJobHandlers } = require('./ipc/terminalJobsIpc.cjs');
+const { commandJobs, killProcessTree, registerTerminalAndJobHandlers, disposeAllTerminalResources } = require('./ipc/terminalJobsIpc.cjs');
 
 const APP_BACKGROUND = '#090a0d';
 const TITLE_BAR_HEIGHT = 48;
@@ -392,6 +392,7 @@ async function createWindow() {
     });
   });
   mainWindow.on('closed', () => {
+    disposeAllTerminalResources();
     mainWindow = null;
   });
 
