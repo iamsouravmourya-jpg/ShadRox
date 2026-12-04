@@ -19,6 +19,14 @@ const { createJobLogWriter, readJobLog, stripAnsi } = require('../job-log.cjs');
 let pty = null;
 try { pty = require('node-pty'); } catch { /* PTY support may be unavailable in an unbuilt development install. */ }
 
+/** Git/CLI commands run by the agent must never block on a pager or editor prompt. */
+const NON_INTERACTIVE_ENV = {
+	GIT_PAGER: 'cat',
+	PAGER: 'cat',
+	GIT_EDITOR: 'true',
+	GCM_INTERACTIVE: 'never'
+};
+
 const TERMINAL_OUTPUT_COALESCE_MS = 8;
 const TERMINAL_OUTPUT_FLUSH_BYTES = 256 * 1024;
 const TERMINAL_OUTPUT_PAUSE_BYTES = 64 * 1024;
@@ -370,7 +378,7 @@ function getOrCreateAgentPty(workspaceId, initialCwd) {
     cols: 120,
     rows: 30,
     cwd: initialCwd,
-    env: { ...env, TERM: 'xterm-256color' },
+    env: { ...env, ...NON_INTERACTIVE_ENV, TERM: 'xterm-256color' },
     useConpty: isWin,
     windowsHide: true
   });
@@ -698,7 +706,7 @@ function executeCommandNow(text, cwd, meta = {}, releaseLock = null) {
       }
     }
 
-    const env = resolveTerminalPlan({ mode: 'agent' }).env;
+    const env = { ...resolveTerminalPlan({ mode: 'agent' }).env, ...NON_INTERACTIVE_ENV };
     const spawnOptions = { cwd, env, windowsHide: true, detached: process.platform !== 'win32' };
     let child;
     try {

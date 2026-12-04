@@ -40,6 +40,7 @@ import { serializeCallKey as canonicalSerializeCallKey } from './toolProtocol';
 import { matchGlob } from '../automations/scheduler';
 import { extractSignatures } from '../repoMap';
 import { dependentsFromGraph, getCachedOryGraph } from './repoMap';
+import { rankFilesByFuzzy } from '../search/fuzzyScorer';
 import { formatStructuredErrorsBlock } from './commandErrors';
 
 const fallbackFileBackups = new Map<string, string>();
@@ -388,7 +389,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
   },
   {
     name: 'run_command',
-    description: 'Run a shell command (reads/builds/installs auto-run; destructive/network require approval; >120s backgrounds as a job).',
+    description: 'Run a shell command (reads/builds/installs auto-run; destructive/network require approval; >120s backgrounds as a job). Git/CLI commands run with GIT_PAGER=cat, PAGER=cat, GIT_EDITOR=true, GCM_INTERACTIVE=never so pagers/editors never hang; prefer --no-pager for read-only git.',
     parameters: 'command: string (required)'
   },
   {
@@ -1037,7 +1038,7 @@ function closestRegion(content: string, snippet: string): { line: number; excerp
     }
   }
   if (best < 0 || bestScore < 4) return null;
-  const from = Math.max(0, best - 5);
+  const from = Math.max(0, best - 4);
   const to = Math.min(lines.length, best + 6);
   const excerpt = lines.slice(from, to).map((line, index) => `${from + index + 1}| ${line}`).join('\n');
   return { line: best + 1, excerpt: excerpt.slice(0, 1600) };
@@ -1059,7 +1060,8 @@ export type UniqueMatchMode =
   | 'crlf-normalized'
   | 'trimmed-lines'
   | 'indent-normalized'
-  | 'whitespace-collapsed';
+  | 'whitespace-collapsed'
+  | 'quote-canonicalized';
 
 export type UniqueMatchResult =
   | { status: 'found'; start: number; end: number; mode: UniqueMatchMode }
@@ -1068,6 +1070,23 @@ export type UniqueMatchResult =
 
 function stripLineNumberPrefixes(text: string): string {
   return text.split(/\r?\n/).map((line) => line.replace(/^\d+\|\s?/, '')).join('\n');
+}
+
+/** Normalizes smart quotes and em/en dashes to ASCII equivalents for edit matching. */
+function canonicalizePunctuation(ch: string): string {
+  switch (ch) {
+    case '\u2018':
+    case '\u2019':
+      return "'";
+    case '\u201C':
+    case '\u201D':
+      return '"';
+    case '\u2014':
+    case '\u2013':
+      return '-';
+    default:
+      return ch;
+  }
 }
 
 function detectLineEnding(content: string): '\r\n' | '\n' {
@@ -1264,6 +1283,38 @@ export function locateUniqueMatch(content: string, snippet: string): UniqueMatch
       start: origMap[crlfFirst],
       end: origMap[crlfFirst + normSnippet.length],
       mode: 'crlf-normalized'
+    };
+  }
+
+  // Pass 2.5: smart quote / em-en dash canonicalization with original offset mapping.
+  // Normalizes curly quotes (‘’“”) to straight quotes and em/en dashes (—–) to hyphens
+  // so minor Unicode punctuation drift does not fail valid edits.
+  const canonChars: string[] = [];
+  const canonOrigMap: number[] = [];
+  for (let i = 0; i < content.length; i += 1) {
+    canonChars.push(canonicalizePunctuation(content[i]));
+    canonOrigMap.push(i);
+  }
+  canonOrigMap.push(content.length);
+  const canonContent = canonChars.join('');
+  const canonSnippet = [...snippet].map(canonicalizePunctuation).join('');
+  const canonFirst = canonContent.indexOf(canonSnippet);
+  if (canonFirst >= 0) {
+    const second = canonContent.indexOf(canonSnippet, canonFirst + 1);
+    if (second >= 0) {
+      const lines: number[] = [];
+      let pos = canonFirst;
+      while (pos >= 0 && lines.length < 5) {
+        lines.push(content.slice(0, canonOrigMap[pos]).split('\n').length);
+        pos = canonContent.indexOf(canonSnippet, pos + 1);
+      }
+      return { status: 'ambiguous', lines };
+    }
+    return {
+      status: 'found',
+      start: canonOrigMap[canonFirst],
+      end: canonOrigMap[canonFirst + canonSnippet.length],
+      mode: 'quote-canonicalized'
     };
   }
 
@@ -1973,6 +2024,9 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
           }
           return relPath.toLowerCase().includes(lowerQuery);
         };
+        // Short all-letter queries (e.g. `uoc` → `useOrchestrationController.ts`)
+        // are camelCase shorthands: substring match first, fuzzy-rank as fallback.
+        const isCamelCaseShorthand = (q: string): boolean => q.length >= 2 && q.length <= 8 && /^[A-Za-z]+$/.test(q);
 
         let globTruncated = false;
         if (typeof desktop.globFiles === 'function') {
@@ -1982,6 +2036,14 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
             const matched = direct.files.filter(matchesQuery);
             if (matched.length > 0 || !globTruncated || query.length < 2 || typeof desktop.searchContent !== 'function') {
               const shown = matched.slice(0, limit);
+              if (shown.length === 0 && !regex && isCamelCaseShorthand(query)) {
+                const ranked = rankFilesByFuzzy(query, direct.files, limit);
+                const fuzzyShown = ranked.map((r) => r.item);
+                if (fuzzyShown.length === 0) {
+                  return { ok: true, content: clip(`No files match "${query}".${globTruncated ? ' (scan truncated at 2,000 paths — narrow with include)' : ''}`) };
+                }
+                return { ok: true, content: clip(`${fuzzyShown.join('\n')}`) };
+              }
               if (shown.length === 0) {
                 return { ok: true, content: clip(`No files match "${query}".${globTruncated ? ' (scan truncated at 2,000 paths — narrow with include)' : ''}`) };
               }
