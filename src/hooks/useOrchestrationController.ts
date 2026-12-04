@@ -62,7 +62,7 @@ import { compactHistory, compactRollingTurns } from '../lib/compaction';
 import { contextFitNotice, fitChatRequest, type ChatRequestFit, type SystemContext } from '../lib/contextBudget';
 import type { ContextManifest } from '../lib/contextManifest';
 import { revalidateManifestAfterTurn } from '../lib/contextManifest';
-import type { DesktopDiagnostic, ShadRoxDesktopAPI } from '../lib/desktop';
+import type { DesktopDiagnostic, DesktopJobEvent, ShadRoxDesktopAPI } from '../lib/desktop';
 import { normalizeSlashes, warnBridgeError } from '../lib/diagnostics';
 import { dedupePaths } from '../lib/paths';
 import { decideOrchestration, toolRoundCapForPrompt } from '../lib/orchestrate';
@@ -1268,17 +1268,18 @@ export function useOrchestrationController({
                 if (idx < 0) return message;
                 const nextActivity = [...message.toolActivity];
                 const cur = nextActivity[idx];
-                const isExit = event.kind === 'exit';
+                const isExit = event.type === 'exit';
+                const exitCode = isExit ? (event as Extract<DesktopJobEvent, { type: 'exit' }>).exitCode : 0;
                 nextActivity[idx] = {
                   ...cur,
                   jobId: event.jobId || cur.jobId,
-                  backgrounded: event.kind === 'background' ? true : cur.backgrounded,
+                  backgrounded: event.type === 'backgrounded' ? true : cur.backgrounded,
                   status: isExit
-                    ? ((event.exitCode ?? 0) === 0 ? 'done' : 'failed')
-                    : event.kind === 'background'
+                    ? ((exitCode ?? 0) === 0 ? 'done' : 'failed')
+                    : event.type === 'backgrounded'
                       ? 'backgrounded'
                       : (cur.status ?? 'running'),
-                  ...(isExit ? { ok: (event.exitCode ?? 0) === 0 } : {})
+                  ...(isExit ? { ok: (exitCode ?? 0) === 0 } : {})
                 };
                 return { ...message, toolActivity: nextActivity };
               }));
@@ -1308,22 +1309,23 @@ export function useOrchestrationController({
           ? desktop.onJobEvent((event) => {
               if (event.workspaceId !== nativeWorkspaceId) return;
               setMessages((previous) => previous.map((message) => {
-                if (message.id !== messageId || !message.toolActivity?.length) return message;
+                if (message.id !== modelMessage.id || !message.toolActivity?.length) return message;
                 const idx = matchJobActivityIndex(message.toolActivity, event.jobId, event.runId);
                 if (idx < 0) return message;
                 const nextActivity = [...message.toolActivity];
                 const cur = nextActivity[idx];
-                const isExit = event.kind === 'exit';
+                const isExit = event.type === 'exit';
+                const exitCode = isExit ? (event as Extract<DesktopJobEvent, { type: 'exit' }>).exitCode : 0;
                 nextActivity[idx] = {
                   ...cur,
                   jobId: event.jobId || cur.jobId,
-                  backgrounded: event.kind === 'background' ? true : cur.backgrounded,
+                  backgrounded: event.type === 'backgrounded' ? true : cur.backgrounded,
                   status: isExit
-                    ? ((event.exitCode ?? 0) === 0 ? 'done' : 'failed')
-                    : event.kind === 'background'
+                    ? ((exitCode ?? 0) === 0 ? 'done' : 'failed')
+                    : event.type === 'backgrounded'
                       ? 'backgrounded'
                       : (cur.status ?? 'running'),
-                  ...(isExit ? { ok: (event.exitCode ?? 0) === 0 } : {})
+                  ...(isExit ? { ok: (exitCode ?? 0) === 0 } : {})
                 };
                 return { ...message, toolActivity: nextActivity };
               }));
@@ -1333,7 +1335,7 @@ export function useOrchestrationController({
           ? desktop.onJobOutput((event) => {
               if (event.workspaceId !== nativeWorkspaceId || !event.chunk) return;
               setMessages((previous) => previous.map((message) => {
-                if (message.id !== messageId || !message.toolActivity?.length) return message;
+                if (message.id !== modelMessage.id || !message.toolActivity?.length) return message;
                 const idx = matchJobActivityIndex(message.toolActivity, event.jobId, event.runId);
                 if (idx < 0) return message;
                 const nextActivity = [...message.toolActivity];
@@ -1945,7 +1947,7 @@ export function useOrchestrationController({
             declinedReason: 'No folder is open, so no terminal is available.'
           };
         }
-        const result = await desktop.runCommand(nativeWorkspaceId, argv, commandApprovalNotice(argv));
+        const result = await desktop.runCommand(nativeWorkspaceId, argv, commandApprovalNotice(argv), { runId: `cmd_${Date.now()}` });
         if (result.deniedReason) {
           return {
             argv,
@@ -2793,8 +2795,6 @@ export function useOrchestrationController({
           );
           setResumePrefixes((previous) => ({ ...previous, [messageId]: '' }));
         } finally {
-          unsubResumeJobEvent?.();
-          unsubResumeJobOutput?.();
           setIsGenerating(false);
           setActiveStatusMessage(null);
           chatDispatchLockRef.current = false;

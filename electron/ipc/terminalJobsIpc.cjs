@@ -25,6 +25,7 @@ const TERMINAL_OUTPUT_PAUSE_BYTES = 64 * 1024;
 
 const COMMAND_IDLE_TIMEOUT_MS = 300_000;
 const COMMAND_AUTO_BACKGROUND_MS = 120_000;
+const SILENT_HANG_TIMEOUT_MS = 45_000;
 const JOB_CEILING_MS = 30 * 60_000;
 const JOB_BUFFER_BYTES = 200 * 1024;
 const JOB_TAIL_CHARS = 4_000;
@@ -357,7 +358,7 @@ function disposeAgentPty(workspaceId) {
 
 function getOrCreateAgentPty(workspaceId, initialCwd) {
   const existing = agentPtySessions.get(workspaceId);
-  if (existing && !existing.dead) return existing;
+  if (existing && !existing.dead && !existing.ptyBusy) return existing;
 
   const env = resolveTerminalPlan({ mode: 'agent' }).env;
   const isWin = process.platform === 'win32';
@@ -383,7 +384,8 @@ function getOrCreateAgentPty(workspaceId, initialCwd) {
     queue: Promise.resolve(),
     activeHandler: null,
     dataSub: null,
-    exitSub: null
+    exitSub: null,
+    ptyBusy: false
   };
 
   session.dataSub = ptyProcess.onData((chunk) => {
@@ -467,6 +469,7 @@ function executeInPersistentPty(text, initialCwd, meta, risk, releaseLock) {
     let flushTimer = null;
     let idleTimer = null;
     let autoBgTimer = null;
+    let silentHangTimer = null;
     const ceilingTimer = setTimeout(() => killActive('ceiling'), JOB_CEILING_MS);
 
     const settle = (result) => {
@@ -487,6 +490,7 @@ function executeInPersistentPty(text, initialCwd, meta, risk, releaseLock) {
       clearTimeout(ceilingTimer);
       if (idleTimer) clearTimeout(idleTimer);
       if (autoBgTimer) clearTimeout(autoBgTimer);
+      if (silentHangTimer) clearTimeout(silentHangTimer);
       if (flushTimer) { clearTimeout(flushTimer); flushOutput(); }
     };
 
@@ -495,6 +499,13 @@ function executeInPersistentPty(text, initialCwd, meta, risk, releaseLock) {
       idleTimer = null;
       if (job.backgrounded) return;
       idleTimer = setTimeout(() => killActive('idle'), COMMAND_IDLE_TIMEOUT_MS);
+      if (silentHangTimer) clearTimeout(silentHangTimer);
+      silentHangTimer = null;
+      if (job.backgrounded) return;
+      silentHangTimer = setTimeout(() => {
+        silentHangTimer = null;
+        killActive('silent-hang');
+      }, SILENT_HANG_TIMEOUT_MS);
     };
 
     const cleanPtyOutput = (raw) => {
@@ -510,6 +521,7 @@ function executeInPersistentPty(text, initialCwd, meta, risk, releaseLock) {
       if (job.status !== 'running') return;
       releaseOnce();
       session.activeHandler = null;
+      session.ptyBusy = false;
       job.status = job.killedReason === 'user' ? 'killed' : timedOut ? 'timed_out' : 'exited';
       job.exitCode = exitCode;
       job.timedOut = timedOut;
@@ -546,12 +558,14 @@ function executeInPersistentPty(text, initialCwd, meta, risk, releaseLock) {
       if (job.status !== 'running' || job.killedReason) return;
       job.killedReason = reason;
       disposeAgentPty(workspaceId);
-      const timedOut = reason === 'idle' || reason === 'ceiling';
+      const timedOut = reason === 'idle' || reason === 'ceiling' || reason === 'silent-hang';
       const note = reason === 'idle'
         ? `\n[killed after ${COMMAND_IDLE_TIMEOUT_MS / 1000}s with no output]`
         : reason === 'ceiling'
           ? `\n[killed at the ${JOB_CEILING_MS / 60000}-minute job ceiling]`
-          : '\n[killed by job_control]';
+          : reason === 'silent-hang'
+            ? `\n[silent hang: no output for ${SILENT_HANG_TIMEOUT_MS / 1000}s; process tree killed]`
+            : '\n[killed by job_control]';
       finalize(1, timedOut, note);
     };
 
@@ -578,6 +592,7 @@ function executeInPersistentPty(text, initialCwd, meta, risk, releaseLock) {
       });
     };
 
+    session.ptyBusy = true;
     session.activeHandler = {
       onData(chunk) {
         rawOutput += chunk;
@@ -735,6 +750,7 @@ function executeCommandNow(text, cwd, meta = {}, releaseLock = null) {
     let idleTimer = null;
     let autoBgTimer = null;
     let killTimer = null;
+    let silentHangTimer = null;
     const ceilingTimer = setTimeout(() => requestKill('ceiling'), JOB_CEILING_MS);
 
     const settle = (result) => {
@@ -761,6 +777,15 @@ function executeCommandNow(text, cwd, meta = {}, releaseLock = null) {
       idleTimer = null;
       if (job.backgrounded || job.devServer || job.ready) return;
       idleTimer = setTimeout(() => requestKill('idle'), COMMAND_IDLE_TIMEOUT_MS);
+      // Silent-hang watchdog: non-server jobs that produce zero output for
+      // 45s are killed instead of wedging for the full idle/ceiling window.
+      if (silentHangTimer) clearTimeout(silentHangTimer);
+      silentHangTimer = null;
+      if (job.backgrounded || job.devServer || job.ready) return;
+      silentHangTimer = setTimeout(() => {
+        silentHangTimer = null;
+        requestKill('silent-hang');
+      }, SILENT_HANG_TIMEOUT_MS);
     };
     job.resetIdle = resetIdle;
 
@@ -807,6 +832,12 @@ function executeCommandNow(text, cwd, meta = {}, releaseLock = null) {
       job.backgrounded = true;
       if (autoBgTimer) { clearTimeout(autoBgTimer); autoBgTimer = null; }
       if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+      // Non-server jobs keep their silent-hang watchdog armed after
+      // auto-background so a quietly-hung process still gets killed.
+      if (job.devServer && silentHangTimer) {
+        clearTimeout(silentHangTimer);
+        silentHangTimer = null;
+      }
       emitJobEvent({ type: 'backgrounded', jobId: job.id, workspaceId, command: text, tier: job.tier, reason });
       settle({
         stdout: stripAnsi(ring.tail(JOB_TAIL_CHARS)),
@@ -856,6 +887,7 @@ function executeCommandNow(text, cwd, meta = {}, releaseLock = null) {
       clearTimeout(ceilingTimer);
       if (idleTimer) clearTimeout(idleTimer);
       if (autoBgTimer) clearTimeout(autoBgTimer);
+      if (silentHangTimer) clearTimeout(silentHangTimer);
       if (killTimer) clearTimeout(killTimer);
       if (exitDrainTimer) clearTimeout(exitDrainTimer);
       if (flushTimer) { clearTimeout(flushTimer); flushOutput(); }
@@ -895,12 +927,14 @@ function executeCommandNow(text, cwd, meta = {}, releaseLock = null) {
     };
 
     const resolveExitResult = (closeCode) => {
-      const timedOut = job.killedReason === 'idle' || job.killedReason === 'ceiling';
+      const timedOut = job.killedReason === 'idle' || job.killedReason === 'ceiling' || job.killedReason === 'silent-hang';
       const note = job.killedReason === 'idle'
         ? `\n[killed after ${COMMAND_IDLE_TIMEOUT_MS / 1000}s with no output]`
         : job.killedReason === 'ceiling'
           ? `\n[killed at the ${JOB_CEILING_MS / 60000}-minute job ceiling]`
-          : job.killedReason === 'user' ? '\n[killed by job_control]' : '';
+          : job.killedReason === 'silent-hang'
+            ? `\n[silent hang: no output for ${SILENT_HANG_TIMEOUT_MS / 1000}s; process tree killed]`
+            : job.killedReason === 'user' ? '\n[killed by job_control]' : '';
       const rawCode = typeof closeCode === 'number'
         ? closeCode
         : (typeof child.exitCode === 'number' ? child.exitCode : observedExitCode);

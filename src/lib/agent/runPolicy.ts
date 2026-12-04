@@ -265,7 +265,9 @@ function hasActionableMutationOutsideNoEditGuard(prompt: string): boolean {
   const explanatoryLead = findLeadWithoutPriorAction(prompt, EXPLANATORY_LEAD_SEARCH_RE);
   const interrogativeLead = findLeadWithoutPriorAction(prompt, INTERROGATIVE_LEAD_SEARCH_RE);
   if (!memoryRequest && !explanatoryLead && !interrogativeLead) {
-    return verbPattern(isAudit).test(outsideGuard);
+    // Under a no-edit guard, only explicit code-mutation verbs count. Execution
+    // verbs (build/test/run/verify) are inspection topics, not mutations.
+    return EXPLICIT_CODE_MUTATION_RE.test(outsideGuard);
   }
   if (hasPoliteMutationRequest(prompt, isAudit) || hasMutationAfterBoundary(outsideGuard, true, isAudit)) {
     return true;

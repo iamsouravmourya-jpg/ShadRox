@@ -746,8 +746,7 @@ export function ToolActivityFeed({
           {tools.map((tool, index) => {
             const stepLiveActive = Boolean(
               streaming
-              && (tool.status === 'running'
-                || (tool.status === undefined && !hasContent && index === tools.length - 1))
+              && (tool.status === 'running' || tool.status === 'backgrounded')
             );
             return (
               <ToolStepRow

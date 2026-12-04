@@ -149,7 +149,8 @@ test('job_control has a native schema with the full action set, chars and an opt
 
 test('the prompt teaches risk tiers, auto-backgrounding and job_control', () => {
   const prompt = describeTools(3).join('\n');
-  assert.match(prompt, /JOBS: a command still running after 30 seconds/);
+  assert.match(prompt, /JOBS: a command still running after 120 seconds/);
+  assert.match(prompt, /killed after 45s/);
   assert.match(prompt, /job_control/);
   assert.match(prompt, /risk-tiered/);
   assert.match(prompt, /npm install/);
