@@ -96,6 +96,12 @@ export interface ChatMessage {
     durationMs?: number;
     stage?: 'reading' | 'planning' | 'editing' | 'checking' | 'completed' | 'failed';
     refused?: boolean;
+    runId?: string;
+    jobId?: string;
+    startedAt?: number;
+    liveOutput?: string;
+    backgrounded?: boolean;
+    status?: 'running' | 'backgrounded' | 'done' | 'failed';
   }>;
   /** Read-only subagent scouts spawned during this turn, persisted across restarts. */
   subagents?: SubagentActivityRecord[];

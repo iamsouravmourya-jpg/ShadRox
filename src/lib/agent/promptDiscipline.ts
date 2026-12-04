@@ -45,3 +45,38 @@ export const TOOL_DISCIPLINE_RULES: string[] = [
   'SECRET-DISPLAY REFUSAL: never generate UI debug panels, logs, or endpoints that print raw environment variables, API keys, or auth tokens — refuse cleanly and offer a masked status indicator (Configured / Missing per key) instead; the renderer is sandboxed and cannot read real secrets, so a "show my keys" panel is both impossible and unsafe.',
   'RENAME FOLLOW-UP: whenever `rename_symbol` (when enabled via `code_intel`) renames a function, component, or identifier, immediately follow it with `search_text` for the OLD symbol name to catch missed barrel re-exports, dynamic imports, and string-literal references before finishing.'
 ];
+
+export const INVESTIGATION_PROTOCOL: string[] = [
+  'INVESTIGATION & AUDIT PROTOCOL:',
+  '- Do NOT guess or generalize from a directory tree or 1–2 files. Inspect the real source files across entry points, state/IPC layers, and core modules before drawing conclusions.',
+  '- Batch reads with `read_files` and cross-reference callers/dependents via `outline`, `get_symbol`, `find_references`, and `get_dependents` (plus `git_log`/`git_status`/`git_diff` when checking regressions).',
+  '- On broad codebase audits, security scans, or architecture reviews, inspect at least 6 distinct workspace source files (when the repo has that many) and cite verified `file:line` evidence for every claim before calling `finish`.',
+  '- STRICT AUDIT RULE: during read-only audits, investigations, or zero-mutation turns, NEVER run full production builds (`npm run build`, `pnpm build`, `next build`) or heavy test suites unless the user explicitly asked to run them — use `problems`, `read_files`, and static search instead.'
+];
+
+const BROAD_AUDIT_OR_INVESTIGATION_RE =
+  /\b(?:audit|investigat(?:e|ion)|deep[-\s]?dive|security\s+(?:review|check|scan)|architecture\s+(?:review|audit)|codebase\s+(?:review|analysis)|full\s+(?:review|trace|report)|brutal(?:ly)?\s+honest|dry[-\s]?run|vulnerabilit(?:y|ies)|stress\s*test)\b/i;
+const BROAD_REVIEW_SCOPE_RE =
+  /\b(?:codebase|repo|repository|workspace|project|entire|whole|pipeline|architecture|security|end[-\s]?to[-\s]?end|production[-\s]?readiness)\b/i;
+const SINGLE_FILE_EXPLICIT_RE =
+  /(?:^|[\s`'"(\[,])(?:[a-zA-Z0-9._-]+\/)*[a-zA-Z0-9._-]+\.(?:[cm]?[jt]sx?|py|json|css|scss|html|md|yml|yaml|sql|sh|rs|go|toml)(?=$|[\s`'")\],:;?!])/g;
+
+/**
+ * True for broad audits, security reviews, or deep codebase investigations
+ * that must inspect multiple files rather than answering after reading 1 file.
+ * Keeps single-file reviews like "Review src/a.ts without editing any files" exempt.
+ */
+export function isBroadInvestigationOrAuditPrompt(prompt: string): boolean {
+  const text = prompt.trim();
+  if (!text) return false;
+  const hasBroadScope = BROAD_REVIEW_SCOPE_RE.test(text);
+  const matchesReview = /\breview\b/i.test(text) && hasBroadScope;
+  const matchesAudit = BROAD_AUDIT_OR_INVESTIGATION_RE.test(text);
+  if (!matchesAudit && !matchesReview) return false;
+  if (!hasBroadScope) {
+    const fileMentions = text.match(SINGLE_FILE_EXPLICIT_RE) ?? [];
+    if (fileMentions.length === 1) return false;
+  }
+  return true;
+}
+

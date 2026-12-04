@@ -77,7 +77,7 @@ function formatNodeScriptCommand(
 
 export function planVerification(
   manifests: ProjectManifests,
-  options?: { nonInteractive?: boolean }
+  options?: { nonInteractive?: boolean; innerLoop?: boolean }
 ): VerifyPlan {
   const entries = new Set(manifests.rootEntries);
   if (manifests.packageJson !== null) {
@@ -90,12 +90,19 @@ export function planVerification(
     }
     const manager = LOCKFILE_MANAGERS.find(([lockfile]) => entries.has(lockfile))?.[1] ?? 'npm';
     const nonInteractive = options?.nonInteractive === true;
+    const innerLoop = options?.innerLoop === true;
     const chosen: string[] = [];
-    // One typecheck alias is enough. Core build/test must not be crowded out by
-    // several scripts that all invoke the same compiler.
-    for (const name of [...TYPECHECK_ALIASES, 'build', 'test', ...OPTIONAL_SCRIPT_PREFERENCE]) {
+    // Inner-loop verification prioritizes fast compiler + lint + unit test feedback and skips slow
+    // production bundles (`build`) unless a build-affecting config changed or no faster checks exist.
+    const candidateOrder = innerLoop
+      ? [...TYPECHECK_ALIASES, ...OPTIONAL_SCRIPT_PREFERENCE, 'test']
+      : [...TYPECHECK_ALIASES, 'build', 'test', ...OPTIONAL_SCRIPT_PREFERENCE];
+    for (const name of candidateOrder) {
       if (chosen.length >= 3) break;
       if (typeof scripts[name] === 'string' && (scripts[name] as string).trim()) chosen.push(name);
+    }
+    if (innerLoop && chosen.length === 0 && typeof scripts.build === 'string' && scripts.build.trim()) {
+      chosen.push('build');
     }
     const commands = chosen
       .map((script) => formatNodeScriptCommand(manager, script, String(scripts[script] ?? ''), nonInteractive));
@@ -120,6 +127,28 @@ export function planVerification(
     return { kind: 'dotnet', packageManager: 'dotnet', commands: ['dotnet test --nologo'] };
   }
   return { kind: 'unknown', packageManager: null, commands: [] };
+}
+
+const BUILD_AFFECTING_FILE_RE =
+  /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|tsconfig(?:\.[^/]+)?\.json|vite\.config\.[^/]+|next\.config\.[^/]+|webpack\.config\.[^/]+|rollup\.config\.[^/]+|postcss\.config\.[^/]+|tailwind\.config\.[^/]+|index\.html)$|^(?:electron|scripts)\//i;
+
+const EXPLICIT_BUILD_ASK_RE =
+  /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?build\b|\b(?:production|full)\s+build\b|\b(?:dist|installer|nsis|msix|appx)\b/i;
+
+export function needsFullProductionBuild(
+  modifiedPaths: Iterable<string> | null | undefined,
+  options?: { userAsk?: string; unknownWrites?: number }
+): boolean {
+  if (options?.userAsk && EXPLICIT_BUILD_ASK_RE.test(options.userAsk)) return true;
+  if ((options?.unknownWrites ?? 0) > 0) return true;
+  if (!modifiedPaths) return true;
+  let count = 0;
+  for (const raw of modifiedPaths) {
+    count += 1;
+    const clean = raw.replace(/\\/g, '/').replace(/^\.\//, '');
+    if (BUILD_AFFECTING_FILE_RE.test(clean)) return true;
+  }
+  return count === 0;
 }
 
 /** A run_command line that counts as verification when it exits for real. */

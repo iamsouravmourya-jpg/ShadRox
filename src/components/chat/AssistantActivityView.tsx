@@ -472,16 +472,24 @@ export function summarizeToolOutput(output: string): string {
   ].join('\n'));
 }
 
+const COMMAND_STEP_NAMES = new Set(['run_command', 'verify', 'test_changed']);
+
 function ToolStepRow({
   tool,
   isLiveActive,
   recovered,
-  turnStreaming
+  turnStreaming,
+  liveNow,
+  onBackgroundJob,
+  onStopJob
 }: {
   tool: NonNullable<ChatMessage['toolActivity']>[number];
   isLiveActive: boolean;
   recovered: boolean;
   turnStreaming?: boolean;
+  liveNow: number;
+  onBackgroundJob?: (jobId?: string, runId?: string) => void;
+  onStopJob?: (jobId?: string, runId?: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [errorDetailsOpen, setErrorDetailsOpen] = useState(false);
@@ -499,25 +507,39 @@ function ToolStepRow({
     adjusted: { label: 'ADJ', tone: 'text-ink-3', Icon: RotateCcw },
     failed: { label: 'FAIL', tone: 'text-danger', Icon: AlertCircle }
   };
-  const config = tool.refused
-    ? { label: 'HELD', tone: 'text-ink-3', Icon: RotateCcw }
-    : stageStyles[stage] || { label: 'STEP', tone: 'text-ink-3', Icon: Terminal };
+  const config = tool.status === 'backgrounded'
+    ? { label: 'BG', tone: 'text-cool', Icon: Terminal }
+    : tool.refused
+      ? { label: 'HELD', tone: 'text-ink-3', Icon: RotateCcw }
+      : stageStyles[stage] || { label: 'STEP', tone: 'text-ink-3', Icon: Terminal };
   const StageIcon = config.Icon;
   const safeLabel = redactString(tool.label);
   const safeError = tool.error ? redactString(tool.error) : undefined;
   const isPatchMismatchError = Boolean(
     safeError && /(?:not applied|closest region on disk|text not found|old text not found)/i.test(safeError)
   );
-  const durationLabel = formatToolDuration(tool.durationMs);
+  const isCommandStep = COMMAND_STEP_NAMES.has(tool.name);
+  const isRunningCommand = Boolean(
+    turnStreaming
+    && isCommandStep
+    && (tool.status === 'running' || tool.status === 'backgrounded')
+  );
+  const canControlJob = Boolean(isRunningCommand && (tool.jobId || tool.runId));
+  const liveElapsedMs = isLiveActive && tool.startedAt ? Math.max(0, liveNow - tool.startedAt) : undefined;
+  const durationLabel = formatToolDuration(liveElapsedMs ?? tool.durationMs);
+  const safeLiveOutput = (tool.status === 'running' || tool.status === 'backgrounded') && tool.liveOutput
+    ? redactString(tool.liveOutput)
+    : null;
 
   return (
     <div className="border-b border-line/60 last:border-b-0">
-      <button
-        type="button"
-        onClick={() => setOpen((prev) => !prev)}
-        className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-[11px] transition-colors hover:bg-surface/80"
-      >
-        <div className="flex min-w-0 items-center gap-2">
+      <div className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[11px] transition-colors hover:bg-surface/80">
+        <button
+          type="button"
+          onClick={() => setOpen((prev) => !prev)}
+          aria-expanded={open}
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+        >
           <StageIcon className={`h-3.5 w-3.5 shrink-0 ${config.tone}`} />
           <span className={`shrink-0 rounded-md border border-line bg-surface px-1.5 py-0.5 font-mono text-[9.5px] font-semibold uppercase tracking-wider shadow-[inset_0_1px_0_var(--btn-highlight)] ${config.tone}`}>
             {config.label}
@@ -525,7 +547,7 @@ function ToolStepRow({
           <span className="truncate font-mono text-[11px] text-ink-2" title={safeLabel}>
             {safeLabel}
           </span>
-        </div>
+        </button>
         <div className="flex shrink-0 items-center gap-1.5 font-mono text-[10px] text-ink-4">
           {durationLabel && (
             <span className="flex items-center gap-0.5 tabular-nums">
@@ -533,8 +555,30 @@ function ToolStepRow({
               {durationLabel}
             </span>
           )}
+          {canControlJob && tool.status === 'running' && onBackgroundJob && (
+            <button
+              type="button"
+              onClick={() => onBackgroundJob(tool.jobId, tool.runId)}
+              title="Move this running command to background and let the assistant continue"
+              className="cursor-pointer rounded border border-line bg-surface px-1.5 py-0.5 text-[9.5px] font-semibold text-ink-2 transition-colors hover:border-accent-line hover:text-accent"
+            >
+              Background
+            </button>
+          )}
+          {canControlJob && onStopJob && (
+            <button
+              type="button"
+              onClick={() => onStopJob(tool.jobId, tool.runId)}
+              title="Stop this running command"
+              className="cursor-pointer rounded border border-danger/30 bg-danger/10 px-1.5 py-0.5 text-[9.5px] font-semibold text-danger transition-colors hover:bg-danger/20"
+            >
+              Stop
+            </button>
+          )}
           {isLiveActive ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+          ) : tool.status === 'backgrounded' ? (
+            <Clock className="h-3.5 w-3.5 text-cool" />
           ) : tool.refused || isCalmAdjustment ? (
             <RotateCcw className="h-3 w-3 text-ink-4" />
           ) : tool.ok ? (
@@ -542,9 +586,23 @@ function ToolStepRow({
           ) : (
             <AlertCircle className="h-3.5 w-3.5 text-danger" />
           )}
-          <ChevronRight className={`h-3 w-3 text-ink-4 transition-transform ${open ? 'rotate-90' : ''}`} />
+          <button
+            type="button"
+            onClick={() => setOpen((prev) => !prev)}
+            aria-label={open ? `Collapse details for ${safeLabel}` : `Expand details for ${safeLabel}`}
+            aria-expanded={open}
+            className="cursor-pointer rounded p-0.5 text-ink-4 hover:text-ink"
+          >
+            <ChevronRight className={`h-3 w-3 text-ink-4 transition-transform ${open ? 'rotate-90' : ''}`} />
+          </button>
         </div>
-      </button>
+      </div>
+
+      {safeLiveOutput && (
+        <pre className="mx-3 mb-2 max-h-16 overflow-hidden whitespace-pre-wrap break-all rounded border border-line bg-base px-2 py-1 font-mono text-[9.5px] leading-snug text-ink-3">
+          {safeLiveOutput}
+        </pre>
+      )}
 
       {open && (
         <div className="space-y-2 border-t border-line/60 bg-base px-2.5 py-2 text-[10.5px]">
@@ -601,32 +659,40 @@ function ToolStepRow({
 export function ToolActivityFeed({
   tools,
   streaming,
+  hasContent = false,
   turnDurationMs,
-  turnStartedAt
+  turnStartedAt,
+  onBackgroundJob,
+  onStopJob
 }: {
   tools: NonNullable<ChatMessage['toolActivity']>;
   streaming?: boolean;
+  hasContent?: boolean;
   turnDurationMs?: number;
   turnStartedAt?: number;
+  onBackgroundJob?: (jobId?: string, runId?: string) => void;
+  onStopJob?: (jobId?: string, runId?: string) => void;
 }) {
   // Open live steps while the agent is actively executing so users see progress
   // immediately, then fold cleanly into a compact summary once the turn settles.
-  const [expanded, setExpanded] = useState(Boolean(streaming));
+  const isFeedLive = Boolean(streaming && !hasContent);
+  const hasRunningSteps = tools.some((t) => t.status === 'running' || t.status === 'backgrounded');
+  const [expanded, setExpanded] = useState(Boolean(isFeedLive || (streaming && hasRunningSteps)));
   const [liveNow, setLiveNow] = useState(() => Date.now());
 
   useEffect(() => {
-    setExpanded(Boolean(streaming));
-  }, [streaming]);
+    setExpanded(Boolean(isFeedLive || (streaming && hasRunningSteps)));
+  }, [isFeedLive, streaming, hasRunningSteps]);
 
   useEffect(() => {
-    if (!streaming || !turnStartedAt) return;
+    if (!streaming || (!turnStartedAt && !hasRunningSteps)) return;
     setLiveNow(Date.now());
     const timer = window.setInterval(() => setLiveNow(Date.now()), 250);
     return () => window.clearInterval(timer);
-  }, [streaming, turnStartedAt]);
+  }, [streaming, turnStartedAt, hasRunningSteps]);
 
   const recoveredIndices = useMemo(() => findRecoveredToolIndices(tools), [tools]);
-  const summary = useMemo(() => summarizeToolActivity(tools, { streaming }), [tools, streaming]);
+  const summary = useMemo(() => summarizeToolActivity(tools, { streaming: isFeedLive }), [tools, isFeedLive]);
   const elapsedMs = streaming && turnStartedAt
     ? Math.max(0, liveNow - turnStartedAt)
     : (turnDurationMs ?? (summary.totalDurationMs > 0 ? summary.totalDurationMs : undefined));
@@ -643,12 +709,12 @@ export function ToolActivityFeed({
       >
         <div className="flex min-w-0 items-center gap-2">
           <span className="grid size-6 shrink-0 place-items-center rounded-lg border border-line-2 bg-surface text-accent shadow-[inset_0_1px_0_var(--btn-highlight),0_1px_2px_rgba(0,0,0,0.2)]">
-            {streaming ? <Loader2 className="h-3 w-3 animate-spin" /> : <ListTree className="h-3 w-3" />}
+            {isFeedLive ? <Loader2 className="h-3 w-3 animate-spin" /> : <ListTree className="h-3 w-3" />}
           </span>
           <span className="truncate font-semibold tracking-[-0.01em] text-ink">
-            {streaming ? 'Working' : 'Operations'} · {summary.total} step{summary.total === 1 ? '' : 's'}
+            {isFeedLive ? 'Working' : 'Operations'} · {summary.total} step{summary.total === 1 ? '' : 's'}
           </span>
-          {!streaming && summary.failed > 0 && (
+          {!isFeedLive && summary.failed > 0 && (
             <span className="shrink-0 rounded-md border border-danger/30 bg-danger/10 px-1.5 py-px font-mono text-[9.5px] text-danger">
               {summary.failed} failed
             </span>
@@ -677,15 +743,25 @@ export function ToolActivityFeed({
 
       {expanded && (
         <div className="max-h-64 overflow-y-auto border-t border-line bg-surface/50">
-          {tools.map((tool, index) => (
-            <ToolStepRow
-              key={`${tool.name}-${index}`}
-              tool={tool}
-              isLiveActive={Boolean(streaming && index === tools.length - 1)}
-              recovered={recoveredIndices.has(index)}
-              turnStreaming={streaming}
-            />
-          ))}
+          {tools.map((tool, index) => {
+            const stepLiveActive = Boolean(
+              streaming
+              && (tool.status === 'running'
+                || (tool.status === undefined && !hasContent && index === tools.length - 1))
+            );
+            return (
+              <ToolStepRow
+                key={tool.runId ? `${tool.runId}-${index}` : `${tool.name}-${index}`}
+                tool={tool}
+                isLiveActive={stepLiveActive}
+                recovered={recoveredIndices.has(index)}
+                turnStreaming={streaming}
+                liveNow={liveNow}
+                onBackgroundJob={onBackgroundJob}
+                onStopJob={onStopJob}
+              />
+            );
+          })}
         </div>
       )}
     </div>

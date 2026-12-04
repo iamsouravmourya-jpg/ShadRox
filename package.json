@@ -95,7 +95,8 @@
     "artifactName": "ShadRox-v${version}-Setup.${ext}",
     "asar": true,
     "asarUnpack": [
-      "node_modules/@esbuild/**/*"
+      "node_modules/@esbuild/**/*",
+      "node_modules/node-pty/**/*"
     ],
     "directories": {
       "output": "dist_desktop"
@@ -140,9 +141,9 @@
       }
     ],
     "win": {
+      "icon": "assets/icon.ico",
       "target": [
-        "nsis",
-        "appx"
+        "nsis"
       ]
     },
     "appx": {

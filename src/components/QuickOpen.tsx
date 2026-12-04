@@ -658,17 +658,15 @@ export function QuickOpen({
               Esc
             </kbd>
           )}
-          {!docked && (
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1 text-ink-4 hover:text-ink cursor-pointer"
-              title="Close"
-              aria-label="Close search"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1 text-ink-4 hover:text-ink cursor-pointer"
+            title="Close"
+            aria-label="Close search"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
 
         {panelMode === 'content' && showReplace && (

@@ -529,10 +529,12 @@ interface TerminalPanelProps {
   workspaceId: string;
   workspaceName: string;
   onClose: () => void;
+  embeddedInDock?: boolean;
 }
 
-export function TerminalPanel({ desktop, workspaceId, workspaceName, onClose }: TerminalPanelProps) {
+export function TerminalPanel({ desktop, workspaceId, workspaceName, onClose, embeddedInDock = false }: TerminalPanelProps) {
   const [sessionsState, dispatch] = useReducerCompat(workspaceId);
+  const containerRef = useRef<HTMLElement>(null);
   const surfacesRef = useRef(new Map<string, TerminalSurfaceHandle>());
   const [height, setHeight] = useState(() => readTerminalHeight(getStorage(), window.innerHeight));
   const [isFindOpen, setIsFindOpen] = useState(false);
@@ -693,11 +695,18 @@ export function TerminalPanel({ desktop, workspaceId, workspaceName, onClose }: 
     findInputRef.current?.focus();
   }, [isFindOpen, active?.key]);
 
-  // Ctrl+F from outside the xterm element (the find bar itself, the header).
+  // Ctrl+F from inside the terminal dock (the find bar itself, header, or xterm surface).
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
       if (event.code !== 'KeyF') return;
+      const container = containerRef.current;
+      const target = event.target instanceof Node ? event.target : null;
+      const activeEl = document.activeElement;
+      const insideTerminal = Boolean(
+        container && ((target && container.contains(target)) || (activeEl && container.contains(activeEl)))
+      );
+      if (!insideTerminal) return;
       if (event.target instanceof HTMLElement && event.target.tagName === 'INPUT') return;
       event.preventDefault();
       keyHandlers.current.openFind();
@@ -877,10 +886,12 @@ export function TerminalPanel({ desktop, workspaceId, workspaceName, onClose }: 
 
   return (
     <section
-      className="flex min-h-0 shrink-0 flex-col border-line bg-base"
-      style={{ height }}
+      ref={containerRef}
+      className={embeddedInDock ? 'flex h-full min-h-0 flex-1 flex-col bg-base' : 'flex min-h-0 shrink-0 flex-col border-line bg-base'}
+      style={embeddedInDock ? undefined : { height }}
       aria-label="Terminal"
     >
+      {!embeddedInDock && (
       <div
         role="separator"
         aria-orientation="horizontal"
@@ -905,6 +916,7 @@ export function TerminalPanel({ desktop, workspaceId, workspaceName, onClose }: 
           <ChevronUp className="h-2.5 w-2.5 text-ok" />
         </div>
       </div>
+      )}
 
       <div className="flex h-8 shrink-0 items-center gap-2 border-b border-line bg-base-2/95 px-2">
         <div role="tablist" aria-label="Terminal sessions" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">

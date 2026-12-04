@@ -20,7 +20,7 @@ const { createMachineDelta, LIMITS: MACHINE_LIMITS } = require('./machine-delta.
 const { createMachineGit } = require('./machine-git.cjs');
 const { createMachineReceipt } = require('./machine-receipt.cjs');
 const { initDefaultBetaLogger, getDefaultBetaLogger } = require('./beta-logger.cjs');
-const { unwrapErrorMessage } = require('./error-utils.cjs');
+const { unwrapErrorMessage, safeSend } = require('./error-utils.cjs');
 
 const { PREVIEW_SCHEME, APP_SCHEME, APP_ORIGIN, createPreviewProtocolService } = require('./ipc/previewProtocol.cjs');
 const { createCommandProofRecorder, registerProofHandlers } = require('./ipc/debugProofIpc.cjs');
@@ -101,8 +101,8 @@ function handleMachineSensitive(channel, handler) {
 }
 
 const previewRuntime = createPreviewRuntime({
-  onOutput: (output) => mainWindow?.webContents.send('preview:output', output),
-  onBackendOutput: (output) => mainWindow?.webContents.send('preview:backend-output', output),
+  onOutput: (output) => safeSend(mainWindow, 'preview:output', output),
+  onBackendOutput: (output) => safeSend(mainWindow, 'preview:backend-output', output),
   orphansFile: path.join(app.getPath('userData'), 'preview-orphans.json')
 });
 const typeScriptService = createTypeScriptService({
@@ -251,7 +251,7 @@ async function handleSecondInstanceLaunch(argv, workingDirectory) {
   if (!folder) return;
   if (activeWorkspaceId) {
     if (workspaceAccess.getWorkspace(activeWorkspaceId)?.root === folder) return;
-    mainWindow?.webContents.send('preview:output', {
+    safeSend(mainWindow, 'preview:output', {
       workspaceId: activeWorkspaceId,
       type: 'status',
       message: `Another ShadRox asked to open ${folder}. Open it from Recents to switch workspaces.`
@@ -385,7 +385,7 @@ async function createWindow() {
       ? `[Route: ${frameRoute}] ${details.message}`
       : details.message;
     if (level === 'error') previewConsoleErrors.record(workspaceId, taggedMessage);
-    mainWindow?.webContents.send('preview:output', {
+    safeSend(mainWindow, 'preview:output', {
       workspaceId,
       type: 'console',
       message: `[preview ${level}] ${taggedMessage}`
@@ -514,9 +514,7 @@ app.whenReady().then(async () => {
     app,
     dialog,
     broadcast: (payload) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('updater:status', payload);
-      }
+      safeSend(mainWindow, 'updater:status', payload);
     },
     log: (message) => console.warn('[updater]', message)
   });
@@ -537,6 +535,7 @@ function createQuitCleanupHandler(options) {
     getMcpController,
     workspaceService,
     terminalSessions,
+    disposeAllTerminalResources,
     commandJobs,
     killProcessTree,
     getUpdater,
@@ -570,6 +569,7 @@ function createQuitCleanupHandler(options) {
     };
 
     trackAsync('updater dispose', () => getUpdater()?.dispose?.());
+    trackAsync('terminal resources dispose', () => disposeAllTerminalResources?.());
 
     if (terminalSessions) {
       for (const [sessionId, sessionInfo] of [...terminalSessions]) {
@@ -670,6 +670,7 @@ const handleBeforeQuit = createQuitCleanupHandler({
   getMcpController: () => mcpController,
   workspaceService,
   terminalSessions,
+  disposeAllTerminalResources,
   commandJobs,
   killProcessTree,
   getUpdater: () => updater,

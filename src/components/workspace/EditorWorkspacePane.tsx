@@ -1,5 +1,5 @@
-import { Suspense, lazy, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { AlertCircle, FolderOpen, Terminal as TerminalIcon } from 'lucide-react';
+import { Suspense, lazy, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { AlertCircle, ChevronUp, FolderOpen, Terminal as TerminalIcon, Trash2, X } from 'lucide-react';
 import type {
   DefinitionNavigation,
   EditorQuickFixActions,
@@ -22,6 +22,13 @@ import type { DesktopDiagnostic, OutlineSymbol, SemanticToken, ShadRoxDesktopAPI
 import type { ProviderId } from '../../lib/providers';
 import { StagedReviewOverlay } from './StagedReviewOverlay';
 import { getPreviewConsoleSnapshot, subscribePreviewConsole } from '../../lib/previewConsoleStore';
+import {
+  TERMINAL_MIN_HEIGHT,
+  readTerminalHeight,
+  terminalHeightFromDrag,
+  terminalHeightFromKey,
+  writeTerminalHeight
+} from '../../lib/terminal/dockHeight';
 
 export interface EditorWorkspacePaneProps {
   isPreviewOpen: boolean;
@@ -59,11 +66,24 @@ export interface EditorWorkspacePaneProps {
   isTerminalOpen: boolean;
   terminalAvailable: boolean;
   onCloseTerminal: () => void;
+  isConsoleDockOpen: boolean;
+  activeDockTab: 'terminal' | 'console';
+  onSelectDockTab: (tab: 'terminal' | 'console') => void;
+  onCloseConsoleDock: () => void;
+  onClearPreviewConsole: () => void;
   reviewEntry: PendingChangeEntry | null;
   reviewBusy?: boolean;
   onAcceptReview: (path: string) => void;
   onRejectReview: (path: string) => void;
   onCloseReview: () => void;
+}
+
+function getDockStorage(): Storage | null {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
 }
 
 export function EditorWorkspacePane({
@@ -93,6 +113,11 @@ export function EditorWorkspacePane({
   isTerminalOpen,
   terminalAvailable,
   onCloseTerminal,
+  isConsoleDockOpen,
+  activeDockTab,
+  onSelectDockTab,
+  onCloseConsoleDock,
+  onClearPreviewConsole,
   reviewEntry,
   reviewBusy,
   onAcceptReview,
@@ -105,17 +130,41 @@ export function EditorWorkspacePane({
     getPreviewConsoleSnapshot
   );
   const terminalAvailableHere = Boolean(isTerminalOpen && terminalAvailable && desktop && nativeWorkspaceId);
-  const [dockTab, setDockTab] = useState<'terminal' | 'console'>('terminal');
-  const showDock = terminalAvailableHere || consoleEntries.length > 0;
-  const activeDockTab = terminalAvailableHere ? dockTab : 'console';
+  const showDock = terminalAvailableHere || isConsoleDockOpen;
+  const effectiveDockTab: 'terminal' | 'console' = terminalAvailableHere
+    ? (isConsoleDockOpen ? activeDockTab : 'terminal')
+    : 'console';
+
+  const [dockHeight, setDockHeight] = useState(() => readTerminalHeight(getDockStorage(), window.innerHeight));
+  const dockHeightRef = useRef(dockHeight);
+  dockHeightRef.current = dockHeight;
+  const dockDragRef = useRef<{ pointerId: number; startY: number; startHeight: number } | null>(null);
+
+  const startDockDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    dockDragRef.current = { pointerId: event.pointerId, startY: event.clientY, startHeight: dockHeightRef.current };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+  const moveDockDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dockDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    setDockHeight(terminalHeightFromDrag(drag.startHeight, event.clientY - drag.startY, window.innerHeight));
+  };
+  const endDockDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (dockDragRef.current?.pointerId !== event.pointerId) return;
+    dockDragRef.current = null;
+    writeTerminalHeight(getDockStorage(), dockHeightRef.current);
+  };
+
   return (
-    <div className="order-2 flex-1 min-w-0 min-h-0 flex flex-col">
+    <div
+      className={
+        isPreviewOpen && isPreviewFullscreen
+          ? 'fixed inset-0 z-50 flex flex-col bg-base'
+          : 'order-2 flex-1 min-w-0 min-h-0 flex flex-col'
+      }
+    >
       {isPreviewOpen ? (
-        isPreviewFullscreen ? (
-          <div className="flex-1 min-h-0" />
-        ) : (
-          <div className="flex-1 min-h-0 flex flex-col">{previewPane}</div>
-        )
+        <div className="flex-1 min-h-0 flex flex-col">{previewPane}</div>
       ) : (
         <div className="flex-1 min-w-0 min-h-0 flex flex-col">
           {workspace.files.length === 0 && workspace.workspace?.kind !== 'folder' ? (
@@ -235,14 +284,41 @@ export function EditorWorkspacePane({
         </div>
       )}
       {showDock && (
-        <div className="h-56 shrink-0 flex flex-col border-t border-line">
+        <div
+          className="shrink-0 flex flex-col overflow-hidden border-t border-line bg-base"
+          style={{ height: dockHeight }}
+        >
+          <div
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label="Resize bottom panel"
+            aria-valuenow={dockHeight}
+            aria-valuemin={TERMINAL_MIN_HEIGHT}
+            tabIndex={0}
+            onPointerDown={startDockDrag}
+            onPointerMove={moveDockDrag}
+            onPointerUp={endDockDrag}
+            onPointerCancel={endDockDrag}
+            onKeyDown={(event) => {
+              if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+              event.preventDefault();
+              setDockHeight(terminalHeightFromKey(dockHeightRef.current, event.key, window.innerHeight));
+              writeTerminalHeight(getDockStorage(), dockHeightRef.current);
+            }}
+            className="group h-1.5 shrink-0 cursor-row-resize bg-overlay-2 hover:bg-ok/40 focus:bg-ok/60 focus:outline-none"
+            title="Drag to resize bottom panel"
+          >
+            <div className="flex h-full items-center justify-center opacity-0 group-hover:opacity-100">
+              <ChevronUp className="h-2.5 w-2.5 text-ok" />
+            </div>
+          </div>
           <div className="flex h-7 shrink-0 items-center gap-1 border-b border-line bg-surface-2/60 px-2">
             {terminalAvailableHere && (
               <button
                 type="button"
-                onClick={() => setDockTab('terminal')}
+                onClick={() => onSelectDockTab('terminal')}
                 className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
-                  activeDockTab === 'terminal' ? 'bg-overlay text-ink' : 'text-ink-3 hover:text-ink'
+                  effectiveDockTab === 'terminal' ? 'bg-overlay text-ink' : 'text-ink-3 hover:text-ink'
                 }`}
               >
                 <TerminalIcon className="h-3 w-3" />
@@ -251,17 +327,46 @@ export function EditorWorkspacePane({
             )}
             <button
               type="button"
-              onClick={() => setDockTab('console')}
+              onClick={() => onSelectDockTab('console')}
               className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
-                activeDockTab === 'console' ? 'bg-overlay text-ink' : 'text-ink-3 hover:text-ink'
+                effectiveDockTab === 'console' ? 'bg-overlay text-ink' : 'text-ink-3 hover:text-ink'
               }`}
             >
               Preview Console
               {consoleEntries.length > 0 && <span className="text-[9px] text-ink-3">({consoleEntries.length})</span>}
             </button>
+            <div className="ml-auto flex items-center gap-1">
+              {effectiveDockTab === 'console' && consoleEntries.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onClearPreviewConsole}
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-ink-4 hover:bg-overlay hover:text-ink cursor-pointer"
+                  title="Clear preview console"
+                  aria-label="Clear preview console"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  Clear
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  if (effectiveDockTab === 'terminal' && terminalAvailableHere) {
+                    onCloseTerminal();
+                  } else {
+                    onCloseConsoleDock();
+                  }
+                }}
+                className="rounded p-0.5 text-ink-4 hover:bg-overlay hover:text-ink cursor-pointer"
+                title={effectiveDockTab === 'terminal' && terminalAvailableHere ? 'Close terminal' : 'Close preview console'}
+                aria-label={effectiveDockTab === 'terminal' && terminalAvailableHere ? 'Close terminal' : 'Close preview console'}
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
-          <div className="min-h-0 flex-1">
-            {activeDockTab === 'terminal' && terminalAvailableHere ? (
+          <div className="min-h-0 flex-1 overflow-hidden">
+            {effectiveDockTab === 'terminal' && terminalAvailableHere ? (
               <Suspense fallback={<div className="h-full bg-base px-3 py-2 text-xs text-ink-4">Loading terminal…</div>}>
                 <TerminalPanel
                   key={nativeWorkspaceId}
@@ -269,6 +374,7 @@ export function EditorWorkspacePane({
                   workspaceId={nativeWorkspaceId!}
                   workspaceName={workspace.workspace?.name ?? 'Workspace'}
                   onClose={onCloseTerminal}
+                  embeddedInDock
                 />
               </Suspense>
             ) : (

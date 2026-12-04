@@ -122,6 +122,8 @@ interface ChatPanelProps {
   queuedMessages?: Array<{ id: string; text: string }>;
   onCancelQueuedMessage?: (id: string) => void;
   onStop: () => void;
+  onBackgroundJob?: (jobId?: string, runId?: string) => void;
+  onStopJob?: (jobId?: string, runId?: string) => void;
   /** Halts an in-flight run at its next boundary, leaving it resumable. */
   onPauseOrchestration?: () => void;
   /** Continues a paused run from the milestones it already paid for. */
@@ -488,7 +490,9 @@ export function ChatPanel({
   commandApproval = null,
   onRespondCommandApproval,
   entitlement = null,
-  onUpgradePlan
+  onUpgradePlan,
+  onBackgroundJob,
+  onStopJob
 }: ChatPanelProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
@@ -1318,10 +1322,10 @@ export function ChatPanel({
                     </span>
                     <span className="text-[11.5px] font-semibold tracking-tight text-ink">ShadRox</span>
                     <span className="font-mono tabular-nums text-[10px] text-ink-4">{message.timestamp}</span>
-                    {message.streaming && (
+                    {message.streaming && !message.content && (!message.toolActivity || message.toolActivity.length === 0) && (
                       <span className="ml-auto inline-flex items-center gap-1.5 text-[10.5px] font-medium text-accent">
                         <Loader2 className="size-3 animate-spin" />
-                        {message.content ? 'Writing…' : 'Working…'}
+                        Working…
                       </span>
                     )}
                   </div>
@@ -1348,8 +1352,11 @@ export function ChatPanel({
                   <ToolActivityFeed
                     tools={message.toolActivity}
                     streaming={message.streaming}
+                    hasContent={Boolean(message.content)}
                     turnDurationMs={message.durationMs}
                     turnStartedAt={message.startedAt}
+                    onBackgroundJob={onBackgroundJob}
+                    onStopJob={onStopJob}
                   />
                 )}
 
@@ -1407,7 +1414,7 @@ export function ChatPanel({
                     <>
                       {renderMarkdownContent(maskFileWrites(message.content, workspaceFiles, outcomeFor))}
                       {message.streaming && (
-                        <StreamingResponseFooter phase={livePhase} onStop={onStop} />
+                        <StreamingResponseFooter phase={livePhase} />
                       )}
                     </>
                   );
@@ -1416,7 +1423,6 @@ export function ChatPanel({
                 {(() => {
                   const patchSet = patchSets.find((set) => set.messageId === message.id);
                   if (!patchSet || message.streaming) return null;
-                  const pendingCount = patchSet.patches.filter((patch) => patch.status === 'pending').length;
                   const fileCount = new Set(patchSet.patches.map((patch) => patch.path.toLowerCase())).size;
                   const editCount = patchSet.patches.length;
                   return (
@@ -1427,47 +1433,16 @@ export function ChatPanel({
                           Changes · {fileCount} file{fileCount === 1 ? '' : 's'}
                           {editCount > fileCount ? ` · ${editCount} edits` : ''}
                         </div>
-                        <div className="flex items-center gap-2">
+                        {typeFixCounts?.[message.id] ? (
                           <button
                             type="button"
-                            onClick={() => onOpenSettings('BILLING')}
-                            title="View plans and billing (managed on the ShadRox website)"
-                            className="rounded-md border border-accent-line bg-accent-soft px-2 py-0.5 text-[10px] font-semibold text-accent transition-colors hover:bg-accent-strong/20 cursor-pointer"
+                            onClick={() => onFixTypeErrors?.(message.id)}
+                            title="Ask the model to fix only the type errors this apply introduced"
+                            className="rounded-md border border-warn/30 bg-warn/10 px-2 py-0.5 text-[10px] font-semibold text-warn transition-colors hover:bg-warn/20 cursor-pointer"
                           >
-                            Upgrade plan
+                            Fix {typeFixCounts[message.id]} type error{typeFixCounts[message.id] === 1 ? '' : 's'}
                           </button>
-                          <label
-                            title="Apply AI file changes immediately instead of asking first"
-                            className="flex items-center gap-1 text-[10px] text-ink-4 cursor-pointer"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={autoApplyChanges}
-                              onChange={onToggleAutoApply}
-                              className="accent-[var(--accent)] cursor-pointer"
-                            />
-                            Auto-apply
-                          </label>
-                          {typeFixCounts?.[message.id] ? (
-                            <button
-                              type="button"
-                              onClick={() => onFixTypeErrors?.(message.id)}
-                              title="Ask the model to fix only the type errors this apply introduced"
-                              className="rounded-md border border-warn/30 bg-warn/10 px-2 py-0.5 text-[10px] font-semibold text-warn transition-colors hover:bg-warn/20 cursor-pointer"
-                            >
-                              Fix {typeFixCounts[message.id]} type error{typeFixCounts[message.id] === 1 ? '' : 's'}
-                            </button>
-                          ) : null}
-                          {pendingCount > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => onAcceptAllPatches(message.id)}
-                              className="rounded-md border border-accent-line bg-accent-soft px-2 py-0.5 text-[10px] font-semibold text-accent transition-colors hover:bg-accent-strong/20 cursor-pointer"
-                            >
-                              Accept all
-                            </button>
-                          )}
-                        </div>
+                        ) : null}
                       </div>
                       <div className="space-y-1">
                         {patchSet.patches.map((patch, index) => (
@@ -1667,6 +1642,8 @@ export function ChatPanel({
           activeStatusMessage,
           isGenerating,
           onStop,
+          onBackgroundJob,
+          onStopJob,
           onPauseOrchestration,
           onResumeOrchestration,
           onOpenSettings,
@@ -1891,25 +1868,13 @@ export function ChatPanel({
           </div>
         )}
 
-        {/* Live Agent Phase / Activity Status */}
-        {activeStatusMessage && (
-          <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-accent-line/70 bg-accent-soft/80 px-3 py-1.5 text-[11px] text-accent shadow-[inset_0_1px_0_var(--btn-highlight)] backdrop-blur-md">
-            <div className="flex items-center gap-2 min-w-0">
-              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
-              <span className="truncate font-mono text-[10.5px] text-accent">
-                {activeStatusMessage}
-              </span>
-            </div>
-            {onStop && isGenerating && (
-              <button
-                type="button"
-                onClick={onStop}
-                className="apple-btn-danger flex items-center gap-1 rounded-lg px-2 py-0.5 text-[10px] font-semibold cursor-pointer shrink-0"
-              >
-                <Square className="h-2.5 w-2.5 fill-current" />
-                Stop
-              </button>
-            )}
+        {/* Live Agent Phase / Activity Status (only when active message is not already rendering streaming progress) */}
+        {activeStatusMessage && !messages.some((m) => m.id === lastAssistantId && m.streaming && (Boolean(m.content) || Boolean(m.toolActivity?.length))) && (
+          <div className="mb-2 flex items-center gap-2 rounded-xl border border-accent-line/70 bg-accent-soft/80 px-3 py-1.5 text-[11px] text-accent shadow-[inset_0_1px_0_var(--btn-highlight)] backdrop-blur-md">
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
+            <span className="truncate font-mono text-[10.5px] text-accent">
+              {activeStatusMessage}
+            </span>
           </div>
         )}
 
@@ -2327,33 +2292,31 @@ export function ChatPanel({
                 )}
               </div>
 
-              {/* Token usage: Free BYOK badge or Starter remaining % */}
-              <button
-                type="button"
-                onClick={() => setIsUsagePanelOpen((value) => !value)}
-                aria-label={
-                  starterSummary.isStarter
-                    ? starterSummary.limitReached
+              {/* Token usage: Starter remaining % (header already renders the BYOK button) */}
+              {starterSummary.isStarter && (
+                <button
+                  type="button"
+                  onClick={() => setIsUsagePanelOpen((value) => !value)}
+                  aria-label={
+                    starterSummary.limitReached
                       ? 'Starter token pool exhausted — open token usage details'
                       : `Starter token pool ${starterSummary.composerLabel} remaining`
-                    : 'Free BYOK plan — open token usage details'
-                }
-                title={
-                  starterSummary.isStarter
-                    ? starterSummary.limitReached
+                  }
+                  title={
+                    starterSummary.limitReached
                       ? 'Starter limit reached — BYOK remains active'
                       : `Token usage (${starterSummary.composerLabel} remaining)`
-                    : 'Free · BYOK plan'
-                }
-                className={`apple-btn mr-1 flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 font-mono text-[10px] tabular-nums cursor-pointer ${
-                  starterSummary.isStarter && starterSummary.limitReached
-                    ? 'border border-warn/40 bg-warn/10 text-warn hover:bg-warn/15'
-                    : 'bg-surface-2/60 text-ink-3 hover:text-ink'
-                }`}
-              >
-                <BarChart3 size={11} />
-                {starterSummary.composerLabel}
-              </button>
+                  }
+                  className={`apple-btn mr-1 flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 font-mono text-[10px] tabular-nums cursor-pointer ${
+                    starterSummary.limitReached
+                      ? 'border border-warn/40 bg-warn/10 text-warn hover:bg-warn/15'
+                      : 'bg-surface-2/60 text-ink-3 hover:text-ink'
+                  }`}
+                >
+                  <BarChart3 size={11} />
+                  {starterSummary.composerLabel}
+                </button>
+              )}
 
               {/* Quick trigger for @ mentions */}
               <button

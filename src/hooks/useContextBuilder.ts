@@ -5,7 +5,7 @@ import { buildProjectMemoryContext } from '../lib/agent/projectMemory';
 import { createMcpToolHandle, discoveryNotes, type McpToolHandle } from '../lib/agent/mcpTools';
 import { buildRepoMap as buildRankedRepoMap, buildOryTree, renderOryTree } from '../lib/agent/repoMap';
 import { resolvePreFlightSemanticFallback } from '../lib/agent/semanticIndex';
-import { CHAT_PROMPT_CORE, TOOL_DISCIPLINE_RULES } from '../lib/agent/promptDiscipline';
+import { CHAT_PROMPT_CORE, INVESTIGATION_PROTOCOL, TOOL_DISCIPLINE_RULES, isBroadInvestigationOrAuditPrompt } from '../lib/agent/promptDiscipline';
 import { buildConversationalSystemContext, isConversationalTurn } from '../lib/agent/conversationalContext';
 import type { TurnIntentResult } from '../lib/agent/runPolicy';
 import { DEFAULT_MAX_TOOL_ROUNDS } from '../lib/agent/toolLoop';
@@ -463,6 +463,9 @@ export function useContextBuilder({
           '- Answer the user\'s question, audit, or architecture plan directly using read/search tools.',
           '- Do NOT edit files on disk and do NOT output `path=` edit blocks.'
         );
+      }
+      if (isBroadInvestigationOrAuditPrompt(query)) {
+        core.push(...INVESTIGATION_PROTOCOL);
       }
 
       // 2. SEMI-STATIC WORKSPACE CONTEXT

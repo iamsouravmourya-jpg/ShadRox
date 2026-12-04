@@ -2087,3 +2087,41 @@ test('toolLoop syncs update_tasks and read_files into Working Memory and attache
     assert.equal(lastTurn.imageData, sampleImage, 'screenshot imageData rides multimodal on the observation turn');
   });
 });
+
+test('broad audit/investigation prompts block premature finish before 6 distinct files are inspected and succeed once 6 files are read', async () => {
+  const sampleFiles = new Map<string, string>([
+    ['src/a.ts', 'export const a = 1;\n'],
+    ['src/b.ts', 'export const b = 2;\n'],
+    ['src/c.ts', 'export const c = 3;\n'],
+    ['src/d.ts', 'export const d = 4;\n'],
+    ['src/e.ts', 'export const e = 5;\n'],
+    ['src/f.ts', 'export const f = 6;\n']
+  ]);
+  await withBridge({
+    readFile: async (_id: string, p: string) => ({ name: p, content: sampleFiles.get(p) ?? 'export {};\n', version: 'v1' }),
+    loadFiles: async (_id: string, paths: string[]) => ({
+      files: paths.map((name) => ({ name, content: sampleFiles.get(name) ?? 'export {};\n', version: 'v1' })),
+      missing: []
+    })
+  }, async () => {
+    const model = scripted([
+      toolBlock([{ name: 'read_file', args: { path: 'src/a.ts' } }]),
+      toolBlock([{ name: 'finish', args: { summary: 'Premature summary after 1 file.', verified: false } }]),
+      toolBlock([{ name: 'read_files', args: { paths: ['src/b.ts', 'src/c.ts', 'src/d.ts', 'src/e.ts', 'src/f.ts'] } }]),
+      toolBlock([{ name: 'finish', args: { summary: 'Thorough audit across 6 files.', verified: false } }])
+    ]);
+    const result = await runToolRounds({
+      messages: [{ role: 'user', content: 'Perform a deep-dive security audit of the entire codebase' }],
+      workspaceId: 'ws-audit-6-files',
+      aborted: () => false,
+      stream: model.stream
+    });
+    assert.equal(result.stopReason, 'finish');
+    const finishAttempts = result.activity.filter((entry) => entry.name === 'finish');
+    assert.equal(finishAttempts.length, 2);
+    assert.equal(finishAttempts[0].ok, false);
+    assert.equal(finishAttempts[0].refused, true);
+    assert.equal(finishAttempts[1].ok, true);
+  });
+});
+

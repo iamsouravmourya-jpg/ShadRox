@@ -255,3 +255,16 @@ test('code_intel and apply_patch bundles auto-unlock cleanly for refactor/archit
   assert.equal(simpleEdit.enabledBundles.has('code_intel'), false);
   assert.equal(simpleEdit.enabledBundles.has('apply_patch'), false);
 });
+
+test('audit, review, and security prompts auto-unlock git and code_intel bundles on Round 1', () => {
+  for (const prompt of [
+    'Perform a deep-dive security audit of the entire codebase',
+    'Review the workspace architecture for race conditions',
+    'Check security across the auth endpoints'
+  ]) {
+    const intent = classifyTurnIntent({ prompt, workspaceOpen: true, hasGitRepo: true });
+    assert.equal(intent.enabledBundles.has('git'), true, `Expected git bundle for "${prompt}"`);
+    assert.equal(intent.enabledBundles.has('code_intel'), true, `Expected code_intel bundle for "${prompt}"`);
+  }
+});
+

@@ -348,6 +348,7 @@ const agentPtySessions = new Map();
 function disposeAgentPty(workspaceId) {
   const session = agentPtySessions.get(workspaceId);
   if (!session) return;
+  session.dead = true;
   agentPtySessions.delete(workspaceId);
   try { session.dataSub?.dispose?.(); } catch { /* ignore */ }
   try { session.exitSub?.dispose?.(); } catch { /* ignore */ }
@@ -619,7 +620,16 @@ function executeInPersistentPty(text, initialCwd, meta, risk, releaseLock) {
     const wrappedCommand = session.isWin
       ? `${text} & echo ${markerPrefix}!ERRORLEVEL!:!CD!\r`
       : `${text}; __srx_ec=$?; printf '\\n${markerPrefix}%s:%s\\n' "$__srx_ec" "$PWD"\n`;
-    session.ptyProcess.write(wrappedCommand);
+    try {
+      if (session.dead) {
+        finalize(1, false, 'Terminal session closed before the command could run.');
+        return;
+      }
+      session.ptyProcess.write(wrappedCommand);
+    } catch (error) {
+      session.dead = true;
+      finalize(1, false, `Failed to write to terminal: ${unwrapErrorMessage(error)}`);
+    }
   });
 
   const next = session.queue.then(runTask, runTask);
@@ -950,6 +960,7 @@ function registerTerminalAndJobHandlers({
     recordCommandProof: customRecorder || (async () => {})
   };
   const mainWindow = {
+    isDestroyed: () => Boolean(getMainWindow()?.isDestroyed?.()),
     get webContents() {
       return getMainWindow()?.webContents;
     }
@@ -1009,7 +1020,7 @@ function registerTerminalAndJobHandlers({
       cwd: workspace.root, env: { ...integrated.env, TERM: 'xterm-256color' }, useConpty: process.platform === 'win32',
       windowsHide: true
     });
-    const sessionInfo = { workspaceId, mode: plan.mode, label: plan.label, launchCwd: workspace.root, terminal };
+    const sessionInfo = { workspaceId, mode: plan.mode, label: plan.label, launchCwd: workspace.root, terminal, dead: false };
     const forwarder = createTerminalOutputForwarder(
       (data) => safeSend(mainWindow, 'terminal:output', { workspaceId, sessionId, type: 'data', data }),
       { pause: () => terminal.pause(), resume: () => terminal.resume() }
@@ -1018,6 +1029,7 @@ function registerTerminalAndJobHandlers({
     terminalSessions.set(sessionId, sessionInfo);
     terminal.onData((data) => forwarder.push(data));
     terminal.onExit(({ exitCode }) => {
+      sessionInfo.dead = true;
       forwarder.dispose();
       terminalSessions.delete(sessionId);
       safeSend(mainWindow, 'terminal:output', { workspaceId, sessionId, type: 'exit', exitCode });
@@ -1029,24 +1041,36 @@ function registerTerminalAndJobHandlers({
     assertTrustedRenderer(event);
     const sessionInfo = terminalSessions.get(sessionId);
     if (!sessionInfo || sessionInfo.workspaceId !== workspaceId || typeof data !== 'string' || data.length > 64_000) throw new Error('Invalid terminal session or input.');
-    sessionInfo.terminal.write(data);
+    if (sessionInfo.dead) throw new Error('Terminal session has exited.');
+    try {
+      sessionInfo.terminal.write(data);
+    } catch (error) {
+      sessionInfo.dead = true;
+      throw new Error(`Terminal write failed: ${unwrapErrorMessage(error)}`);
+    }
   });
 
   handleMachineSensitive('terminal:resize', async (event, workspaceId, sessionId, cols, rows) => {
     assertTrustedRenderer(event);
     const sessionInfo = terminalSessions.get(sessionId);
     if (!sessionInfo || sessionInfo.workspaceId !== workspaceId) throw new Error('Invalid terminal session.');
+    if (sessionInfo.dead) return;
     const size = clampTerminalSize(cols, rows);
-    sessionInfo.terminal.resize(size.cols, size.rows);
+    try {
+      sessionInfo.terminal.resize(size.cols, size.rows);
+    } catch {
+      sessionInfo.dead = true;
+    }
   });
 
   handleMachineSensitive('terminal:close', async (event, workspaceId, sessionId) => {
     assertTrustedRenderer(event);
     const sessionInfo = terminalSessions.get(sessionId);
     if (!sessionInfo || sessionInfo.workspaceId !== workspaceId) return;
+    sessionInfo.dead = true;
     terminalSessions.delete(sessionId);
-    sessionInfo.forwarder?.dispose();
-    sessionInfo.terminal.kill();
+    try { sessionInfo.forwarder?.dispose(); } catch { /* ignore */ }
+    try { sessionInfo.terminal.kill(); } catch { /* already dead */ }
   });
 
   handleMachineSensitive('terminal:list-sessions', async (event, workspaceId) => {
@@ -1116,7 +1140,7 @@ function registerTerminalAndJobHandlers({
             });
             win.once?.('closed', onWindowClosed);
             contents.once?.('destroyed', onWindowClosed);
-            contents.send('terminal:approval-request', {
+            if (!safeSend(win, 'terminal:approval-request', {
               id: approvalId,
               workspaceId,
               command: approvedCommand,
@@ -1125,7 +1149,11 @@ function registerTerminalAndJobHandlers({
               tier: risk?.tier || 'MUTATE',
               dangerousReasons: Array.isArray(risk?.dangerousReasons) ? risk.dangerousReasons : [],
               outOfRootPaths: Array.isArray(risk?.outOfRootPaths) ? risk.outOfRootPaths : []
-            });
+            })) {
+              pendingApprovals.delete(approvalId);
+              cleanup();
+              resolve(false);
+            }
           });
         }
 
@@ -1336,6 +1364,7 @@ function disposeAllTerminalResources() {
   // Dispose all interactive terminal sessions: detach forwarders and kill PTYs
   // so late pipe events can no longer try to send to a destroyed webContents.
   for (const [sessionId, sessionInfo] of [...terminalSessions]) {
+    if (sessionInfo) sessionInfo.dead = true;
     terminalSessions.delete(sessionId);
     try { sessionInfo?.forwarder?.dispose?.(); } catch { /* ignore */ }
     try { sessionInfo?.terminal?.kill?.(); } catch { /* ignore */ }
@@ -1344,6 +1373,7 @@ function disposeAllTerminalResources() {
   // Dispose all persistent agent PTY sessions: detach data/exit listeners and
   // kill the underlying node-pty process.
   for (const [workspaceId, session] of [...agentPtySessions]) {
+    session.dead = true;
     agentPtySessions.delete(workspaceId);
     try { session.dataSub?.dispose?.(); } catch { /* ignore */ }
     try { session.exitSub?.dispose?.(); } catch { /* ignore */ }

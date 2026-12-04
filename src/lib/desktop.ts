@@ -174,9 +174,11 @@ export interface DesktopJobSummary {
 }
 
 export interface DesktopJobControlRequest {
-  /** `stop` is the canonical kill; `kill` is accepted as an alias. */
-  action: 'list' | 'read_output' | 'status' | 'stop' | 'kill' | 'send_input';
+  /** `stop` is the canonical kill; `kill` is accepted as an alias; `background` moves an active foreground command to background. */
+  action: 'list' | 'read_output' | 'status' | 'stop' | 'kill' | 'send_input' | 'background';
   jobId?: string;
+  /** Optional command correlation id before jobId is known. */
+  runId?: string;
   /** read_output tail-window size when no explicit range is given. */
   chars?: number;
   /** read_output absolute-offset window into the job's rolling output buffer or disk log. */
@@ -195,6 +197,7 @@ export interface DesktopJobControlResult {
   /** action: list */
   jobs?: DesktopJobSummary[];
   jobId?: string;
+  runId?: string;
   command?: string;
   status?: DesktopJobStatus;
   tier?: string;
@@ -221,11 +224,11 @@ export interface DesktopJobControlResult {
 
 /** Lifecycle events on `terminal:job`. Output chunks arrive on `terminal:job-output`. */
 export type DesktopJobEvent =
-  | { type: 'started'; jobId: string; workspaceId: string | null; command: string; cwd: string; tier?: string; devServer?: boolean; autoApproved?: boolean }
-  | { type: 'output'; jobId: string; workspaceId: string | null; chunk: string }
-  | { type: 'backgrounded'; jobId: string; workspaceId: string | null; command: string; tier?: string; reason: string }
-  | { type: 'ready'; jobId: string; workspaceId: string | null; url: string | null }
-  | { type: 'exit'; jobId: string; workspaceId: string | null; exitCode: number; timedOut: boolean; status: DesktopJobStatus; durationMs: number };
+  | { type: 'started'; jobId: string; runId?: string; workspaceId: string | null; command: string; cwd: string; tier?: string; devServer?: boolean; autoApproved?: boolean }
+  | { type: 'output'; jobId: string; runId?: string; workspaceId: string | null; chunk: string }
+  | { type: 'backgrounded'; jobId: string; runId?: string; workspaceId: string | null; command: string; tier?: string; reason: string }
+  | { type: 'ready'; jobId: string; runId?: string; workspaceId: string | null; url: string | null }
+  | { type: 'exit'; jobId: string; runId?: string; workspaceId: string | null; exitCode: number; timedOut: boolean; status: DesktopJobStatus; reason?: string; durationMs: number };
 
 export type DesktopJobOutputEvent = Extract<DesktopJobEvent, { type: 'output' }>;
 
@@ -675,7 +678,7 @@ export interface ShadRoxDesktopAPI {
    * the renderer computed with `commandApprovalNotice`: main shows it above the
    * command and still defaults to blocking, so it informs the decision only.
    */
-  runCommand: (workspaceId: string, command: string, riskNotice?: string) => Promise<DesktopCommandResult>;
+  runCommand: (workspaceId: string, command: string, riskNotice?: string, options?: { runId?: string }) => Promise<DesktopCommandResult>;
   onCommandApprovalRequest?: (listener: (request: CommandApprovalRequest) => void) => () => void;
   respondCommandApproval?: (id: string, approved: boolean) => void;
   /**

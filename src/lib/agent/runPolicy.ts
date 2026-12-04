@@ -1,3 +1,5 @@
+import { isBroadInvestigationOrAuditPrompt } from './promptDiscipline';
+
 export type PermissionMode = 'ask' | 'plan' | 'agent' | 'team';
 
 export type ToolEffect = 'read' | 'write' | 'execute' | 'external' | 'control';
@@ -106,8 +108,11 @@ const CODEBASE_NOUN_RE =
 const EXECUTION_IMPERATIVE_RE =
   /\b(?:implement|build|create|add|edit|modify|update|change|fix|repair|debug|refactor|rewrite|patch|write|replace|insert|extract|convert|delete|remove|rename|move|wire|connect|integrate|scaffold|setup|install|run|test|verify|start|stop|restart|design|style|make|generate|draw|(?<!-)render|optimize|clean|split|decompose|migrate|upgrade|deploy|commit|restore|revert|apply|banao|bana\s*de|kar\s*de|fix\s*kar|theek\s*kar|likh|badal|hata)\b/i;
 
+const EXPLICIT_CODE_MUTATION_RE =
+  /\b(?:implement|create|add|edit|modify|update|change|fix|repair|refactor|rewrite|patch|write|replace|insert|extract|convert|delete|remove|rename|move|wire|connect|integrate|scaffold|setup|install|design|style|make|generate|draw|optimize|clean|split|decompose|migrate|upgrade|deploy|commit|restore|revert|apply|banao|bana\s*de|kar\s*de|fix\s*kar|theek\s*kar|likh|badal|hata)\b/i;
+
 const EXPLORATION_VERB_RE =
-  /\b(?:scan|explore|inspect|check|find|search|list|read|open|trace|audit|review|explain|describe|summarize|walkthrough|overview|check\s*kar|dekho|samjhao)\b/i;
+  /\b(?:scan|explore|inspect|check|find|search|list|read|open|trace|audit|review|evaluate|diagnose|explain|describe|summarize|walkthrough|overview|check\s*kar|dekho|samjhao)\b/i;
 
 const NO_EDIT_GUARD_RE =
   /\b(?:just\s+(?:answer|explain|tell|review|plan|list|show)|don'?t\s+(?:edit|change|modify|touch|write)|do\s+not\s+(?:edit|change|modify|touch|write)|without\s+(?:editing|changing|modifying)|no\s+(?:edits?|changes?|code\s+changes?|writes?)|read[-\s]?only|plan\s+only)\b/i;
@@ -169,11 +174,11 @@ const INTERACTION_INTENT_RE = /\bask\s+me\b/i;
 
 const BUNDLE_RULES: Array<[ToolBundleCategory, RegExp]> = [
   ['preview', /\b(?:preview|ui|ux|css|tailwind|style|layout|blank|white\s*screen|screenshot|render|console|dom|viewport|responsive|navbar|sidebar|modal|button|logo|svg|icon|page|route|component|visual|animation|dark\s*mode|theme|frontend)\b/i],
-  ['git', /\b(?:git|commit|commits|branch|branches|diff|staged|unstaged|merge|rebase|stash|blame)\b/i],
+  ['git', /\b(?:git|commit|commits|branch|branches|diff|staged|unstaged|merge|rebase|stash|blame|audit|review|security)\b/i],
   ['delete', /\b(?:delete|remove|rm|unlink|drop\s+file)\b/i],
   ['web', /\b(?:web|search\s+(?:online|web|google|docs)|internet|url|https?:\/\/|fetch|documentation|mdn|npm\s+package|latest\s+version)\b/i],
   ['memory', MEMORY_INTENT_RE],
-  ['code_intel', /\b(?:references?|usages?|definition|go\s+to\s+def|rename\s+symbol|semantic\s+search|callers|where\s+is\s+\S+\s+used|refactor|symbols?|signatures?|dependents?|dependencies|architecture|trace|audit|extract|split|decompose|wire)\b/i],
+  ['code_intel', /\b(?:references?|usages?|definition|go\s+to\s+def|rename\s+symbol|semantic\s+search|callers|where\s+is\s+\S+\s+used|refactor|symbols?|signatures?|dependents?|dependencies|architecture|trace|audit|review|security|extract|split|decompose|wire)\b/i],
   ['review', /\b(?:diff\s*review|code\s*review|review\s+(?:my|the|this)\s+(?:diff|changes)|audit\s+diff)\b/i],
   ['jobs', /\b(?:background\s+job|jobs|job_control|running\s+server|dev\s+server|port\s+already\s+in\s+use|eaddrinuse|kill\s+server)\b/i],
   ['terminal', /\b(?:terminal|pty|stdin|waiting\s+for\s+input|interactive\s+prompt|answer\s+prompt)\b/i],
@@ -199,27 +204,34 @@ function hasMultiDirectoryOrModuleCue(prompt: string): boolean {
   return false;
 }
 
-function hasCoordinatedMutation(text: string): boolean {
+function verbPattern(explicitCodeOnly: boolean): RegExp {
+  return explicitCodeOnly ? EXPLICIT_CODE_MUTATION_RE : EXECUTION_IMPERATIVE_RE;
+}
+
+function hasCoordinatedMutation(text: string, explicitCodeOnly = false): boolean {
+  const re = verbPattern(explicitCodeOnly);
   const coordinated = /\b(?:and\s+then|and|then|also|but|after\s+that)\s+(?:please\s+)?([a-z]+)/gi;
   for (const match of text.matchAll(coordinated)) {
-    if (EXECUTION_IMPERATIVE_RE.test(match[1])) return true;
+    if (re.test(match[1])) return true;
   }
   return false;
 }
 
-function hasMutationAfterBoundary(text: string, ignoreLeading = false): boolean {
+function hasMutationAfterBoundary(text: string, ignoreLeading = false, explicitCodeOnly = false): boolean {
+  const re = verbPattern(explicitCodeOnly);
   const boundary = /(?:^|[.!?;\n]\s*|,\s*(?=(?:then|also)\b))(?:please\s+)?(?:(?:then|also)\s+)?([a-z]+)/gi;
   for (const match of text.matchAll(boundary)) {
     if (ignoreLeading && match.index === 0) continue;
-    if (EXECUTION_IMPERATIVE_RE.test(match[1])) return true;
+    if (re.test(match[1])) return true;
   }
   return false;
 }
 
-function hasPoliteMutationRequest(text: string): boolean {
+function hasPoliteMutationRequest(text: string, explicitCodeOnly = false): boolean {
+  const re = verbPattern(explicitCodeOnly);
   const request = /\b(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:help\s+me\s+)?(?:also\s+)?([a-z]+)\b/gi;
   for (const match of text.matchAll(request)) {
-    if (EXECUTION_IMPERATIVE_RE.test(match[1])) return true;
+    if (re.test(match[1])) return true;
   }
   return false;
 }
@@ -248,18 +260,21 @@ function findLeadWithoutPriorAction(prompt: string, pattern: RegExp): boolean {
 function hasActionableMutationOutsideNoEditGuard(prompt: string): boolean {
   if (!NO_EDIT_GUARD_RE.test(prompt)) return false;
   const outsideGuard = withoutNoEditGuards(prompt);
+  const isAudit = isBroadInvestigationOrAuditPrompt(prompt);
   const memoryRequest = findLeadMatchWithoutPriorAction(prompt, MEMORY_LEAD_SEARCH_RE);
   const explanatoryLead = findLeadWithoutPriorAction(prompt, EXPLANATORY_LEAD_SEARCH_RE);
   const interrogativeLead = findLeadWithoutPriorAction(prompt, INTERROGATIVE_LEAD_SEARCH_RE);
   if (!memoryRequest && !explanatoryLead && !interrogativeLead) {
-    return EXECUTION_IMPERATIVE_RE.test(outsideGuard);
+    return verbPattern(isAudit).test(outsideGuard);
   }
-  if (hasPoliteMutationRequest(prompt) || hasMutationAfterBoundary(outsideGuard, true)) return true;
+  if (hasPoliteMutationRequest(prompt, isAudit) || hasMutationAfterBoundary(outsideGuard, true, isAudit)) {
+    return true;
+  }
 
   const memoryPayload = memoryRequest
     && MEMORY_PAYLOAD_SEARCH_RE.test(prompt.slice(memoryRequest.index ?? 0));
   if ((explanatoryLead && EXPLANATORY_COMPLEMENT_RE.test(prompt)) || memoryPayload) return false;
-  return hasCoordinatedMutation(outsideGuard);
+  return hasCoordinatedMutation(outsideGuard, isAudit);
 }
 
 export function detectIntentToolBundles(input: TurnIntentInput): Set<ToolBundleCategory> {
@@ -351,6 +366,7 @@ export function classifyTurnIntent(input: TurnIntentInput): TurnIntentResult {
   const enabledBundles = detectIntentToolBundles(input);
   const hasNoEditGuard = NO_EDIT_GUARD_RE.test(prompt);
   const hasScopedMutation = hasNoEditGuard && hasActionableMutationOutsideNoEditGuard(prompt);
+  const isBroadAudit = isBroadInvestigationOrAuditPrompt(prompt);
 
   if (
     PLAN_ASK_RE.test(prompt) ||
@@ -366,9 +382,24 @@ export function classifyTurnIntent(input: TurnIntentInput): TurnIntentResult {
     };
   }
 
+  if (isBroadAudit && !EXPLICIT_CODE_MUTATION_RE.test(prompt)) {
+    return {
+      kind: 'advisory',
+      enabledBundles,
+      writesFiles: false,
+      skipVerify: true,
+      effectivePermissionMode: 'ask',
+      reason: 'broad audit or investigation without explicit code mutation intent'
+    };
+  }
+
+  const startsWithCommandRequest = /^(?:build|run|test|verify|start|restart|stop|debug)\b/i.test(prompt);
   if (
     !hasScopedMutation && (
-      ((QUESTION_LEAD_RE.test(prompt) || EXPLORATION_VERB_RE.test(prompt)) && !EXECUTION_IMPERATIVE_RE.test(prompt)) ||
+      ((QUESTION_LEAD_RE.test(prompt) || EXPLORATION_VERB_RE.test(prompt)) &&
+        !EXPLICIT_CODE_MUTATION_RE.test(prompt) &&
+        !startsWithCommandRequest &&
+        !POLITE_OR_ACTION_REQUEST_RE.test(prompt)) ||
       (INTERROGATIVE_QA_LEAD_RE.test(prompt) && !POLITE_OR_ACTION_REQUEST_RE.test(prompt))
     )
   ) {
@@ -402,5 +433,6 @@ export function promptLooksMutating(prompt: string): boolean {
   const text = prompt.trim();
   if (!text) return false;
   if (NO_EDIT_GUARD_RE.test(text) && !hasActionableMutationOutsideNoEditGuard(text)) return false;
+  if (isBroadInvestigationOrAuditPrompt(text) && !EXPLICIT_CODE_MUTATION_RE.test(text)) return false;
   return EXECUTION_IMPERATIVE_RE.test(text) || FILE_PATH_OR_EXT_RE.test(text);
 }

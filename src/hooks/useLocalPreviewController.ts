@@ -19,6 +19,7 @@ import {
 import { unwrapRuntimeError } from '../lib/preview/errorPrompt';
 import type { AssetMap } from '../lib/assets';
 import type { SecretItem, WorkspaceFile } from '../lib/types';
+import { clearPreviewConsoleEntries } from '../lib/previewConsoleStore';
 import { usePreviewSync } from './usePreviewSync';
 
 /** Keep only entries matching the highest active previewRunId so stale run logs never bleed into context. */
@@ -105,7 +106,7 @@ export function useLocalPreviewController({
   useEffect(() => {
     if (!isPreviewFullscreen) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.defaultPrevented || event.key !== 'Escape') return;
       event.preventDefault();
       setIsPreviewFullscreen(false);
     };
@@ -123,8 +124,12 @@ export function useLocalPreviewController({
 
   const queuePreviewLog = useCallback(
     (entry: DesktopPreviewOutput) => {
+      const normalizedEntry: DesktopPreviewOutput =
+        typeof entry.timestamp === 'number' && Number.isFinite(entry.timestamp)
+          ? entry
+          : { ...entry, timestamp: Date.now() };
       const buffer = previewLogBufferRef.current;
-      buffer.push(entry);
+      buffer.push(normalizedEntry);
       if (buffer.length > 200) buffer.splice(0, buffer.length - 200);
       if (previewLogFlushRef.current !== null) return;
       previewLogFlushRef.current = window.setTimeout(flushPreviewLogs, 120);
@@ -145,6 +150,7 @@ export function useLocalPreviewController({
     activeRemoteRunIdRef.current = null;
     setLocalRuntime({ status: 'idle', url: null });
     setLocalRuntimeLogs([]);
+    clearPreviewConsoleEntries();
     previewLogBufferRef.current = [];
     previewActiveRef.current = false;
     previewStopPendingRef.current = false;
@@ -515,19 +521,25 @@ export function useLocalPreviewController({
   const handleStopLocalPreview = useCallback(() => {
     void stopLocalPreview();
   }, [stopLocalPreview]);
-  const handleClearLocalPreviewLogs = useCallback(() => setLocalRuntimeLogs([]), []);
+  const handleClearLocalPreviewLogs = useCallback(() => {
+    previewLogBufferRef.current = [];
+    setLocalRuntimeLogs([]);
+    clearPreviewConsoleEntries();
+  }, []);
   const handleDismissPreviewError = useCallback(() => setRuntimeError(null), []);
   const handleBrowserConsoleLog = useCallback(
     (entries: { type: string; message: string }[]) => {
       const safeEntries = Array.isArray(entries) ? entries : [];
       if (safeEntries.length === 0) return;
       const previewRunId = activeRemoteRunIdRef.current ?? currentPreviewRunIdRef.current;
+      const now = Date.now();
       setLocalRuntimeLogs((previous) => [
         ...(Array.isArray(previous) ? previous : []),
         ...safeEntries.map((entry) => ({
           type: (entry?.type ?? 'console') as DesktopPreviewOutput['type'],
           message: typeof entry?.message === 'string' ? entry.message : String(entry?.message ?? ''),
           workspaceId: nativeWorkspaceId ?? '',
+          timestamp: now,
           previewRunId
         }))
       ].slice(-200));
@@ -541,6 +553,7 @@ export function useLocalPreviewController({
   const handleClosePreview = useCallback(() => {
     setIsPreviewFullscreen(false);
     setIsPreviewOpen(false);
+    clearPreviewConsoleEntries();
   }, [setIsPreviewFullscreen, setIsPreviewOpen]);
 
   return {

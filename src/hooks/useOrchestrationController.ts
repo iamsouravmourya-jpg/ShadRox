@@ -11,11 +11,13 @@ import {
   type ToolBundleCategory,
   type TurnIntentResult
 } from '../lib/agent/runPolicy';
-import { DEFAULT_MAX_TOOL_ROUNDS, runToolRounds, type ToolLoopResumeState, type ToolLoopResult } from '../lib/agent/toolLoop';
+import { DEFAULT_MAX_TOOL_ROUNDS, runToolRounds, type ToolActivity, type ToolLoopResumeState, type ToolLoopResult } from '../lib/agent/toolLoop';
+import { getTurn } from '../lib/agent/turnState';
+import { isAutoSaveEnabled, listPendingOverrides } from '../lib/agent/pendingChanges';
 import { invalidateSemanticIndexPaths } from '../lib/agent/semanticIndex';
 import { parseToolBlocks, repairAndParseNativeToolArgs, stripToolBlocks } from '../lib/agent/toolProtocol';
 import { buildWorkspaceToolContext, type WorkspaceToolContext } from '../lib/agent/toolGatekeeper';
-import { nativeToolDefinitions, summarizeCall } from '../lib/agent/tools';
+import { nativeToolDefinitions } from '../lib/agent/tools';
 import { inferMilestoneCategory } from '../lib/autonomy/milestoneVerifier';
 import { isRetryableCoordinatorError, withCoordinatorBackoff } from '../lib/agents/coordinatorResilience';
 import { selectTaskMetrics } from '../lib/agents/runView';
@@ -101,6 +103,63 @@ function hasStateChangingToolCall(text: string): boolean {
   return parseToolBlocks(text).some((block) =>
     block.calls.some((call) => STATE_CHANGING_TOOL_NAMES.has(call.name))
   );
+}
+
+const TRACKED_COMMAND_NAMES = new Set(['run_command', 'verify', 'test_changed']);
+
+function appendRollingTail(existing: string | undefined, chunk: string): string {
+  const combined = `${existing ? `${existing}\n` : ''}${chunk}`
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n');
+  const lines = combined
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .filter((line) => line.trim().length > 0);
+  const tail = lines.slice(-3).join('\n');
+  return tail.length > 400 ? tail.slice(-400) : tail;
+}
+
+function mergeLiveToolActivity(
+  previous: ChatMessage['toolActivity'],
+  next: ToolActivity[]
+): ToolActivity[] {
+  if (!previous || previous.length === 0) return next;
+  const byRunId = new Map<string, NonNullable<ChatMessage['toolActivity']>[number]>();
+  for (const prev of previous) {
+    if (prev.runId) byRunId.set(prev.runId, prev);
+  }
+  return next.map((item) => {
+    const prev = item.runId ? byRunId.get(item.runId) : undefined;
+    if (!prev) return item;
+    return {
+      ...item,
+      jobId: item.jobId ?? prev.jobId,
+      liveOutput: item.liveOutput ?? prev.liveOutput,
+      backgrounded: item.backgrounded ?? prev.backgrounded
+    };
+  });
+}
+
+function matchJobActivityIndex(
+  list: NonNullable<ChatMessage['toolActivity']>,
+  jobId?: string,
+  runId?: string
+): number {
+  if (runId) {
+    const byRun = list.findIndex((item) => item.runId === runId);
+    if (byRun >= 0) return byRun;
+  }
+  if (jobId) {
+    const byJob = list.findIndex((item) => item.jobId === jobId);
+    if (byJob >= 0) return byJob;
+  }
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const item = list[i];
+    if (TRACKED_COMMAND_NAMES.has(item.name) && (item.status === 'running' || item.status === 'backgrounded')) {
+      return i;
+    }
+  }
+  return -1;
 }
 
 export interface UseOrchestrationControllerOptions {
@@ -541,6 +600,20 @@ export function useOrchestrationController({
         filePaths: workspace.files.map((file) => file.name),
         workspaceOpen: Boolean(workspace.workspace)
       });
+    const readLiveMutationState = () => {
+      if (!nativeWorkspaceId) return { hasMutatedFiles: false, touchedFiles: [] as string[] };
+      const activeTurn = getTurn(nativeWorkspaceId);
+      const staged = !isAutoSaveEnabled(nativeWorkspaceId) ? listPendingOverrides(nativeWorkspaceId) : [];
+      const touched = new Set<string>([
+        ...(activeTurn ? [...activeTurn.changed, ...activeTurn.created] : []),
+        ...staged.map((entry) => entry.path)
+      ]);
+      const hasMutated = Boolean(
+        (activeTurn && (activeTurn.changed.size > 0 || activeTurn.created.size > 0 || activeTurn.unknownWrites > 0))
+        || staged.length > 0
+      );
+      return { hasMutatedFiles: hasMutated, touchedFiles: [...touched] };
+    };
     const buildRoundToolContext = (ctx: WorkspaceToolContext | undefined): WorkspaceToolContext => {
       const resolved = ctx ?? defaultToolContext();
       if (effectiveTurnIntent.kind === 'conversational') {
@@ -551,14 +624,26 @@ export function useOrchestrationController({
           unlockedBundles
         };
       }
+      if (!effectiveMode.writesFiles) {
+        return {
+          ...resolved,
+          turnIntent: effectiveTurnIntent.kind,
+          enabledBundles: effectiveTurnIntent.enabledBundles,
+          unlockedBundles,
+          isReadOnlyTurn: true,
+          hasMutatedFiles: false,
+          touchedFiles: []
+        };
+      }
+      const live = readLiveMutationState();
       return {
         ...resolved,
         turnIntent: effectiveTurnIntent.kind,
         enabledBundles: effectiveTurnIntent.enabledBundles,
         unlockedBundles,
-        ...(!effectiveMode.writesFiles
-          ? { isReadOnlyTurn: true, hasMutatedFiles: false, touchedFiles: [] as string[] }
-          : {})
+        isReadOnlyTurn: false,
+        hasMutatedFiles: live.hasMutatedFiles,
+        touchedFiles: live.touchedFiles
       };
     };
 
@@ -1174,9 +1259,98 @@ export function useOrchestrationController({
           streamCompleted = !controller.signal.aborted && !streamed.error;
         }
       } else {
+        const unsubJobEvent = desktop && nativeWorkspaceId && typeof desktop.onJobEvent === 'function'
+          ? desktop.onJobEvent((event) => {
+              if (event.workspaceId !== nativeWorkspaceId) return;
+              setMessages((previous) => previous.map((message) => {
+                if (message.id !== modelMessage.id || !message.toolActivity?.length) return message;
+                const idx = matchJobActivityIndex(message.toolActivity, event.jobId, event.runId);
+                if (idx < 0) return message;
+                const nextActivity = [...message.toolActivity];
+                const cur = nextActivity[idx];
+                const isExit = event.kind === 'exit';
+                nextActivity[idx] = {
+                  ...cur,
+                  jobId: event.jobId || cur.jobId,
+                  backgrounded: event.kind === 'background' ? true : cur.backgrounded,
+                  status: isExit
+                    ? ((event.exitCode ?? 0) === 0 ? 'done' : 'failed')
+                    : event.kind === 'background'
+                      ? 'backgrounded'
+                      : (cur.status ?? 'running'),
+                  ...(isExit ? { ok: (event.exitCode ?? 0) === 0 } : {})
+                };
+                return { ...message, toolActivity: nextActivity };
+              }));
+            })
+          : null;
+        const unsubJobOutput = desktop && nativeWorkspaceId && typeof desktop.onJobOutput === 'function'
+          ? desktop.onJobOutput((event) => {
+              if (event.workspaceId !== nativeWorkspaceId || !event.chunk) return;
+              setMessages((previous) => previous.map((message) => {
+                if (message.id !== modelMessage.id || !message.toolActivity?.length) return message;
+                const idx = matchJobActivityIndex(message.toolActivity, event.jobId, event.runId);
+                if (idx < 0) return message;
+                const nextActivity = [...message.toolActivity];
+                const cur = nextActivity[idx];
+                nextActivity[idx] = {
+                  ...cur,
+                  jobId: event.jobId || cur.jobId,
+                  liveOutput: appendRollingTail(cur.liveOutput, event.chunk)
+                };
+                return { ...message, toolActivity: nextActivity };
+              }));
+            })
+          : null;
         const lastUserForCap = [...fit.messages].reverse().find((m) => m.role === 'user');
-        const loop = await runToolRounds({
-          messages: fit.messages,
+        let loop: ToolLoopResult;
+        const unsubResumeJobEvent = desktop && nativeWorkspaceId && typeof desktop.onJobEvent === 'function'
+          ? desktop.onJobEvent((event) => {
+              if (event.workspaceId !== nativeWorkspaceId) return;
+              setMessages((previous) => previous.map((message) => {
+                if (message.id !== messageId || !message.toolActivity?.length) return message;
+                const idx = matchJobActivityIndex(message.toolActivity, event.jobId, event.runId);
+                if (idx < 0) return message;
+                const nextActivity = [...message.toolActivity];
+                const cur = nextActivity[idx];
+                const isExit = event.kind === 'exit';
+                nextActivity[idx] = {
+                  ...cur,
+                  jobId: event.jobId || cur.jobId,
+                  backgrounded: event.kind === 'background' ? true : cur.backgrounded,
+                  status: isExit
+                    ? ((event.exitCode ?? 0) === 0 ? 'done' : 'failed')
+                    : event.kind === 'background'
+                      ? 'backgrounded'
+                      : (cur.status ?? 'running'),
+                  ...(isExit ? { ok: (event.exitCode ?? 0) === 0 } : {})
+                };
+                return { ...message, toolActivity: nextActivity };
+              }));
+            })
+          : null;
+        const unsubResumeJobOutput = desktop && nativeWorkspaceId && typeof desktop.onJobOutput === 'function'
+          ? desktop.onJobOutput((event) => {
+              if (event.workspaceId !== nativeWorkspaceId || !event.chunk) return;
+              setMessages((previous) => previous.map((message) => {
+                if (message.id !== messageId || !message.toolActivity?.length) return message;
+                const idx = matchJobActivityIndex(message.toolActivity, event.jobId, event.runId);
+                if (idx < 0) return message;
+                const nextActivity = [...message.toolActivity];
+                const cur = nextActivity[idx];
+                nextActivity[idx] = {
+                  ...cur,
+                  jobId: event.jobId || cur.jobId,
+                  liveOutput: appendRollingTail(cur.liveOutput, event.chunk)
+                };
+                return { ...message, toolActivity: nextActivity };
+              }));
+            })
+          : null;
+
+        try {
+          loop = await runToolRounds({
+            messages: fit.messages,
           workspaceId: nativeWorkspaceId,
           maxRounds: toolRoundCapForPrompt(lastUserForCap?.content ?? '', DEFAULT_MAX_TOOL_ROUNDS),
           external: mcpToolHandleRef.current ?? undefined,
@@ -1203,21 +1377,14 @@ export function useOrchestrationController({
           },
           onRound: (_round, text) => {
             const asked = parseToolBlocks(text).flatMap((block) => block.calls);
-            if (asked.length === 0) return;
             if (asked.some((call) => STATE_CHANGING_TOOL_NAMES.has(call.name))) {
               toolContextStale = true;
             }
+          },
+          onActivityUpdate: (nextActivity) => {
             setMessages((previous) => previous.map((message) => (
               message.id === modelMessage.id
-                ? {
-                    ...message,
-                    toolActivity: asked.map((call) => ({
-                      name: call.name,
-                      label: summarizeCall(call),
-                      ok: true,
-                      stage: call.name.includes('read') || call.name.includes('list') ? 'reading' : 'planning'
-                    }))
-                  }
+                ? { ...message, toolActivity: mergeLiveToolActivity(message.toolActivity, nextActivity) }
                 : message
             )));
           },
@@ -1241,13 +1408,17 @@ export function useOrchestrationController({
                 : message
             )));
           },
-          onStatus: (status) => {
-            setActiveStatusMessage(status);
-            setMessages((previous) => previous.map((message) => (
-              message.id === modelMessage.id ? { ...message, activeStatus: status } : message
-            )));
-          }
-        });
+            onStatus: (status) => {
+              setActiveStatusMessage(status);
+              setMessages((previous) => previous.map((message) => (
+                message.id === modelMessage.id ? { ...message, activeStatus: status } : message
+              )));
+            }
+          });
+        } finally {
+          unsubJobEvent?.();
+          unsubJobOutput?.();
+        }
         // The turn edited files mid-loop: any manifest source it mutated was
         // captured before the edit, so revalidate freshness against the loop's
         // changed paths and surface the now-stale sources in the composer.
@@ -1318,7 +1489,7 @@ export function useOrchestrationController({
                   streaming: false,
                   durationMs: wallDurationMs,
                   content: answer,
-                  toolActivity: loop.activity.length > 0 ? loop.activity : undefined,
+                  toolActivity: loop.activity.length > 0 ? mergeLiveToolActivity(message.toolActivity, loop.activity) : undefined,
                   toolRounds: loop.rounds,
                   taskPlan: closedPlan.length > 0 ? closedPlan : undefined,
                   finishedWith: loop.finish ?? undefined,
@@ -1509,17 +1680,38 @@ export function useOrchestrationController({
         multiFileSignal: request.milestone.expectedFiles.length > 1
       });
       const turnIntentKind = isReadOnlyMilestone ? ('advisory' as const) : ('execution' as const);
-      const buildAutonomyToolContext = (ctx: WorkspaceToolContext | undefined): WorkspaceToolContext => ({
-        ...(ctx ??
-          buildWorkspaceToolContext({
-            filePaths: workspace.files.map((file) => file.name),
-            workspaceOpen: Boolean(workspace.workspace)
-          })),
-        turnIntent: turnIntentKind,
-        enabledBundles,
-        unlockedBundles,
-        ...(isReadOnlyMilestone ? { isReadOnlyTurn: true, hasMutatedFiles: false, touchedFiles: [] as string[] } : {})
-      });
+      const readAutonomyMutationState = () => {
+        if (!nativeWorkspaceId || isReadOnlyMilestone) {
+          return { hasMutatedFiles: false, touchedFiles: [] as string[] };
+        }
+        const activeTurn = getTurn(nativeWorkspaceId);
+        const staged = !isAutoSaveEnabled(nativeWorkspaceId) ? listPendingOverrides(nativeWorkspaceId) : [];
+        const touched = new Set<string>([
+          ...(activeTurn ? [...activeTurn.changed, ...activeTurn.created] : []),
+          ...staged.map((entry) => entry.path)
+        ]);
+        const hasMutated = Boolean(
+          (activeTurn && (activeTurn.changed.size > 0 || activeTurn.created.size > 0 || activeTurn.unknownWrites > 0))
+          || staged.length > 0
+        );
+        return { hasMutatedFiles: hasMutated, touchedFiles: [...touched] };
+      };
+      const buildAutonomyToolContext = (ctx: WorkspaceToolContext | undefined): WorkspaceToolContext => {
+        const live = readAutonomyMutationState();
+        return {
+          ...(ctx ??
+            buildWorkspaceToolContext({
+              filePaths: workspace.files.map((file) => file.name),
+              workspaceOpen: Boolean(workspace.workspace)
+            })),
+          turnIntent: turnIntentKind,
+          enabledBundles,
+          unlockedBundles,
+          isReadOnlyTurn: isReadOnlyMilestone,
+          hasMutatedFiles: live.hasMutatedFiles,
+          touchedFiles: live.touchedFiles
+        };
+      };
       const toolContext = buildAutonomyToolContext(baseToolContext);
       const nativeTools = nativeToolDefinitions(Boolean(nativeWorkspaceId), toolContext);
       const system = await buildSystemContext(instruction, mode, undefined, {
@@ -2370,19 +2562,38 @@ export function useOrchestrationController({
         const unlockedBundles = new Set<ToolBundleCategory>();
         const effectiveResumeKind =
           !mode.writesFiles && resumeIntent.kind === 'execution' ? 'advisory' : resumeIntent.kind;
-        const buildResumeToolContext = (ctx: WorkspaceToolContext | undefined): WorkspaceToolContext => ({
-          ...(ctx ??
-            buildWorkspaceToolContext({
-              filePaths: workspace.files.map((file) => file.name),
-              workspaceOpen: Boolean(workspace.workspace)
-            })),
-          turnIntent: effectiveResumeKind,
-          enabledBundles: resumeIntent.enabledBundles,
-          unlockedBundles,
-          ...(effectiveResumeKind !== 'execution'
-            ? { isReadOnlyTurn: true, hasMutatedFiles: false, touchedFiles: [] as string[] }
-            : {})
-        });
+        const readResumeMutationState = () => {
+          if (!nativeWorkspaceId || effectiveResumeKind !== 'execution') {
+            return { hasMutatedFiles: false, touchedFiles: [] as string[] };
+          }
+          const activeTurn = getTurn(nativeWorkspaceId);
+          const staged = !isAutoSaveEnabled(nativeWorkspaceId) ? listPendingOverrides(nativeWorkspaceId) : [];
+          const touched = new Set<string>([
+            ...(activeTurn ? [...activeTurn.changed, ...activeTurn.created] : []),
+            ...staged.map((entry) => entry.path)
+          ]);
+          const hasMutated = Boolean(
+            (activeTurn && (activeTurn.changed.size > 0 || activeTurn.created.size > 0 || activeTurn.unknownWrites > 0))
+            || staged.length > 0
+          );
+          return { hasMutatedFiles: hasMutated, touchedFiles: [...touched] };
+        };
+        const buildResumeToolContext = (ctx: WorkspaceToolContext | undefined): WorkspaceToolContext => {
+          const live = readResumeMutationState();
+          return {
+            ...(ctx ??
+              buildWorkspaceToolContext({
+                filePaths: workspace.files.map((file) => file.name),
+                workspaceOpen: Boolean(workspace.workspace)
+              })),
+            turnIntent: effectiveResumeKind,
+            enabledBundles: resumeIntent.enabledBundles,
+            unlockedBundles,
+            isReadOnlyTurn: effectiveResumeKind !== 'execution',
+            hasMutatedFiles: live.hasMutatedFiles,
+            touchedFiles: live.touchedFiles
+          };
+        };
         const nativeTools = nativeToolDefinitions(Boolean(nativeWorkspaceId), buildResumeToolContext(baseToolContext));
 
         const resumeStartedAt = Date.now();
@@ -2494,13 +2705,14 @@ export function useOrchestrationController({
             },
             onRound: (_round, text) => {
               const asked = parseToolBlocks(text).flatMap((block) => block.calls);
-              if (asked.length === 0) return;
               if (asked.some((call) => STATE_CHANGING_TOOL_NAMES.has(call.name))) {
                 resumeContextStale = true;
               }
+            },
+            onActivityUpdate: (nextActivity) => {
               setMessages((previous) => previous.map((message) => (
                 message.id === messageId
-                  ? { ...message, toolActivity: asked.map((call) => ({ name: call.name, label: summarizeCall(call), ok: true, stage: 'planning' })) }
+                  ? { ...message, toolActivity: mergeLiveToolActivity(message.toolActivity, nextActivity) }
                   : message
               )));
             },
@@ -2581,6 +2793,8 @@ export function useOrchestrationController({
           );
           setResumePrefixes((previous) => ({ ...previous, [messageId]: '' }));
         } finally {
+          unsubResumeJobEvent?.();
+          unsubResumeJobOutput?.();
           setIsGenerating(false);
           setActiveStatusMessage(null);
           chatDispatchLockRef.current = false;
@@ -2753,7 +2967,76 @@ export function useOrchestrationController({
     ]
   );
 
+  const handleBackgroundJob = useCallback(async (jobId?: string, runId?: string) => {
+    if (!desktop || !nativeWorkspaceId || typeof desktop.jobControl !== 'function') return;
+    if (!jobId && !runId) return;
+    const res = await desktop.jobControl(nativeWorkspaceId, {
+      action: 'background',
+      ...(jobId ? { jobId } : {}),
+      ...(runId ? { runId } : {})
+    }).catch(() => null);
+    if (!res?.ok) return;
+    setMessages((previous) => previous.map((message) => {
+      if (!message.toolActivity?.length) return message;
+      let changed = false;
+      const nextActivity = message.toolActivity.map((item) => {
+        if ((jobId && item.jobId === jobId) || (runId && item.runId === runId)) {
+          changed = true;
+          return {
+            ...item,
+            jobId: res.jobId ?? item.jobId,
+            backgrounded: true,
+            status: 'backgrounded' as const
+          };
+        }
+        return item;
+      });
+      return changed ? { ...message, toolActivity: nextActivity } : message;
+    }));
+  }, [desktop, nativeWorkspaceId, setMessages]);
+
+  const handleStopJob = useCallback(async (jobId?: string, runId?: string) => {
+    if (!desktop || !nativeWorkspaceId || typeof desktop.jobControl !== 'function') return;
+    if (!jobId && !runId) return;
+    await desktop.jobControl(nativeWorkspaceId, {
+      action: 'stop',
+      ...(jobId ? { jobId } : {}),
+      ...(runId ? { runId } : {})
+    }).catch(() => null);
+    setMessages((previous) => previous.map((message) => {
+      if (!message.toolActivity?.length) return message;
+      let changed = false;
+      const nextActivity = message.toolActivity.map((item) => {
+        if ((jobId && item.jobId === jobId) || (runId && item.runId === runId)) {
+          changed = true;
+          return {
+            ...item,
+            ok: false,
+            error: item.error ?? 'Stopped by user.',
+            status: 'failed' as const
+          };
+        }
+        return item;
+      });
+      return changed ? { ...message, toolActivity: nextActivity } : message;
+    }));
+  }, [desktop, nativeWorkspaceId, setMessages]);
+
   const handleStop = useCallback(() => {
+    if (desktop && nativeWorkspaceId && typeof desktop.jobControl === 'function') {
+      for (const message of messages) {
+        if (!message.streaming || !message.toolActivity?.length) continue;
+        for (const item of message.toolActivity) {
+          if (item.status === 'running' && (item.jobId || item.runId)) {
+            void desktop.jobControl(nativeWorkspaceId, {
+              action: 'stop',
+              ...(item.jobId ? { jobId: item.jobId } : {}),
+              ...(item.runId ? { runId: item.runId } : {})
+            }).catch(() => {});
+          }
+        }
+      }
+    }
     abortRef.current?.abort();
     abortRef.current = null;
     chatDispatchLockRef.current = false;
@@ -2764,7 +3047,7 @@ export function useOrchestrationController({
         ? { ...message, streaming: false, resumable: false, content: message.content || 'Generation stopped.' }
         : message)
     );
-  }, [setMessages]);
+  }, [desktop, messages, nativeWorkspaceId, setMessages]);
 
   const handleStopAll = useCallback(() => {
     const active = orchestrationRef.current;
@@ -2880,6 +3163,8 @@ export function useOrchestrationController({
     handleRegenerate,
     handleResume,
     handleStopAll,
+    handleBackgroundJob,
+    handleStopJob,
     handlePauseOrchestration,
     handleResumeOrchestration,
     handleResumeBackgroundRun,

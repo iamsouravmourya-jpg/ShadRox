@@ -54,9 +54,12 @@ import { evictSemanticIndex } from './lib/agent/semanticIndex';
 import type { PermissionMode } from './lib/agent/runPolicy';
 import { ASK_USER_EVENT, ASK_USER_RESOLVED_EVENT, answerPendingQuestion, cancelPendingQuestion, type AskUserPrompt } from './lib/agent/subagent';
 import { buildWorkspaceToolContext, type WorkspaceToolContext } from './lib/agent/toolGatekeeper';
+import { getTurn } from './lib/agent/turnState';
 import {
   acceptPendingChange,
   getPendingChange,
+  isAutoSaveEnabled,
+  listPendingOverrides,
   rejectPendingChange,
   type PendingChangeEntry
 } from './lib/agent/pendingChanges';
@@ -72,6 +75,7 @@ import { confirmAction } from './lib/confirm';
 import { getDesktopBridge, type CommandApprovalRequest, type ShadRoxDesktopAPI, type UpdaterStatus } from './lib/desktop';
 import { buildTsOverrides, isScriptFilePath } from './lib/diagnostics';
 import { resetRetrievalCaches } from './lib/retrieval';
+import { clearPreviewConsoleEntries } from './lib/previewConsoleStore';
 import { terminalStateManager } from './lib/terminal/state';
 import type {
   ChatMessage,
@@ -101,6 +105,9 @@ export function IdeWorkspace() {
   const [isAccountMenuOpen, setIsAccountMenuOpen] = useState(false);
   const [diskToast, setDiskToast] = useState<string | null>(null);
   const [isTerminalOpen, setIsTerminalOpen] = useState(false);
+  const [isConsoleDockOpen, setIsConsoleDockOpen] = useState(false);
+  const [activeDockTab, setActiveDockTab] = useState<'terminal' | 'console'>('terminal');
+  const [consoleClearKey, setConsoleClearKey] = useState(0);
   const [behaviorEvents, setBehaviorEvents] = useState<BehaviorEvent[]>([]);
   const [behaviorContract, setBehaviorContract] = useState<AcceptanceContract | null>(null);
   const [calibratedOutcomes, setCalibratedOutcomes] = useState<OutcomeRecord[]>(() => listOutcomes());
@@ -117,6 +124,7 @@ export function IdeWorkspace() {
   const [pinnedSymbols, setPinnedSymbols] = useState<PinnedSymbol[]>([]);
   const [pendingRefine, setPendingRefine] = useState<RefinedPromptMeta | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const [updaterStatus, setUpdaterStatus] = useState<UpdaterStatus | null>(null);
   const [refineMode, setRefineMode] = useState<RefineMode>('code');
   // Code is the default build mode; Plan and Ask are read-only (no writes).
@@ -133,6 +141,13 @@ export function IdeWorkspace() {
   const busyRef = useRef(false);
   const dirtyFilesRef = useRef<string[]>([]);
   dirtyFilesRef.current = [...workspace.dirtyFiles];
+
+  useEffect(() => () => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+  }, []);
 
   const desktop = getDesktopBridge();
   const desktopBridge = desktop as (ShadRoxDesktopAPI & AutomationDesktopApi) | null;
@@ -164,40 +179,52 @@ export function IdeWorkspace() {
     }
   }, [reviewEntry, nativeWorkspaceId]);
 
+  const announce = useCallback((message: string, ms = 4500) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast(message);
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast(null);
+    }, ms);
+  }, []);
+
   const handleAcceptReview = useCallback(
     async (path: string) => {
       if (reviewBusy) return;
       setReviewBusy(true);
       try {
         const result = await acceptPendingChange(nativeWorkspaceId, path);
-        if (!result.ok) setToast(result.error ?? `Could not save ${path}.`);
-        else setToast(`Accepted ${path}.`);
+        if (!result.ok) announce(result.error ?? `Could not save ${path}.`);
+        else announce(`Accepted ${path}.`);
       } finally {
         setReviewBusy(false);
         setReviewEntry(null);
       }
     },
-    [nativeWorkspaceId, reviewBusy]
+    [announce, nativeWorkspaceId, reviewBusy]
   );
 
   const handleRejectReview = useCallback(
     (path: string) => {
       if (reviewBusy) return;
       rejectPendingChange(nativeWorkspaceId, path);
-      setToast(`Reverted ${path}.`);
+      announce(`Reverted ${path}.`);
       setReviewEntry(null);
     },
-    [nativeWorkspaceId, reviewBusy]
+    [announce, nativeWorkspaceId, reviewBusy]
   );
 
   useEffect(() => {
     const unsubscribe = desktopBridge?.onUpdaterStatus?.((status) => {
       setUpdaterStatus(status);
-      if (status.state === 'available') setToast(`Update ${status.version} is available.`);
-      if (status.state === 'ready') setToast(`Update ${status.version} is ready. Restart ShadRox when convenient.`);
+      if (status.state === 'available') announce(`Update ${status.version} is available.`, 6000);
+      if (status.state === 'ready') announce(`Update ${status.version} is ready. Restart ShadRox when convenient.`, 6000);
     });
     return unsubscribe;
-  }, [desktopBridge]);
+  }, [announce, desktopBridge]);
 
   const folderTree = workspace.workspace?.kind === 'folder' ? workspace.workspace.diskFileTree ?? [] : [];
   const openTabPaths = useMemo(() => files.map((file) => file.name), [files]);
@@ -237,11 +264,6 @@ export function IdeWorkspace() {
     filePath: activeFilePath,
     overrides: diagnosticsOverrides
   });
-
-  const announce = useCallback((message: string, ms = 4500) => {
-    setToast(message);
-    window.setTimeout(() => setToast(null), ms);
-  }, []);
 
   const openSettings = useCallback((tab: SettingsTab = 'CHAT') => {
     setSettingsTab(tab);
@@ -303,6 +325,25 @@ export function IdeWorkspace() {
     isPreviewFullscreen,
     setIsPreviewFullscreen
   });
+
+  const handleToggleConsoleDock = useCallback(() => {
+    if (isConsoleDockOpen && activeDockTab === 'console') {
+      setIsConsoleDockOpen(false);
+      return;
+    }
+    setIsConsoleDockOpen(true);
+    setActiveDockTab('console');
+  }, [isConsoleDockOpen, activeDockTab]);
+
+  const handleOpenConsoleDock = useCallback(() => {
+    setIsConsoleDockOpen(true);
+    setActiveDockTab('console');
+  }, []);
+
+  const handleClearPreviewConsole = useCallback(() => {
+    localPreview.handleClearLocalPreviewLogs();
+    setConsoleClearKey((count) => count + 1);
+  }, [localPreview.handleClearLocalPreviewLogs]);
 
   const acceptance = useAcceptance({
     bridge: desktop,
@@ -369,6 +410,18 @@ export function IdeWorkspace() {
         /* keep fallback */
       }
     }
+    const activeTurn = nativeWorkspaceId ? getTurn(nativeWorkspaceId) : null;
+    const stagedEntries = nativeWorkspaceId && !isAutoSaveEnabled(nativeWorkspaceId)
+      ? listPendingOverrides(nativeWorkspaceId)
+      : [];
+    const touchedSet = new Set<string>([
+      ...(activeTurn ? [...activeTurn.changed, ...activeTurn.created] : []),
+      ...stagedEntries.map((entry) => entry.path)
+    ]);
+    const hasMutatedFiles = Boolean(
+      (activeTurn && (activeTurn.changed.size > 0 || activeTurn.created.size > 0 || activeTurn.unknownWrites > 0))
+      || stagedEntries.length > 0
+    );
     return buildWorkspaceToolContext({
       workspaceOpen: Boolean(nativeWorkspaceId && workspace.workspace?.kind === 'folder'),
       filePaths,
@@ -378,7 +431,9 @@ export function IdeWorkspace() {
       hasActiveTerminal: terminalStateManager.getSessionIds().length > 0,
       hasMultiFileEdit: filePaths.length > 1,
       hasGitRepo,
-      webAvailable: true
+      webAvailable: true,
+      hasMutatedFiles,
+      touchedFiles: [...touchedSet]
     });
   }, [
     desktop,
@@ -510,9 +565,12 @@ export function IdeWorkspace() {
 
   useEffect(() => {
     setIsTerminalOpen(false);
+    setIsConsoleDockOpen(false);
+    setActiveDockTab('terminal');
     setIsPreviewFullscreen(false);
     setIsPreviewOpen(true);
     setIsSearchPanelOpen(false);
+    clearPreviewConsoleEntries();
     return () => {
       if (nativeWorkspaceId) evictSemanticIndex(nativeWorkspaceId);
       resetRetrievalCaches();
@@ -628,6 +686,9 @@ export function IdeWorkspace() {
       if (!proceed) return;
     }
     if (desktop && nativeWorkspaceId) void desktop.stopPreview(nativeWorkspaceId);
+    setIsConsoleDockOpen(false);
+    setActiveDockTab('terminal');
+    clearPreviewConsoleEntries();
     workspace.closeWorkspace();
     setQuickOpenMode(null);
     languageActions.setRevealTarget(null);
@@ -728,7 +789,11 @@ export function IdeWorkspace() {
         title: 'Toggle terminal',
         category: 'View',
         keywords: 'shell console',
-        run: () => setIsTerminalOpen((open) => !open)
+        run: () => setIsTerminalOpen((open) => {
+          const next = !open;
+          if (next) setActiveDockTab('terminal');
+          return next;
+        })
       },
       { id: 'chat.new', title: 'New chat', category: 'Chat', keywords: 'clear reset', run: orchestration.handleClearChat },
       {
@@ -910,6 +975,10 @@ export function IdeWorkspace() {
         onFramePaint={acceptance.onFramePaint}
         fullscreen={isPreviewFullscreen}
         onToggleFullscreen={localPreview.handleTogglePreviewFullscreen}
+        isConsoleOpen={isConsoleDockOpen && activeDockTab === 'console'}
+        onToggleConsole={handleToggleConsoleDock}
+        onOpenConsole={handleOpenConsoleDock}
+        consoleClearKey={consoleClearKey}
         onClose={localPreview.handleClosePreview}
       />
     </Suspense>
@@ -981,7 +1050,11 @@ export function IdeWorkspace() {
         onToggleAutoSave={() => workspace.setAutoSave(!workspace.autoSave)}
         terminalAvailable={terminalAvailable}
         isTerminalOpen={isTerminalOpen}
-        onToggleTerminal={() => setIsTerminalOpen((open) => !open)}
+        onToggleTerminal={() => setIsTerminalOpen((open) => {
+          const next = !open;
+          if (next) setActiveDockTab('terminal');
+          return next;
+        })}
         onBackToHub={handleBackToHub}
         onOpenFeedback={() => setIsFeedbackOpen(true)}
         isSettingsOpen={isSettingsOpen}
@@ -1036,7 +1109,7 @@ export function IdeWorkspace() {
           onSignOut={() => void auth.signOut()}
         />
 
-        <div className="order-last w-full md:w-auto md:min-w-0 h-1/2 md:h-full min-h-0 border-t border-line md:border-t-0 md:border-l">
+        <div className="relative z-10 order-last w-full md:w-auto md:min-w-0 h-1/2 md:h-full min-h-0 border-t border-line md:border-t-0 md:border-l">
           <Suspense fallback={<div className="flex h-full items-center justify-center bg-base text-xs text-ink-4">Loading chat…</div>}>
             <ChatPanel
               messages={messages}
@@ -1056,13 +1129,12 @@ export function IdeWorkspace() {
               workspaceKey={workspace.workspace?.id ?? null}
               pendingWorkspaceId={nativeWorkspaceId}
               onOpenFile={(filePath) => handleReviewStagedFile(filePath)}
-              onNotify={(message) => {
-                setToast(message);
-                window.setTimeout(() => setToast(null), 3500);
-              }}
+              onNotify={(message) => announce(message, 3500)}
               queuedMessages={orchestration.queuedChatItems}
               onCancelQueuedMessage={orchestration.handleCancelQueuedChat}
               onStop={orchestration.handleStopAll}
+              onBackgroundJob={orchestration.handleBackgroundJob}
+              onStopJob={orchestration.handleStopJob}
               askUserPrompt={askUserPrompt}
               onAnswerAskUser={handleAnswerAskUser}
               commandApproval={commandApprovals[0] ?? null}
@@ -1172,6 +1244,11 @@ export function IdeWorkspace() {
           isTerminalOpen={isTerminalOpen}
           terminalAvailable={terminalAvailable}
           onCloseTerminal={() => setIsTerminalOpen(false)}
+          isConsoleDockOpen={isConsoleDockOpen}
+          activeDockTab={activeDockTab}
+          onSelectDockTab={setActiveDockTab}
+          onCloseConsoleDock={() => setIsConsoleDockOpen(false)}
+          onClearPreviewConsole={handleClearPreviewConsole}
           reviewEntry={reviewEntry}
           reviewBusy={reviewBusy}
           onAcceptReview={(path) => void handleAcceptReview(path)}
@@ -1179,12 +1256,6 @@ export function IdeWorkspace() {
           onCloseReview={() => setReviewEntry(null)}
         />
       </div>
-
-      {isPreviewFullscreen && (
-        <div className="fixed inset-0 z-50 flex flex-col bg-base">
-          {previewPane}
-        </div>
-      )}
 
       {settingsDrawer}
 

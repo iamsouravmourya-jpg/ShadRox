@@ -27,6 +27,7 @@ import { isAutoSaveEnabled, listPendingOverrides } from './pendingChanges';
 import { evaluateVerificationGates, type CheckId, type CheckOutcome, type GateId, type GateReport } from '../behavior/verificationGates';
 import { confinePatches, isInsideWorkspaceRoot } from '../autonomy/confinement';
 import type { DiagnosticLine, ToolExecutionEvent } from '../autonomy/types';
+import { isBroadInvestigationOrAuditPrompt } from './promptDiscipline';
 
 /**
  * Runs the tool rounds of one assistant turn.
@@ -130,6 +131,18 @@ export interface ToolActivity {
   stage?: 'reading' | 'planning' | 'editing' | 'checking' | 'completed' | 'failed';
   /** The guard stopped the call before it ran; nothing failed on disk. */
   refused?: boolean;
+  /** Correlation id linking command tool steps to terminal IPC job events and live UI controls. */
+  runId?: string;
+  /** Background/process job id once assigned by the main process. */
+  jobId?: string;
+  /** Epoch ms when this tool step started running. */
+  startedAt?: number;
+  /** Rolling tail output captured while a command is still running. */
+  liveOutput?: string;
+  /** True when moved to background either automatically or by user action. */
+  backgrounded?: boolean;
+  /** Live execution state for an individual tool step. */
+  status?: 'running' | 'backgrounded' | 'done' | 'failed';
 }
 
 export interface ToolLoopResult {
@@ -201,6 +214,8 @@ export interface ToolLoopInput {
   existingWorkspace?: boolean;
   /** Called immediately when unlock_tools activates specialized bundles for subsequent rounds. */
   onUnlockTools?: (unlocked: ReadonlySet<ToolBundleCategory>) => void;
+  /** Called immediately when tool steps begin, progress, or settle across rounds (full cumulative list). */
+  onActivityUpdate?: (activity: ToolActivity[]) => void;
 }
 
 /* ------------------------------------------------------------------ *
@@ -492,19 +507,34 @@ function controlOutcome(call: ToolCall, plan: TaskPlan, guardUsed: boolean, turn
   };
 }
 
-function toActivity(call: ToolCall, outcome: ToolOutcome, durationMs?: number): ToolActivity {
-  let stage: ToolActivity['stage'] = 'reading';
+const COMMAND_TRACKED_TOOLS = new Set(['run_command', 'verify', 'test_changed']);
+
+function stageForToolName(call: ToolCall): ToolActivity['stage'] {
+  if (call.name === 'update_tasks') return 'planning';
+  if (classifyToolEffect(call.name) === 'write') return 'editing';
+  if (call.name === 'problems' || call.name === 'git_state' || COMMAND_TRACKED_TOOLS.has(call.name)) return 'checking';
+  if (call.name === 'finish') return 'completed';
+  return 'reading';
+}
+
+function toActivity(
+  call: ToolCall,
+  outcome: ToolOutcome,
+  durationMs?: number,
+  extra?: { runId?: string; startedAt?: number; jobId?: string; backgrounded?: boolean }
+): ToolActivity {
+  let stage: ToolActivity['stage'] = stageForToolName(call);
   if (!outcome.ok) {
     stage = 'failed';
-  } else if (call.name === 'update_tasks') {
-    stage = 'planning';
-  } else if (classifyToolEffect(call.name) === 'write') {
-    stage = 'editing';
-  } else if (call.name === 'problems' || call.name === 'git_state' || call.name === 'run_command') {
-    stage = 'checking';
-  } else if (call.name === 'finish') {
-    stage = 'completed';
   }
+  const jobMatch = /\bjob (J\d+)\b/i.exec(outcome.content ?? '');
+  const resolvedJobId = extra?.jobId ?? jobMatch?.[1];
+  const resolvedBackgrounded = extra?.backgrounded ?? /Still running in the background as job J\d+/i.test(outcome.content ?? '');
+  const status: ToolActivity['status'] = resolvedBackgrounded
+    ? 'backgrounded'
+    : outcome.ok
+      ? 'done'
+      : 'failed';
 
   return {
     name: call.name,
@@ -515,7 +545,12 @@ function toActivity(call: ToolCall, outcome: ToolOutcome, durationMs?: number): 
     output: outcome.content ? (outcome.content.length > 2000 ? `${outcome.content.slice(0, 2000)}... [truncated]` : outcome.content) : undefined,
     durationMs,
     stage,
-    refused: outcome.refused
+    refused: outcome.refused,
+    ...(extra?.runId ? { runId: extra.runId } : {}),
+    ...(resolvedJobId ? { jobId: resolvedJobId } : {}),
+    ...(extra?.startedAt ? { startedAt: extra.startedAt } : {}),
+    ...(resolvedBackgrounded ? { backgrounded: true } : {}),
+    status
   };
 }
 
@@ -613,6 +648,7 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
   let changedFilesTotal = 0;
   const changedPathsSet = new Set<string>();
   const createdPathsSet = new Set<string>();
+  const inspectedFilesSet = new Set<string>();
   const unlockedBundles = new Set<ToolBundleCategory>();
   const workingMemory: WorkingMemoryState = {
     inspectedRanges: [],
@@ -668,9 +704,14 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
 
   const wantsExploration = EXPLORATION_INTENT.test(latestUserAsk);
   let nudgeUsed = false;
+  let auditNudgeUsed = false;
+  let auditFinishRefusals = 0;
   let mutationNudgeUsed = false;
   let proseFileWorkNudged = false;
   let proseFileWorkFinishRefusals = 0;
+  const isBroadAuditAsk = isBroadInvestigationOrAuditPrompt(latestUserAsk);
+  const needsMoreAuditFiles = (): boolean =>
+    isBroadAuditAsk && !hasTurnWrites() && inspectedFilesSet.size < 6;
   const hasPendingPathFence = (rawText: string): boolean => /```[^\n]*\bpath=/.test(rawText);
   const hasTurnWrites = (): boolean => changedFilesTotal > 0 || changedPathsSet.size > 0;
   const FILE_WORK_VERBS = /\b(create|write|edit|modify|update|add|make|generate|implement|build|new|refactor|fix)\b/i;
@@ -696,6 +737,7 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
   const inspectedWorkspace = () => activity.some((entry) => !isControlTool(entry.name));
   /** One nudge per turn, and only while a round is left to spend on it. */
   const mayNudgeExploration = () => !nudgeUsed && wantsExploration && !inspectedWorkspace() && round < maxRounds;
+  const mayNudgeAudit = () => !auditNudgeUsed && needsMoreAuditFiles() && round < maxRounds;
 
   /** Every provider attempt is timed and recorded, even when usage is unknown. */
   const streamWithAttempt = async (turns: ChatTurn[], roundIndex: number): Promise<{ text: string; error: string | null }> => {
@@ -779,6 +821,16 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
     if (mayNudgeMutation() && !hasPendingPathFence(text)) {
       mutationNudgeUsed = true;
       return { ok: false, content: '', error: MUTATION_REQUIRED_NUDGE, refused: true };
+    }
+    if (needsMoreAuditFiles() && auditFinishRefusals < 2) {
+      auditFinishRefusals += 1;
+      auditNudgeUsed = true;
+      return {
+        ok: false,
+        content: '',
+        error: `This audit/investigation has only inspected ${inspectedFilesSet.size} distinct file(s) so far. Read at least 6 relevant workspace source files (use read_files, outline, get_dependents, or find_references) to verify your findings with exact file:line evidence before calling finish.`,
+        refused: true
+      };
     }
     if (!turn) return null;
     // An execution turn that asked for file work but ran no write/edit tool may
@@ -879,6 +931,15 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
         nudgeUsed = true;
         if (streamed.text.trim()) messages.push({ role: 'assistant', content: streamed.text });
         messages.push({ role: 'user', content: EXPLORATION_NUDGE });
+        continue;
+      }
+      if (mayNudgeAudit()) {
+        auditNudgeUsed = true;
+        if (streamed.text.trim()) messages.push({ role: 'assistant', content: streamed.text });
+        messages.push({
+          role: 'user',
+          content: `You have only inspected ${inspectedFilesSet.size} file(s) so far on a broad audit/investigation. Inspect at least 6 relevant workspace files with read_files / read_file / code_intel tools before concluding.`
+        });
         continue;
       }
       if (mayNudgeMutation() && !hasPendingPathFence(streamed.text)) {
@@ -1036,7 +1097,8 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
         error: `${policy?.mode ?? 'ask'} mode does not allow ${entry.effect} actions.`,
         input: entry.call.args,
         stage: 'failed',
-        refused: true
+        refused: true,
+        status: 'failed'
       });
       flightRecorder.record('tool_result', {
         tool: entry.call.name, status: 'refused', refused: true, error_code: 'POLICY',
@@ -1149,6 +1211,21 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
     }
     input.onPlan?.(plan);
 
+    const roundActivitySlots: Array<ToolActivity | null> = usable.map((call, index) => {
+      if (deferredFinishIndices.includes(index)) return null;
+      if (!runnable.includes(index)) return toActivity(call, outcomes[index]);
+      return null;
+    });
+    const roundCommandRunIds = new Map<number, string>();
+    const roundStepStartedAt = new Map<number, number>();
+    const emitLiveActivity = () => {
+      if (!input.onActivityUpdate) return;
+      const inFlight = roundActivitySlots.filter((item): item is ToolActivity => item !== null);
+      if (inFlight.length > 0 || activity.length > 0) {
+        input.onActivityUpdate([...activity, ...inFlight]);
+      }
+    };
+
     let batchDurationMs: number | undefined;
     if (runnable.length > 0) {
       const batch = runnable.map((index) => usable[index]);
@@ -1176,6 +1253,27 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
               : `Running ${summarizeCall(primary)}...`;
         input.onStatus(statusMsg);
       }
+      const nowBase = Date.now();
+      batch.forEach((call, cursor) => {
+        const usableIndex = runnable[cursor];
+        const cmdRunId = !isExternal[cursor] && COMMAND_TRACKED_TOOLS.has(call.name)
+          ? `cmd_${round}_${usableIndex}_${nowBase}`
+          : undefined;
+        if (cmdRunId) roundCommandRunIds.set(usableIndex, cmdRunId);
+        roundStepStartedAt.set(usableIndex, nowBase);
+        roundActivitySlots[usableIndex] = {
+          name: call.name,
+          label: summarizeCall(call),
+          ok: true,
+          input: call.args,
+          stage: stageForToolName(call),
+          status: 'running',
+          startedAt: nowBase,
+          ...(cmdRunId ? { runId: cmdRunId } : {})
+        };
+      });
+      emitLiveActivity();
+
       for (const call of batch) {
         flightRecorder.record('tool_call_started', { tool: call.name, label: summarizeCall(call) }, runId);
         if (call.name === 'run_command') {
@@ -1188,6 +1286,29 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
           signal: input.signal,
           ...options
         });
+      const runBatchSlot = async (cursor: number, transform?: (outcome: ToolOutcome) => ToolOutcome): Promise<ToolOutcome> => {
+        const usableIndex = runnable[cursor];
+        const call = batch[cursor];
+        const startedAt = Date.now();
+        roundStepStartedAt.set(usableIndex, startedAt);
+        const cmdRunId = roundCommandRunIds.get(usableIndex);
+        if (roundActivitySlots[usableIndex]) {
+          roundActivitySlots[usableIndex] = { ...roundActivitySlots[usableIndex]!, startedAt };
+          emitLiveActivity();
+        }
+        const rawOutcome = isExternal[cursor] && external
+          ? await external.call(call)
+          : await executeTool(call, cmdRunId ? { runId: cmdRunId } : undefined);
+        const finalOutcome = transform ? transform(rawOutcome) : rawOutcome;
+        const elapsed = Math.max(1, Date.now() - startedAt);
+        roundActivitySlots[usableIndex] = toActivity(call, finalOutcome, elapsed, {
+          runId: cmdRunId,
+          startedAt
+        });
+        emitLiveActivity();
+        return finalOutcome;
+      };
+
       const hasSequentialStep = batch.some(
         (call, position) => isExternal[position] || effectForCall(call) !== 'read'
       );
@@ -1231,8 +1352,7 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
                   const slotIdx = activeSlots[0] ? 1 : 0;
                   activeSlots[slotIdx] = true;
                   try {
-                    const outcome = await executeTool(batch[batchIndex]);
-                    batchOutcomes[batchIndex] = labelWithSlot(outcome, slotIdx + 1);
+                    batchOutcomes[batchIndex] = await runBatchSlot(batchIndex, (outcome) => labelWithSlot(outcome, slotIdx + 1));
                   } finally {
                     activeSlots[slotIdx] = false;
                   }
@@ -1274,27 +1394,26 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
               groupedIndices.push(...forPath);
             }
             for (const batchIdx of groupedIndices) {
-              batchOutcomes[batchIdx] = await executeTool(batch[batchIdx]);
+              batchOutcomes[batchIdx] = await runBatchSlot(batchIdx);
             }
             position = patchEnd;
             continue;
           }
 
-          const call = batch[position];
-          batchOutcomes[position] = isExternal[position] && external
-            ? await external.call(call)
-            : await executeTool(call);
+          batchOutcomes[position] = await runBatchSlot(position);
           position += 1;
         }
       } else {
         batchOutcomes = await Promise.all(
-          batch.map((call) => executeTool(call))
+          batch.map((_call, cursor) => runBatchSlot(cursor))
         );
       }
       batchDurationMs = Math.max(1, Date.now() - t0);
       runnable.forEach((index, cursor) => {
         outcomes[index] = batchOutcomes[cursor];
       });
+    } else {
+      emitLiveActivity();
     }
 
     let unlockedChanged = false;
@@ -1569,6 +1688,7 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
       }
       let contentHash: string | undefined;
       if (call.name === 'read_file' && paths.length > 0) {
+        inspectedFilesSet.add(paths[0]);
         contentHash = hashText(outcome.content);
         const previous = pathHashes.get(paths[0]);
         // A fresh re-read whose bytes match the last read adds no information;
@@ -1598,6 +1718,7 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
         while ((blockMatch = batchBlockRe.exec(outcome.content)) !== null) {
           matchedCount += 1;
           const filePath = normalizePath(blockMatch[1].trim()) ?? blockMatch[1].trim();
+          inspectedFilesSet.add(filePath);
           const totalLines = Number.parseInt(blockMatch[2], 10);
           const startLine = Number.parseInt(blockMatch[3], 10);
           const endLine = Number.parseInt(blockMatch[4], 10);
@@ -1615,10 +1736,16 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
         }
         if (matchedCount === 0) {
           for (const p of paths) {
+            inspectedFilesSet.add(p);
             if (turn) noteRead(turn, p);
             workingMemory.inspectedRanges.push({ path: p });
           }
         }
+      } else if (
+        (call.name === 'outline' || call.name === 'get_symbol' || call.name === 'find_references' || call.name === 'get_dependents')
+        && paths.length > 0
+      ) {
+        for (const p of paths) inspectedFilesSet.add(p);
       }
       if (isCacheableCall(call)) {
         cache.set(serializeCallKey(call), { outcome, step: round, epoch, paths, effect, contentHash });
@@ -1651,7 +1778,16 @@ export async function runToolRounds(input: ToolLoopInput): Promise<ToolLoopResul
       }, runId);
     }
 
-    usable.forEach((call, index) => activity.push(toActivity(call, outcomes[index], batchDurationMs)));
+    usable.forEach((call, index) => {
+      const slot = roundActivitySlots[index];
+      activity.push(
+        slot ?? toActivity(call, outcomes[index], batchDurationMs, {
+          runId: roundCommandRunIds.get(index),
+          startedAt: roundStepStartedAt.get(index)
+        })
+      );
+    });
+    input.onActivityUpdate?.([...activity]);
 
     const observed: ObservedCall[] = [
       ...usable.map((call, index) => ({ call, outcome: outcomes[index], cached: false })),

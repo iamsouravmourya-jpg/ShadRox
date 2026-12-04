@@ -23,7 +23,8 @@ import {
 } from './pendingChanges';
 import { placeholderDiagnostics } from './placeholderLint';
 import { normalizeRepoPath } from '../paths';
-import { planVerification, parseVerifyOutput, formatVerifyReport, formatStagedVerifyNote, type VerifyError, type VerifyReport } from './verifyProject';
+import { isVerifyCommand, needsFullProductionBuild, planVerification, parseVerifyOutput, formatVerifyReport, formatStagedVerifyNote, type VerifyError, type VerifyReport } from './verifyProject';
+import { isBroadInvestigationOrAuditPrompt } from './promptDiscipline';
 import { evaluateVerificationGates, type CheckId, type CheckOutcome, type GateId, type GateReport } from '../behavior/verificationGates';
 import { parseGitignore, isIgnoredPath, type GitignoreRule } from './gitignore';
 import { PROJECT_MEMORY_TOOLS, PROJECT_MEMORY_SCHEMAS, handleMemoryRead, handleMemoryNote } from './projectMemory';
@@ -67,6 +68,13 @@ function nextPreviewRunId(workspaceId: string): number {
   const next = (previewRunIds.get(workspaceId) ?? 0) + 1;
   previewRunIds.set(workspaceId, next);
   return next;
+}
+
+let cmdRunSeq = 0;
+
+function nextCmdRunId(): string {
+  cmdRunSeq += 1;
+  return `cmd_${cmdRunSeq}_${Date.now()}`;
 }
 
 /** Normalize workspace-relative paths cleanly across Windows backslashes and leading `./`. */
@@ -840,9 +848,9 @@ export function describeTools(
       : ['COMMANDS: only run_command executes a shell command, inside the opened folder. Commands are parsed and risk-tiered: reads and builds/tests run automatically and stay visible in the terminal dock; installs (npm install included), file-modifying, and network commands open a native approval dialog; dangerous commands always open it with a red warning and are never pre-approved. A confirm field or model instruction is never authorization. Compound commands (npm i && npm test, pipes, redirects) are allowed — the worst segment decides the tier. It returns the real exit code and output, so never claim a command ran, passed or killed anything unless run_command showed you the result.']),
     ...(hasAny('job_control')
       ? (lean
-          ? ['JOBS: a command still running after 30 seconds becomes a background job (exit null, a job id, output tail). Use job_control to list, check status, read_output, or stop. A backgrounded command has NOT finished — read its output and exit status before concluding.']
+          ? ['JOBS: a command still running after 120 seconds becomes a background job (exit null, a job id, output tail). Use job_control to list, check status, read_output, or stop. A backgrounded command has NOT finished — read its output and exit status before concluding.']
           : [
-              'JOBS: a command still running after 30 seconds of foreground waiting becomes a background job: run_command returns exit null, a job id (J1, J2, ...) and the output tail. Dev servers background immediately and report readiness (a URL or log line). Use job_control to list jobs, check one job\'s status, read_output (last 200KB buffered, optional chars tail size, character range, or a query line search) or stop a job\'s whole process tree. A backgrounded command has NOT finished — read its output and exit status before drawing conclusions. A dev server (or any job marked ready) logs once and then serves QUIETLY: no new output is health, not a hang — never stop or restart a running server just because its logs went silent; only stop it if it exited or its port refuses connections. A silent non-server job is killed after 120s; every job has a 30-minute ceiling.',
+              'JOBS: a command still running after 120 seconds of foreground waiting becomes a background job: run_command returns exit null, a job id (J1, J2, ...) and the output tail. Dev servers background immediately and report readiness (a URL or log line). Use job_control to list jobs, check one job\'s status, read_output (last 200KB buffered, optional chars tail size, character range, or a query line search) or stop a job\'s whole process tree. A backgrounded command has NOT finished — read its output and exit status before drawing conclusions. A dev server (or any job marked ready) logs once and then serves QUIETLY: no new output is health, not a hang — never stop or restart a running server just because its logs went silent; only stop it if it exited or its port refuses connections. A silent non-server job is killed after 45s; every job has a 30-minute ceiling.',
               'PERSISTENT SHELL: run_command runs in one long-lived shell per folder, so cd, venv/conda activation, nvm use and exported env vars carry over between your commands. When a command blocks on an interactive prompt ([y/N], a name, a password), it stays running as a job — answer it with job_control {"action":"send_input","jobId":"J1","input":"y"} (the user approves nothing extra for a plain line; never claim input was sent when the tool refused).',
               'PORT CONFLICTS: before killing anything over a port, run job_control with action=list — if the holder is one of your own jobs, stop it with job_control (action=stop), never taskkill. If a server restarts and reports "port already in use" again, that is a fixed-port conflict inside the project\'s own code/config, and killing can never fix it: stop killing ports, read the file that binds the port, and either change it to a free port or ask the user. Never kill a foreign process that was already serving the user before you started.'
             ])
@@ -897,7 +905,7 @@ export function describeNativeToolNotes(
       ? ['COMMANDS: use `run_command` to run reads, builds, or tests in the workspace folder and report only observed output/exit codes.']
       : ['COMMANDS: `run_command` executes in one persistent shell per workspace (reads/builds/tests auto-run; installs/network/mutations require approval). Always report only observed output and exit codes.']),
     ...(hasAny('job_control')
-      ? ['JOBS: commands running >30s background as jobs (J1, ...). Use `job_control` (list/status/read_output/send_input/stop); never kill a quiet ready dev server and stop port-holding jobs via `job_control` instead of `taskkill`.']
+      ? ['JOBS: commands running >120s background as jobs (J1, ...; silent non-server jobs terminate after 45s). Use `job_control` (list/status/read_output/send_input/stop); never kill a quiet ready dev server and stop port-holding jobs via `job_control` instead of `taskkill`.']
       : []),
     ...(hasAny('preview_control', 'preview_inspect')
       ? ['PREVIEW: use `preview_control` (start/stop/restart/reload/status) and `preview_inspect` (screenshot/get_dom/console/click/type/mobile) rather than launching a conflicting dev server via `run_command`.']
@@ -1600,19 +1608,35 @@ export async function waitForJobExit(
   desktop: ShadRoxDesktopAPI,
   workspaceId: string,
   jobId: string | null,
-  waitMs = 6 * 60_000
+  waitMs = 6 * 60_000,
+  signal?: AbortSignal
 ): Promise<{ exitCode: number; timedOut: boolean; text: string } | null> {
   if (!jobId) throw new Error('The command was backgrounded without a job id, so its exit cannot be awaited. Check the terminal output and re-run it.');
   if (typeof desktop.jobControl !== 'function') throw new Error('The background-job status channel is unavailable, so the command exit cannot be verified.');
+  const stopJob = () => {
+    void desktop.jobControl?.(workspaceId, { action: 'stop', jobId }).catch(() => {});
+  };
+  if (signal?.aborted) {
+    stopJob();
+    return null;
+  }
   const deadline = Date.now() + waitMs;
   // Poll first, then sleep — a job that already exited is answered by one IPC.
   // The cadence adapts so short waits (tests) do not wait 4s between polls.
   const interval = Math.min(4_000, Math.max(250, Math.floor(waitMs / 10)));
   while (Date.now() < deadline) {
+    if (signal?.aborted) {
+      stopJob();
+      return null;
+    }
     const statusCall = await withTimeout(
       desktop.jobControl(workspaceId, { action: 'status', jobId }),
       Math.max(1, deadline - Date.now())
     );
+    if (signal?.aborted) {
+      stopJob();
+      return null;
+    }
     if (!statusCall.ok) {
       if (Date.now() >= deadline) return null;
       throw new Error(`Could not read background job ${jobId} status, so its exit cannot be verified.`);
@@ -1632,7 +1656,23 @@ export async function waitForJobExit(
       };
     }
     if (Date.now() + interval >= deadline) return null;
-    await new Promise((resolve) => setTimeout(resolve, interval));
+    await new Promise<void>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const onAbort = () => {
+        if (timer !== null) clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      timer = setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      }, interval);
+    });
+    if (signal?.aborted) {
+      stopJob();
+      return null;
+    }
   }
   return null;
 }
@@ -1678,6 +1718,7 @@ function handleUnlockTools(args: Record<string, unknown>): ToolOutcome {
 
 export interface RunToolOptions {
   signal?: AbortSignal;
+  runId?: string;
 }
 
 export async function runTool(workspaceId: string, call: ToolCall, options?: RunToolOptions): Promise<ToolOutcome> {
@@ -2859,7 +2900,12 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
         } catch {
           /* root listing unavailable — plan from package.json alone */
         }
-        let plan = planVerification({ packageJson, rootEntries }, { nonInteractive: true });
+        const modifiedListForBuild = modifiedFiles ? [...modifiedFiles] : [];
+        const fullBuild = needsFullProductionBuild(modifiedListForBuild, {
+          userAsk: activeTurn?.userAsk,
+          unknownWrites: activeTurn?.unknownWrites
+        });
+        let plan = planVerification({ packageJson, rootEntries }, { nonInteractive: true, innerLoop: !fullBuild });
         if (plan.kind === 'unknown' && packageJson === null && modifiedFiles && modifiedFiles.size > 0) {
           const candidateDirs = new Set<string>();
           for (const mod of modifiedFiles) {
@@ -2887,7 +2933,7 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
               /* subdir listing optional */
             }
             if (subPkg !== null || subEntries.length > 0) {
-              const subPlan = planVerification({ packageJson: subPkg, rootEntries: subEntries }, { nonInteractive: true });
+              const subPlan = planVerification({ packageJson: subPkg, rootEntries: subEntries }, { nonInteractive: true, innerLoop: !fullBuild });
               if (subPlan.kind !== 'unknown' && subPlan.commands.length > 0) {
                 if (detectedSubKind === 'unknown') {
                   detectedSubKind = subPlan.kind;
@@ -2909,13 +2955,30 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
         const commandsRun: string[] = [];
         const commandResults: Array<{ command: string; ok: boolean }> = [];
         let allOk = true;
+        const verifyRunId = options?.runId ?? nextCmdRunId();
         for (const command of plan.commands) {
+          if (options?.signal?.aborted) {
+            allOk = false;
+            errors.push({ file: '(command)', line: 0, msg: 'Verification aborted by user.' });
+            break;
+          }
           publishTerminalDockEvent({ kind: 'command', command, source: 'assistant' });
           const started = Date.now();
-          const ran = await withTimeout(
-            desktop.runCommand(workspaceId, command, commandApprovalNotice(command)),
-            VERIFY_COMMAND_TIMEOUT_MS
-          );
+          const onVerifyAbort = () => {
+            if (typeof desktop.jobControl === 'function') {
+              void desktop.jobControl(workspaceId, { action: 'stop', runId: verifyRunId }).catch(() => {});
+            }
+          };
+          options?.signal?.addEventListener('abort', onVerifyAbort, { once: true });
+          let ran: Awaited<ReturnType<typeof withTimeout<Awaited<ReturnType<ShadRoxDesktopAPI['runCommand']>>>>>;
+          try {
+            ran = await withTimeout(
+              desktop.runCommand(workspaceId, command, commandApprovalNotice(command), { runId: verifyRunId }),
+              VERIFY_COMMAND_TIMEOUT_MS
+            );
+          } finally {
+            options?.signal?.removeEventListener('abort', onVerifyAbort);
+          }
           if (!ran.ok) {
             allOk = false;
             commandResults.push({ command, ok: false });
@@ -2936,11 +2999,17 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
           // A verify that outlived the foreground wait is not a failure. Wait for
           // the job's real exit; a null wait result means the bounded wait expired.
           if (result.backgrounded || (result.exitCode === null && Boolean(result.jobId))) {
-            const finished = await waitForJobExit(desktop, workspaceId, result.jobId ?? null);
+            const finished = await waitForJobExit(desktop, workspaceId, result.jobId ?? null, 6 * 60_000, options?.signal);
             if (!finished) {
               allOk = false;
               commandResults.push({ command, ok: false });
-              errors.push({ file: '(command)', line: 0, msg: `${command} is still running in the background (job ${result.jobId ?? 'unknown'}) — read it with job_control and re-verify once it exits.` });
+              errors.push({
+                file: '(command)',
+                line: 0,
+                msg: options?.signal?.aborted
+                  ? `${command} was stopped by user.`
+                  : `${command} is still running in the background (job ${result.jobId ?? 'unknown'}) — read it with job_control and re-verify once it exits.`
+              });
               break;
             }
             result = { ...result, exitCode: finished.exitCode, timedOut: finished.timedOut, stdout: finished.text, stderr: '', backgrounded: false };
@@ -3165,10 +3234,26 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
         }
         publishTerminalDockEvent({ kind: 'command', command, source: 'assistant' });
         const started = Date.now();
-        const ran = await withTimeout(
-          desktop.runCommand(workspaceId, command, commandApprovalNotice(command)),
-          VERIFY_COMMAND_TIMEOUT_MS
-        );
+        const testRunId = options?.runId ?? nextCmdRunId();
+        const onTestAbort = () => {
+          if (typeof desktop.jobControl === 'function') {
+            void desktop.jobControl(workspaceId, { action: 'stop', runId: testRunId }).catch(() => {});
+          }
+        };
+        if (options?.signal?.aborted) {
+          onTestAbort();
+          return { ok: false, content: '', error: 'test_changed aborted by user.', refused: true };
+        }
+        options?.signal?.addEventListener('abort', onTestAbort, { once: true });
+        let ran: Awaited<ReturnType<typeof withTimeout<Awaited<ReturnType<ShadRoxDesktopAPI['runCommand']>>>>>;
+        try {
+          ran = await withTimeout(
+            desktop.runCommand(workspaceId, command, commandApprovalNotice(command), { runId: testRunId }),
+            VERIFY_COMMAND_TIMEOUT_MS
+          );
+        } finally {
+          options?.signal?.removeEventListener('abort', onTestAbort);
+        }
         if (!ran.ok) {
           return { ok: false, content: '', error: `test_changed did not return within ${VERIFY_COMMAND_TIMEOUT_MS / 60_000} min and was abandoned — check job_control for a backgrounded job.` };
         }
@@ -3181,9 +3266,9 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
           return { ok: false, content: `Command not run: ${result.deniedReason}`, error: result.deniedReason, refused: true };
         }
         if (result.backgrounded || (result.exitCode === null && Boolean(result.jobId))) {
-          const finished = await waitForJobExit(desktop, workspaceId, result.jobId ?? null);
+          const finished = await waitForJobExit(desktop, workspaceId, result.jobId ?? null, 6 * 60_000, options?.signal);
           if (!finished) {
-            return { ok: false, content: clip(`Tests are still running in the background (job ${result.jobId ?? 'unknown'}). Read them with job_control, then re-run test_changed once they exit.`), error: 'Tests have not exited; no test verdict is available.' };
+            return { ok: false, content: clip(options?.signal?.aborted ? 'Tests stopped by user.' : `Tests are still running in the background (job ${result.jobId ?? 'unknown'}). Read them with job_control, then re-run test_changed once they exit.`), error: options?.signal?.aborted ? 'Tests aborted by user.' : 'Tests have not exited; no test verdict is available.' };
           }
           result = { ...result, exitCode: finished.exitCode, timedOut: finished.timedOut, stdout: finished.text, stderr: '', backgrounded: false };
         } else if (result.exitCode === null) {
@@ -3242,12 +3327,53 @@ export async function runTool(workspaceId: string, call: ToolCall, options?: Run
         const command = asString(call.args.command);
         if (!command) return refusal('run_command needs a command.');
         if (command.length > 2_000) return refusal('run_command takes one command under 2000 characters.');
+        const activeTurn = getTurn(workspaceId);
+        const stagedForRun = listPendingOverrides(workspaceId);
+        const hasStagedForRun = stagedForRun.length > 0 && !isAutoSaveEnabled(workspaceId);
+        const userExplicitlyAskedCommand = Boolean(
+          activeTurn?.userAsk
+          && !isBroadInvestigationOrAuditPrompt(activeTurn.userAsk)
+          && (
+            /\b(?:run|execute)\s+(?:the\s+|a\s+|full\s+)?(?:build|test\s+suite|tests|typecheck|lint|tsc)\b/i.test(activeTurn.userAsk)
+            || /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:build|test|lint|typecheck)\b/i.test(activeTurn.userAsk)
+            || /\b(?:pytest|cargo\s+(?:test|check|build)|go\s+(?:test|build|vet)|vitest|jest)\b/i.test(activeTurn.userAsk)
+          )
+        );
+        if (
+          activeTurn !== null
+          && activeTurn.changed.size === 0
+          && activeTurn.created.size === 0
+          && activeTurn.unknownWrites === 0
+          && !hasStagedForRun
+          && isVerifyCommand(command)
+          && !userExplicitlyAskedCommand
+        ) {
+          return refusal(
+            `run_command "${command}" is blocked on a read-only turn with zero file edits. Use problems or read_files/search_text to inspect errors instead of running builds or test suites.`
+          );
+        }
+        const cmdRunId = options?.runId ?? nextCmdRunId();
+        const onCmdAbort = () => {
+          if (typeof desktop.jobControl === 'function') {
+            void desktop.jobControl(workspaceId, { action: 'stop', runId: cmdRunId }).catch(() => {});
+          }
+        };
+        if (options?.signal?.aborted) {
+          onCmdAbort();
+          return { ok: false, content: '', error: 'Command aborted by user.', refused: true };
+        }
+        options?.signal?.addEventListener('abort', onCmdAbort, { once: true });
         publishTerminalDockEvent({ kind: 'command', command, source: 'assistant' });
         const started = Date.now();
         // The classifier names what this command can do to the folder. It travels
         // to the native dialog as text: the user still decides for MUTATE/NETWORK
         // tiers, and DANGEROUS always asks, whether or not anything was flagged.
-        const result = await desktop.runCommand(workspaceId, command, commandApprovalNotice(command));
+        let result: Awaited<ReturnType<ShadRoxDesktopAPI['runCommand']>>;
+        try {
+          result = await desktop.runCommand(workspaceId, command, commandApprovalNotice(command), { runId: cmdRunId });
+        } finally {
+          options?.signal?.removeEventListener('abort', onCmdAbort);
+        }
         publishTerminalDockEvent({
           kind: 'result',
           command,

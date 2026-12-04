@@ -1,8 +1,9 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  ChevronDown,
   FolderOpen,
   Laptop,
   Loader2,
@@ -15,7 +16,6 @@ import {
   Smartphone,
   Tablet,
   Terminal,
-  Trash2,
   X
 } from 'lucide-react';
 import type { ViewportSize } from '../lib/types';
@@ -26,6 +26,23 @@ import { BackendPreview } from './BackendPreview';
 import type { BehaviorEvent, PreviewRect } from '../lib/behavior/types';
 import { createBehaviorEvent } from '../lib/behavior/recorder';
 import { setPreviewConsoleEntries } from '../lib/previewConsoleStore';
+import {
+  closeTabInList,
+  createPreviewTab,
+  formatConsoleClock,
+  formatTabLabel,
+  isExternalTabUrl,
+  isHttpUrl,
+  mergePreviewConsoleEntries,
+  navigateTabInList,
+  previewPortOf,
+  resolveTabUrl,
+  stepTabHistory,
+  syncProjectTabOnDefaultChange,
+  workspaceSlug,
+  type ConsoleEntry,
+  type PreviewTab
+} from '../lib/preview/browserTabs';
 
 interface PreviewPaneProps {
   document: PreviewDocument | null;
@@ -77,14 +94,13 @@ interface PreviewPaneProps {
   /** Current full-screen state, controlled by the host. */
   fullscreen?: boolean;
   onToggleFullscreen?: () => void;
+  /** Controlled bottom-dock console state. */
+  isConsoleOpen?: boolean;
+  onToggleConsole?: () => void;
+  onOpenConsole?: () => void;
+  consoleClearKey?: number;
   /** Always present so the pane can be closed without the keyboard. */
   onClose?: () => void;
-}
-
-interface ConsoleEntry {
-  type: 'log' | 'error' | 'warn';
-  message: string;
-  timestamp: string;
 }
 
 const VIEWPORT_MAX_WIDTHS: Record<ViewportSize, number> = {
@@ -93,96 +109,15 @@ const VIEWPORT_MAX_WIDTHS: Record<ViewportSize, number> = {
   mobile: 390
 };
 
-const VIEWPORT_SIZES = Object.keys(VIEWPORT_MAX_WIDTHS) as ViewportSize[];
-
 const VIEWPORT_ICONS: Record<ViewportSize, typeof Laptop> = {
   desktop: Laptop,
   tablet: Tablet,
   mobile: Smartphone
 };
 
-function splitPreviewAddress(url: string | null): { protocol: string; path: string } | null {
-  if (!url) return null;
-  const match = /^([a-z][a-z0-9+.-]*:\/\/)(.*)$/i.exec(url);
-  return match ? { protocol: match[1], path: match[2] } : null;
-}
-
-/**
- * The port the local server actually ended up on. When a port conflict moves
- * the preview, this is the one number the user needs to see without opening
- * the console; the main process reports it in the ready URL.
- */
-function previewPortOf(url: string | null): number | null {
-  if (!url) return null;
-  try {
-    const parsed = new URL(url);
-    const port = Number(parsed.port);
-    if (port > 0) return port;
-    if (parsed.protocol === 'https:') return 443;
-    if (parsed.protocol === 'http:') return 80;
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-/** A browser-style preview tab: its own URL and per-tab navigation history. */
-interface PreviewTab {
-  id: string;
-  url: string;
-  history: string[];
-  index: number;
-  /** Bump to force an iframe remount (reload) without losing the URL. */
-  reload: number;
-}
-
-let previewTabSeq = 0;
-function createPreviewTab(url: string): PreviewTab {
-  previewTabSeq += 1;
-  return { id: `tab-${previewTabSeq}`, url, history: [url], index: 0, reload: 0 };
-}
-
-function originOfUrl(value: string | null): string | null {
-  if (!value) return null;
-  try {
-    return new URL(value).origin;
-  } catch {
-    return null;
-  }
-}
-
-function isHttpUrl(value: string): boolean {
-  return /^https?:\/\//i.test(value);
-}
-
-/** A URL slug from the workspace name, e.g. "My App" → "my-app". */
-function workspaceSlug(name?: string | null): string {
-  const base = (name ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-  return base || 'workspace';
-}
-
-/**
- * Resolve an address-bar entry to a concrete URL. Absolute http(s) URLs pass
- * through; bare routes (`/dashboard`, `settings`) resolve against the project
- * origin; the `shadrox://` idle marker is preserved.
- */
-function resolveTabUrl(input: string, projectUrl: string | null, fallbackPort: number | null, slug: string): string {
-  const trimmed = input.trim();
-  if (!trimmed) return projectUrl ?? `shadrox://${slug}/ready`;
-  if (isHttpUrl(trimmed) || trimmed.startsWith('shadrox://')) return trimmed;
-  const base = projectUrl ?? (fallbackPort ? `http://localhost:${fallbackPort}/` : null);
-  if (base) {
-    try {
-      return new URL(trimmed, base).toString();
-    } catch {
-      // fall through to the idle marker
-    }
-  }
-  return `shadrox://${slug}/ready`;
-}
-
 interface PreviewIframeProps {
   mode: 'local' | 'static' | 'external';
+  isActive: boolean;
   reloadKey: string;
   url?: string | null;
   srcDocHtml?: string;
@@ -191,7 +126,7 @@ interface PreviewIframeProps {
 }
 
 const PreviewIframe = memo(
-  function PreviewIframe({ mode, reloadKey, url, srcDocHtml, frameRef, onFramePaint }: PreviewIframeProps) {
+  function PreviewIframe({ mode, isActive, reloadKey, url, srcDocHtml, frameRef, onFramePaint }: PreviewIframeProps) {
     const localNodeRef = useRef<HTMLIFrameElement | null>(null);
     const paintCbRef = useRef(onFramePaint);
     paintCbRef.current = onFramePaint;
@@ -210,7 +145,7 @@ const PreviewIframe = memo(
           key={reloadKey}
           ref={assignRef}
           title="ShadRox Local Project Preview"
-          data-shadrox-local-preview="true"
+          data-shadrox-local-preview={isActive ? 'true' : undefined}
           src={url ?? undefined}
           sandbox="allow-scripts allow-forms allow-modals allow-popups allow-same-origin"
           className="block shrink-0 border-0 bg-base shadow-2xl"
@@ -258,6 +193,7 @@ const PreviewIframe = memo(
   },
   (prev, next) =>
     prev.mode === next.mode &&
+    prev.isActive === next.isActive &&
     prev.reloadKey === next.reloadKey &&
     prev.url === next.url &&
     prev.srcDocHtml === next.srcDocHtml
@@ -295,6 +231,10 @@ export const PreviewPane = memo(function PreviewPane({
   backendEnabled = true,
   fullscreen = false,
   onToggleFullscreen,
+  isConsoleOpen = false,
+  onToggleConsole,
+  onOpenConsole,
+  consoleClearKey = 0,
   onClose
 }: PreviewPaneProps) {
   const [manualReloadKey, setManualReloadKey] = useState(0);
@@ -305,62 +245,43 @@ export const PreviewPane = memo(function PreviewPane({
   const projectPort = previewPortOf(localPreviewState.url);
   const slug = workspaceSlug(workspaceName);
   const defaultTabUrl = projectUrl ?? (projectPort ? `http://localhost:${projectPort}/` : `shadrox://${slug}/ready`);
-  const [tabs, setTabs] = useState<PreviewTab[]>(() => [{ ...createPreviewTab(defaultTabUrl), id: 'project' }]);
+  const [tabs, setTabs] = useState<PreviewTab[]>(() => [createPreviewTab(defaultTabUrl, 'project')]);
   const [activeTabId, setActiveTabId] = useState<string>('project');
   const [addressDraft, setAddressDraft] = useState<string>(defaultTabUrl);
-  const projectTabUrlRef = useRef<string>(defaultTabUrl);
+  const prevDefaultTabUrlRef = useRef<string>(defaultTabUrl);
 
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
-  const projectOrigin = originOfUrl(projectUrl);
 
-  // Keep the project tab pointed at the live managed URL as the server starts,
-  // restarts (port changes) or stops, without clobbering user-opened external tabs.
+  // Sync only the existing `'project'` tab when `defaultTabUrl` transitions (e.g.
+  // idle -> ready or port change). Never resurrect a closed `'project'` tab or
+  // clobber user-navigated routes/external tabs.
   useEffect(() => {
-    projectTabUrlRef.current = defaultTabUrl;
-    setTabs((previous) => {
-      const projectTab = previous.find((tab) => tab.id === 'project');
-      if (projectTab) {
-        if (projectTab.url === defaultTabUrl) return previous;
-        return previous.map((tab) => tab.id === 'project'
-          ? { ...tab, url: defaultTabUrl, history: [...tab.history.slice(0, tab.index + 1), defaultTabUrl], index: tab.index + 1 }
-          : tab);
-      }
-      // No project tab yet (e.g. it was closed): recreate it at the front.
-      const fresh = createPreviewTab(defaultTabUrl);
-      return [{ ...fresh, id: 'project' }, ...previous];
-    });
-  }, [defaultTabUrl]);
+    const prevDefault = prevDefaultTabUrlRef.current;
+    if (prevDefault === defaultTabUrl) return;
+    prevDefaultTabUrlRef.current = defaultTabUrl;
+    setTabs((previous) => syncProjectTabOnDefaultChange(previous, prevDefault, defaultTabUrl, slug));
+  }, [defaultTabUrl, slug]);
 
-  // Mirror the active tab's URL into the editable address bar.
+  // Mirror only committed tab switches / navigations into the editable URL bar;
+  // never clobber addressDraft on background server ticks while the user types.
   useEffect(() => {
-    setAddressDraft(activeTab?.url ?? defaultTabUrl);
-  }, [activeTab?.url, activeTabId, defaultTabUrl]);
+    if (activeTab?.url !== undefined) {
+      setAddressDraft(activeTab.url);
+    }
+  }, [activeTabId, activeTab?.url]);
 
   const navigateActiveTab = useCallback((rawUrl: string) => {
     const resolved = resolveTabUrl(rawUrl, projectUrl, projectPort, slug);
-    setTabs((previous) => previous.map((tab) => {
-      if (tab.id !== activeTabId) return tab;
-      if (resolved === tab.url && tab.history[tab.index] === resolved) return tab;
-      const history = [...tab.history.slice(0, tab.index + 1), resolved];
-      return { ...tab, url: resolved, history, index: history.length - 1 };
-    }));
+    setTabs((previous) => navigateTabInList(previous, activeTabId, resolved));
     setAddressDraft(resolved);
   }, [activeTabId, projectUrl, projectPort, slug]);
 
   const goBack = useCallback(() => {
-    setTabs((previous) => previous.map((tab) => {
-      if (tab.id !== activeTabId || tab.index <= 0) return tab;
-      const index = tab.index - 1;
-      return { ...tab, index, url: tab.history[index] };
-    }));
+    setTabs((previous) => stepTabHistory(previous, activeTabId, -1));
   }, [activeTabId]);
 
   const goForward = useCallback(() => {
-    setTabs((previous) => previous.map((tab) => {
-      if (tab.id !== activeTabId || tab.index >= tab.history.length - 1) return tab;
-      const index = tab.index + 1;
-      return { ...tab, index, url: tab.history[index] };
-    }));
+    setTabs((previous) => stepTabHistory(previous, activeTabId, 1));
   }, [activeTabId]);
 
   const reloadActiveTab = useCallback(() => {
@@ -376,29 +297,20 @@ export const PreviewPane = memo(function PreviewPane({
 
   const closeTab = useCallback((tabId: string) => {
     setTabs((previous) => {
-      if (previous.length <= 1) {
-        // Never leave zero tabs: reset the sole tab to the project default.
-        const reset = { ...createPreviewTab(defaultTabUrl), id: 'project' };
-        setActiveTabId(reset.id);
-        return [reset];
+      const next = closeTabInList(previous, activeTabId, tabId, defaultTabUrl);
+      if (next.activeTabId !== activeTabId) {
+        setActiveTabId(next.activeTabId);
       }
-      const index = previous.findIndex((tab) => tab.id === tabId);
-      const next = previous.filter((tab) => tab.id !== tabId);
-      if (tabId === activeTabId) {
-        const fallback = next[Math.max(0, index - 1)] ?? next[0];
-        setActiveTabId(fallback.id);
-      }
-      return next;
+      return next.tabs;
     });
   }, [activeTabId, defaultTabUrl]);
 
-  // A tab is "external" when it is an http(s) URL that is not the managed
-  // project origin — those render in a separate, non-inspectable iframe.
-  const activeTabIsExternal = Boolean(
-    activeTab && isHttpUrl(activeTab.url) && originOfUrl(activeTab.url) !== projectOrigin
-  );
+  // A tab is "external" when it is an http(s) URL outside the managed project
+  // origin (normalizing localhost and 127.0.0.1 on the same port as equivalent).
+  const activeTabIsExternal = isExternalTabUrl(activeTab?.url, projectUrl, projectPort);
   const canGoBack = Boolean(activeTab && activeTab.index > 0);
   const canGoForward = Boolean(activeTab && activeTab.index < activeTab.history.length - 1);
+
   // The agent's preview_control "reload" remounts the iframe (via the key) so the
   // live page reloads WITHOUT tearing down the dev-server process — localStorage
   // and session state on the preview origin survive the remount.
@@ -410,32 +322,45 @@ export const PreviewPane = memo(function PreviewPane({
     window.addEventListener(PREVIEW_AGENT_CONTROL_EVENT, onAgentControl);
     return () => window.removeEventListener(PREVIEW_AGENT_CONTROL_EVENT, onAgentControl);
   }, []);
-  const [isConsoleOpen, setIsConsoleOpen] = useState(false);
+
   const [logs, setLogs] = useState<ConsoleEntry[]>([]);
+  useEffect(() => {
+    if (consoleClearKey > 0) setLogs([]);
+  }, [consoleClearKey]);
+  useEffect(() => {
+    setLogs([]);
+  }, [workspaceId]);
+
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const previewStageRef = useRef<HTMLDivElement>(null);
   const previewFrameRef = useRef<HTMLIFrameElement>(null);
-  const setDocumentFrameRef = useCallback((node: HTMLIFrameElement | null) => {
-    iframeRef.current = node;
-    previewFrameRef.current = node;
-  }, []);
-  const setLocalFrameRef = useCallback((node: HTMLIFrameElement | null) => {
-    previewFrameRef.current = node;
-  }, []);
+  const framesByTabRef = useRef<Map<string, HTMLIFrameElement>>(new Map());
+  const setTabFrameRef = useCallback((tabId: string, node: HTMLIFrameElement | null, isActive: boolean) => {
+    if (node) {
+      framesByTabRef.current.set(tabId, node);
+      if (isActive) {
+        previewFrameRef.current = node;
+        if (!localPreviewAvailable) iframeRef.current = node;
+      }
+    } else {
+      framesByTabRef.current.delete(tabId);
+      if (previewFrameRef.current === null || isActive) {
+        previewFrameRef.current = null;
+        if (!localPreviewAvailable) iframeRef.current = null;
+      }
+    }
+  }, [localPreviewAvailable]);
+
   const safeLocalLogs = Array.isArray(localPreviewLogs) ? localPreviewLogs : [];
   const safePreviewProjects = Array.isArray(previewProjects) ? previewProjects : [];
-  const displayedLogs = localPreviewAvailable
-    ? safeLocalLogs.map((entry) => ({
-        type: entry.type === 'stderr' || entry.type === 'error' ? 'error' as const
-          : 'log' as const,
-        message: entry.message,
-        timestamp: new Date().toLocaleTimeString('en-US', { hour12: false })
-      }))
-    : logs;
+  const displayedLogs = useMemo(
+    () => mergePreviewConsoleEntries(localPreviewAvailable, safeLocalLogs, logs),
+    [localPreviewAvailable, safeLocalLogs, logs]
+  );
   const previewStartMessage = [...safeLocalLogs].reverse().find((entry) => entry.type === 'status')?.message;
 
-  // Mirror the console output to the shared store so the bottom dock can show a
-  // `Preview Console` tab. Keyed on a content signature to avoid redundant emits.
+  // Mirror the console output to the shared store so the bottom dock shows
+  // `Preview Console`. Keyed on a content signature to avoid redundant emits.
   const consoleSignature = displayedLogs.map((log) => `${log.type}\u0000${log.timestamp}\u0000${log.message}`).join('\u0001');
   useEffect(() => {
     setPreviewConsoleEntries(displayedLogs);
@@ -450,35 +375,41 @@ export const PreviewPane = memo(function PreviewPane({
     setBackendAvailable(false);
   }, [workspaceId]);
 
+  const prevBundleErrorRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!bundleError) return;
-    const timestamp = new Date().toLocaleTimeString('en-US', { hour12: false });
+    if (!bundleError) {
+      prevBundleErrorRef.current = null;
+      return;
+    }
+    if (prevBundleErrorRef.current === bundleError) return;
+    prevBundleErrorRef.current = bundleError;
+    const timestamp = formatConsoleClock(Date.now());
     setLogs((previous) => [...previous.slice(-99), { type: 'error', message: bundleError, timestamp }]);
-    setIsConsoleOpen(true);
-  }, [bundleError]);
+    onOpenConsole?.();
+  }, [bundleError, onOpenConsole]);
 
+  const prevPreviewStatusRef = useRef(localPreviewState.status);
   useEffect(() => {
-    if (localPreviewState.status === 'error') setIsConsoleOpen(true);
-  }, [localPreviewState.status]);
+    const prev = prevPreviewStatusRef.current;
+    prevPreviewStatusRef.current = localPreviewState.status;
+    if (localPreviewState.status === 'error' && prev !== 'error') {
+      onOpenConsole?.();
+    }
+  }, [localPreviewState.status, onOpenConsole]);
 
-  // Listen to iframe error and console bridge
+  // Listen to iframe error and console bridge across any mounted preview tab frame.
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       const data = event.data;
-      // Only the srcDoc preview registers through setDocumentFrameRef; the
-      // local-server frame fills previewFrameRef alone, so checking one ref
-      // dropped every console/reveal message from live previews.
-      const frame = iframeRef.current ?? previewFrameRef.current;
-      if (
-        !frame ||
-        event.source !== frame.contentWindow ||
-        !data ||
-        data.source !== 'shadrox-preview' ||
-        typeof data.type !== 'string'
-      ) return;
+      if (!data || data.source !== 'shadrox-preview' || typeof data.type !== 'string') return;
+      const mountedFrames = [...framesByTabRef.current.values()];
+      const frame =
+        mountedFrames.find((candidate) => candidate.contentWindow === event.source) ??
+        (iframeRef.current?.contentWindow === event.source ? iframeRef.current : null) ??
+        (previewFrameRef.current?.contentWindow === event.source ? previewFrameRef.current : null);
+      if (!frame) return;
+
       if (data.type === 'reveal-source') {
-        // Static-preview click-to-source: validate the payload shape/path here
-        // and let the host resolve it against the open workspace.
         const target = parseRevealMessage(data);
         if (target) {
           onRevealSource?.(target);
@@ -489,7 +420,8 @@ export const PreviewPane = memo(function PreviewPane({
         }
         return;
       }
-      const time = new Date().toLocaleTimeString('en-US', { hour12: false });
+
+      const time = formatConsoleClock(Date.now());
       if (data.type === 'console-log' || data.type === 'console-info') {
         const message = typeof data.message === 'string' ? data.message : String(data.message ?? '');
         setLogs((prev) => [...prev.slice(-99), { type: 'log', message, timestamp: time }]);
@@ -511,26 +443,31 @@ export const PreviewPane = memo(function PreviewPane({
         }
         const message = route && !/^\[Route:/i.test(rawMessage) ? `[Route: ${route}] ${rawMessage}` : rawMessage;
         setLogs((prev) => [...prev.slice(-99), { type: 'error', message, timestamp: time }]);
-        setIsConsoleOpen(true);
+        onOpenConsole?.();
         onRuntimeError(message);
         onBehaviorEvent?.(createBehaviorEvent('error', { target: 'preview', message }));
-        // Also forward browser console errors to the agent context via localRuntimeLogs.
         onBrowserConsoleLog?.([{ type: 'error', message }]);
       }
     };
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [onBehaviorEvent, onRuntimeError, onRevealSource]);
+  }, [onBehaviorEvent, onBrowserConsoleLog, onOpenConsole, onRuntimeError, onRevealSource]);
 
   // Percentages can go stale in Electron when the panel resizes or loses a
   // scrollbar, so mirror the panel's content box onto the active preview frame.
   useEffect(() => {
+    const activeNode = framesByTabRef.current.get(activeTabId) ?? null;
+    if (activeNode) {
+      previewFrameRef.current = activeNode;
+      if (!localPreviewAvailable) iframeRef.current = activeNode;
+    }
+
     const stage = previewStageRef.current;
     if (!stage) return;
 
     let animationFrame = 0;
     const syncFrameSize = () => {
-      const frame = previewFrameRef.current;
+      const frame = framesByTabRef.current.get(activeTabId) ?? previewFrameRef.current;
       if (!frame) return;
 
       const { width, height } = stage.getBoundingClientRect();
@@ -552,24 +489,21 @@ export const PreviewPane = memo(function PreviewPane({
       cancelAnimationFrame(animationFrame);
       observer.disconnect();
     };
-  }, [document, localPreviewState.status, localPreviewState.url, effectiveReloadKey, viewport]);
+  }, [activeTabId, activeTab?.url, document, localPreviewAvailable, localPreviewState.status, localPreviewState.url, effectiveReloadKey, viewport]);
+
+  const ViewportIcon = VIEWPORT_ICONS[viewport];
+  const localReadyPort = localPreviewState.status === 'ready' ? previewPortOf(localPreviewState.url) : null;
+  const renderLocalFrames = localPreviewAvailable && localPreviewState.status === 'ready';
+  const renderStaticFrames = !localPreviewAvailable && !bundleError && Boolean(document);
 
   const previewSurface = (
     <div className="@container flex-1 min-h-0 flex flex-col bg-base">
       {/* Browser-style tab strip */}
-      <div className="flex h-8 shrink-0 items-end gap-1 border-b border-line bg-base/40 px-2 pt-1">
+      <div className={`flex h-8 shrink-0 items-end gap-1 border-b border-line bg-base/40 px-2 pt-1 ${fullscreen ? 'pr-36 lg:pr-40' : ''}`}>
         <div className="flex min-w-0 flex-1 items-end gap-1 overflow-x-auto">
           {tabs.map((tab) => {
             const isActive = tab.id === activeTabId;
-            const label = (() => {
-              if (tab.url.startsWith('shadrox://')) return 'Ready';
-              try {
-                const u = new URL(tab.url);
-                return u.host + (u.pathname === '/' ? '' : u.pathname);
-              } catch {
-                return tab.url;
-              }
-            })();
+            const label = formatTabLabel(tab.url);
             return (
               <div
                 key={tab.id}
@@ -607,53 +541,56 @@ export const PreviewPane = memo(function PreviewPane({
 
       {/* Top Navigation & Controls Toolbar */}
       <div className={`h-10 shrink-0 flex items-center justify-between px-3 border-b border-line bg-base/50 gap-2 ${fullscreen ? 'pr-36 lg:pr-40' : ''}`}>
-        {/* Left: Stack info and live address bar */}
-        <div className="flex items-center gap-2 min-w-0 flex-1 max-w-lg">
-          <span className="flex items-center gap-1.5 text-[11px] font-mono text-ink-3 truncate shrink-0">
-            {isBundling && <Loader2 className="w-3 h-3 animate-spin text-accent shrink-0" />}
-            {localPreviewState.status === 'ready' && (
-              localPreviewState.mode === 'dev' && localPreviewState.hmr !== false ? (
+        {/* Left: Compact server status pill and live address bar */}
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          {(isBundling || localPreviewAvailable) && (
+            <span className="flex items-center gap-1.5 text-[11px] font-mono text-ink-3 shrink-0">
+              {isBundling && <Loader2 className="w-3 h-3 animate-spin text-accent shrink-0" />}
+              {localPreviewAvailable && localPreviewState.status === 'ready' && (
                 <span
-                  title="The dev server provides hot module replacement"
-                  className="flex items-center gap-1 rounded-full border border-ok/30 bg-ok/[.08] px-2 py-0.5 text-[10px] font-mono text-ok shrink-0"
+                  title={[
+                    localReadyPort !== null ? `Listening on port ${localReadyPort}` : 'Local server ready',
+                    localPreviewState.mode === 'dev' && localPreviewState.hmr !== false ? 'HMR active' : null,
+                    typeof localPreviewState.owned === 'boolean'
+                      ? (localPreviewState.owned ? 'Owned by ShadRox' : 'External/reused server')
+                      : null
+                  ].filter(Boolean).join(' · ')}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-ok/30 bg-ok/[.08] px-2 py-0.5 text-[10px] font-mono text-ok shrink-0"
                 >
                   <span className="h-1.5 w-1.5 rounded-full bg-ok animate-pulse" />
-                  HMR
+                  {localReadyPort !== null ? `:${localReadyPort}` : 'Ready'}
                 </span>
-              ) : null
-            )}
-            {localPreviewState.status === 'ready' && typeof localPreviewState.owned === 'boolean' && (
-              <span
-                title={localPreviewState.owned
-                  ? 'ShadRox owns this server; Stop awaits its close.'
-                  : 'External/reused server; Stop detaches and leaves it running.'}
-                className="rounded-full border border-line bg-overlay px-1.5 py-0.5 text-[10px] font-mono text-ink-3 shrink-0"
-              >
-                {localPreviewState.owned ? 'owned' : 'external'}
-              </span>
-            )}
-            {localPreviewState.status === 'ready' && (() => {
-              const port = previewPortOf(localPreviewState.url);
-              return port === null ? null : (
-                <span
-                  title={`The local server is listening on port ${port}`}
-                  className="rounded-full border border-line bg-overlay px-1.5 py-0.5 text-[10px] font-mono text-ink-3 shrink-0"
-                >
-                  :{port}
+              )}
+              {localPreviewAvailable && localPreviewState.status === 'starting' && (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-accent-line bg-accent-soft px-2 py-0.5 text-[10px] font-mono text-accent shrink-0">
+                  <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                  Starting
                 </span>
-              );
-            })()}
-          </span>
+              )}
+              {localPreviewAvailable && localPreviewState.status === 'idle' && (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-line bg-overlay px-2 py-0.5 text-[10px] font-mono text-ink-4 shrink-0">
+                  <span className="h-1.5 w-1.5 rounded-full bg-ink-5" />
+                  Idle
+                </span>
+              )}
+              {localPreviewAvailable && localPreviewState.status === 'error' && (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-danger/40 bg-danger/10 px-2 py-0.5 text-[10px] font-mono text-danger shrink-0">
+                  <span className="h-1.5 w-1.5 rounded-full bg-danger" />
+                  Error
+                </span>
+              )}
+            </span>
+          )}
 
           {/* Editable address bar with per-tab Back / Forward / Reload */}
-          <div className="hidden @md:flex items-center gap-1 flex-1 min-w-0">
+          <div className="flex items-center gap-1 flex-1 min-w-0">
             <button
               type="button"
               onClick={goBack}
               disabled={!canGoBack}
               title="Back"
               aria-label="Back"
-              className="rounded-md border border-line p-1 text-ink-4 transition-colors hover:border-line-2 hover:text-ink disabled:opacity-30 cursor-pointer"
+              className="rounded-md border border-line p-1 text-ink-4 transition-colors hover:border-line-2 hover:text-ink disabled:opacity-30 cursor-pointer shrink-0"
             >
               <ArrowLeft className="h-3 w-3" />
             </button>
@@ -663,7 +600,7 @@ export const PreviewPane = memo(function PreviewPane({
               disabled={!canGoForward}
               title="Forward"
               aria-label="Forward"
-              className="rounded-md border border-line p-1 text-ink-4 transition-colors hover:border-line-2 hover:text-ink disabled:opacity-30 cursor-pointer"
+              className="rounded-md border border-line p-1 text-ink-4 transition-colors hover:border-line-2 hover:text-ink disabled:opacity-30 cursor-pointer shrink-0"
             >
               <ArrowRight className="h-3 w-3" />
             </button>
@@ -685,12 +622,13 @@ export const PreviewPane = memo(function PreviewPane({
           </div>
         </div>
 
-        {/* Right: Viewport, Console toggle, Send Errors, and Reload */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Right: Console dock toggle, compact Viewport selector, Reload/Start, Fullscreen, Close */}
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            onClick={() => setIsConsoleOpen((open) => !open)}
-            title="Toggle Console DevTools"
+            onClick={() => onToggleConsole?.()}
+            aria-pressed={isConsoleOpen}
+            title="Toggle Preview Console"
             className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-mono transition-colors cursor-pointer ${
               isConsoleOpen
                 ? 'border-accent-line bg-accent-soft text-accent'
@@ -704,44 +642,38 @@ export const PreviewPane = memo(function PreviewPane({
             )}
           </button>
 
-          {/* Viewport size buttons */}
-          <div className="hidden @sm:flex items-center gap-0.5 rounded-lg border border-line bg-overlay p-0.5">
-            {VIEWPORT_SIZES.map((size) => {
-              const Icon = VIEWPORT_ICONS[size];
-              const isActive = size === viewport;
-              return (
-                <button
-                  key={size}
-                  type="button"
-                  onClick={() => onViewportChange(size)}
-                  title={`${size.charAt(0).toUpperCase() + size.slice(1)} Viewport`}
-                  className={`rounded-md p-1.5 cursor-pointer ${
-                    isActive ? 'apple-btn-primary' : 'apple-btn-icon text-ink-4 hover:text-ink'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                </button>
-              );
-            })}
+          {/* Compact viewport selector */}
+          <div className="relative flex items-center shrink-0">
+            <ViewportIcon className="pointer-events-none absolute left-2 w-3.5 h-3.5 text-ink-3" />
+            <select
+              aria-label="Viewport size"
+              title="Preview viewport size"
+              value={viewport}
+              onChange={(event) => onViewportChange(event.target.value as ViewportSize)}
+              className="h-7 appearance-none rounded-lg border border-line bg-overlay pl-7 pr-6 text-[11px] font-mono text-ink-3 outline-none transition-colors hover:border-line-2 hover:text-ink focus:border-accent-line cursor-pointer"
+            >
+              <option value="desktop">Desktop</option>
+              <option value="tablet">Tablet</option>
+              <option value="mobile">Mobile</option>
+            </select>
+            <ChevronDown className="pointer-events-none absolute right-1.5 w-3 h-3 text-ink-4" />
           </div>
 
           <button
             type="button"
             onClick={() => {
-              if (!localPreviewAvailable) {
-                setManualReloadKey((key) => key + 1);
-                onDismissError();
-              } else if (localPreviewState.status === 'ready') {
-                setManualReloadKey((key) => key + 1);
+              if (!localPreviewAvailable || localPreviewState.status === 'ready' || activeTabIsExternal) {
+                reloadActiveTab();
+                if (!localPreviewAvailable) onDismissError();
               } else {
                 onStartLocalPreview?.();
               }
             }}
-            title={!localPreviewAvailable || localPreviewState.status === 'ready' ? 'Reload Preview' : 'Run Local Project'}
-            disabled={localPreviewAvailable && localPreviewState.status === 'starting'}
+            title={!localPreviewAvailable || localPreviewState.status === 'ready' || activeTabIsExternal ? 'Reload Preview' : 'Run Local Project'}
+            disabled={localPreviewAvailable && localPreviewState.status === 'starting' && !activeTabIsExternal}
             className="rounded-lg border border-line p-1.5 text-ink-4 transition-colors hover:border-line-2 hover:text-ink cursor-pointer"
           >
-            {!localPreviewAvailable || localPreviewState.status === 'ready'
+            {!localPreviewAvailable || localPreviewState.status === 'ready' || activeTabIsExternal
               ? <RefreshCw className="w-3.5 h-3.5" />
               : <Play className="w-3.5 h-3.5" />}
           </button>
@@ -806,29 +738,55 @@ export const PreviewPane = memo(function PreviewPane({
         ref={previewStageRef}
         className="relative flex-1 min-h-0 min-w-0 overflow-hidden flex justify-center bg-[repeating-linear-gradient(45deg,var(--bg)_0,var(--bg)_10px,var(--bg-2)_10px,var(--bg-2)_20px)]"
       >
-        {activeTabIsExternal ? (
-          // A user-opened external tab: rendered in its own sandbox, never the
-          // project frame, so preview_inspect (bound to the project origin) ignores it.
-          <PreviewIframe
-            mode="external"
-            reloadKey={`ext:${activeTab.id}:${activeTab.reload}:${effectiveReloadKey}`}
-            url={activeTab.url}
-            frameRef={setLocalFrameRef}
-          />
-        ) : localPreviewAvailable && localPreviewState.status === 'ready' ? (
-          // `allow-same-origin` stays for the dev server: dropping it makes the frame an
-          // opaque origin, whose `Origin: null` module requests Vite/HMR reject and whose
-          // localStorage/IndexedDB access throws, breaking the previewed app itself.
-          // Untrusted frames are locked out of the desktop bridge instead — see
-          // electron/preload.cjs and assertTrustedRenderer in electron/main.cjs.
-          <PreviewIframe
-            mode="local"
-            reloadKey={effectiveReloadKey}
-            url={localPreviewState.url}
-            frameRef={setLocalFrameRef}
-            onFramePaint={onFramePaint}
-          />
-        ) : localPreviewAvailable && safePreviewProjects.length > 0 ? (
+        {/* Keep mounted iframes per tab (external tabs always render, local/static tabs render when ready)
+            so tab state, scroll position, and forms survive tab switching. */}
+        {tabs.map((tab) => {
+          const isActive = tab.id === activeTabId;
+          const tabIsExternal = isExternalTabUrl(tab.url, projectUrl, projectPort);
+          if (tabIsExternal) {
+            return (
+              <div key={tab.id} className={isActive ? 'flex h-full w-full justify-center' : 'hidden'}>
+                <PreviewIframe
+                  mode="external"
+                  isActive={isActive}
+                  reloadKey={`ext:${tab.id}:${tab.reload}:${effectiveReloadKey}`}
+                  url={tab.url}
+                  frameRef={(node) => setTabFrameRef(tab.id, node, isActive)}
+                />
+              </div>
+            );
+          }
+          if (renderLocalFrames) {
+            return (
+              <div key={tab.id} className={isActive ? 'flex h-full w-full justify-center' : 'hidden'}>
+                <PreviewIframe
+                  mode="local"
+                  isActive={isActive}
+                  reloadKey={`local:${tab.id}:${tab.reload}:${effectiveReloadKey}`}
+                  url={tab.url && isHttpUrl(tab.url) ? tab.url : localPreviewState.url}
+                  frameRef={(node) => setTabFrameRef(tab.id, node, isActive)}
+                  onFramePaint={isActive ? onFramePaint : undefined}
+                />
+              </div>
+            );
+          }
+          if (renderStaticFrames && document) {
+            return (
+              <div key={tab.id} className={isActive ? 'flex h-full w-full justify-center' : 'hidden'}>
+                <PreviewIframe
+                  mode="static"
+                  isActive={isActive}
+                  reloadKey={`static:${tab.id}:${tab.reload}:${effectiveReloadKey}`}
+                  srcDocHtml={document.html}
+                  frameRef={(node) => setTabFrameRef(tab.id, node, isActive)}
+                />
+              </div>
+            );
+          }
+          return null;
+        })}
+
+        {!activeTabIsExternal && localPreviewAvailable && localPreviewState.status !== 'ready' && safePreviewProjects.length > 0 ? (
           <div className="w-full max-w-xl self-center px-6 py-8">
             <div className="flex items-center gap-2 text-sm text-ink font-medium">
               <FolderOpen className="w-4 h-4 text-accent" />
@@ -872,7 +830,7 @@ export const PreviewPane = memo(function PreviewPane({
             </div>
             <button type="button" onClick={onCancelProjectSelection} className="mt-3 text-[11px] text-ink-4 hover:text-ink">Cancel</button>
           </div>
-        ) : localPreviewAvailable && localPreviewState.status === 'starting' ? (
+        ) : !activeTabIsExternal && localPreviewAvailable && localPreviewState.status === 'starting' ? (
           <div className="self-center px-6 py-8 text-center">
             <Loader2 className="w-6 h-6 text-accent mx-auto animate-spin" />
             <p className="mt-3 text-xs text-ink-3 font-medium">Starting project inside ShadRox...</p>
@@ -880,7 +838,7 @@ export const PreviewPane = memo(function PreviewPane({
               {previewStartMessage || 'Installing dependencies if needed, then launching its local server'}
             </p>
           </div>
-        ) : localPreviewAvailable ? (
+        ) : !activeTabIsExternal && localPreviewAvailable && localPreviewState.status !== 'ready' ? (
           <div className="max-w-md self-center px-6 py-8 text-center">
             <Play className="w-5 h-5 text-accent mx-auto" />
             <p className="mt-3 text-xs text-ink-2 font-medium">
@@ -905,7 +863,7 @@ export const PreviewPane = memo(function PreviewPane({
               Run project
             </button>
           </div>
-        ) : bundleError ? (
+        ) : !activeTabIsExternal && !localPreviewAvailable && bundleError ? (
           <div className="w-full max-w-2xl self-center px-6 py-8">
             <div className="flex items-center gap-2 text-danger">
               <AlertTriangle className="w-4 h-4" />
@@ -918,77 +876,19 @@ export const PreviewPane = memo(function PreviewPane({
               Fix the reported build issue in the code editor, then retry the preview.
             </p>
           </div>
-        ) : document ? (
-          <PreviewIframe
-            mode="static"
-            reloadKey={effectiveReloadKey}
-            srcDocHtml={document.html}
-            frameRef={setDocumentFrameRef}
-          />
-        ) : isBundling ? (
+        ) : !activeTabIsExternal && !localPreviewAvailable && !document && isBundling ? (
           <div className="self-center px-6 py-8 text-center">
             <Loader2 className="w-6 h-6 text-accent mx-auto animate-spin" />
             <p className="mt-3 text-xs text-ink-3 font-medium">Preparing one-click preview...</p>
             <p className="mt-1 text-[11px] text-ink-4">Compiling project & resolving browser dependencies</p>
           </div>
-        ) : (
+        ) : !activeTabIsExternal && !localPreviewAvailable && !document ? (
           <div className="max-w-sm self-center px-6 py-8 text-center">
             <AlertTriangle className="w-5 h-5 text-ink-5 mx-auto" />
             <p className="mt-3 text-xs text-ink-3 leading-relaxed">{capabilityMessage}</p>
           </div>
-        )}
+        ) : null}
       </div>
-
-      {/* Dockable Console Drawer */}
-      {isConsoleOpen && (
-        <div className="h-44 shrink-0 border-t border-line bg-base flex flex-col font-mono text-xs">
-          <div className="h-7 shrink-0 px-3 bg-base border-b border-line flex items-center justify-between">
-            <span className="text-[10px] uppercase tracking-wider text-ink-4 flex items-center gap-1.5">
-              <Terminal className="w-3 h-3 text-ink-3" />
-              Console Logs ({displayedLogs.length})
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => localPreviewAvailable ? onClearLocalPreviewLogs?.() : setLogs([])}
-                title="Clear console"
-                className="text-ink-4 hover:text-ink transition-colors cursor-pointer"
-              >
-                <Trash2 className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsConsoleOpen(false)}
-                title="Close console"
-                className="text-ink-4 hover:text-ink transition-colors cursor-pointer"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            </div>
-          </div>
-          <div className="flex-1 overflow-y-auto p-2 space-y-1">
-            {displayedLogs.length === 0 ? (
-              <div className="text-[11px] text-ink-5 italic px-2 py-1">No console output yet.</div>
-            ) : (
-              displayedLogs.map((log, idx) => (
-                <div
-                  key={idx}
-                  className={`px-2 py-0.5 text-[11px] flex items-start gap-2 ${
-                    log.type === 'error'
-                      ? 'text-danger bg-danger/10'
-                      : log.type === 'warn'
-                        ? 'text-warn bg-warn/10'
-                        : 'text-ink-3 hover:bg-overlay'
-                  }`}
-                >
-                  <span className="text-ink-5 text-[10px] shrink-0">{log.timestamp}</span>
-                  <span className="font-mono break-all">{log.message}</span>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      )}
     </div>
   );
 

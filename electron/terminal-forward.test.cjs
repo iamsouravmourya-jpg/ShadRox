@@ -252,3 +252,14 @@ test('terminal:write delivers terminal_answer bytes straight to the pty and refu
   await assert.rejects(() => h.write({}, 'w1', 'tab-3', 'z'.repeat(64_001)), /Invalid terminal session/);
   assert.deepEqual(h.ptyWrites, ['y\r', '42\r'], 'refused input never reaches the pty');
 });
+
+test('safeSend ignores destroyed or missing windows and IPC modules avoid raw webContents.send', () => {
+  assert.equal(safeSend(null, 'terminal:output', {}), false);
+  assert.equal(safeSend({ isDestroyed: () => true, webContents: { send() { throw new Error('boom'); } } }, 'terminal:output', {}), false);
+  assert.equal(safeSend({ isDestroyed: () => false, webContents: { isDestroyed: () => true, send() { throw new Error('boom'); } } }, 'terminal:output', {}), false);
+
+  const mainRaw = fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8');
+  const terminalRaw = fs.readFileSync(path.join(__dirname, 'ipc', 'terminalJobsIpc.cjs'), 'utf8');
+  assert.equal(/webContents\.send\(/.test(mainRaw), false, 'main.cjs must route sends through safeSend');
+  assert.equal(/contents\.send\(/.test(terminalRaw), false, 'terminalJobsIpc.cjs must route sends through safeSend');
+});
