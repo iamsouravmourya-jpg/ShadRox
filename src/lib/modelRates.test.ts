@@ -58,12 +58,11 @@ test('the Starter Pack stack is priced, reader and coder included', () => {
   assert.deepEqual(resolveRate('qwen/qwen3-coder-flash'), { input: 0.195, output: 0.975 });
   assert.deepEqual(resolveRate('qwen/qwen3-coder-next'), { input: 0.12, output: 0.8 });
   assert.deepEqual(resolveRate('z-ai/glm-4.7-flash'), { input: 0.06, output: 0.4 });
-  assert.deepEqual(resolveRate('deepseek/deepseek-v4.1-flash'), { input: 0.3, output: 1.2 });
   for (const id of [
     'amazon/nova-micro-v1',
     'google/gemini-2.5-flash-lite',
     'qwen/qwen3-coder-flash',
-    'deepseek/deepseek-v4.1-flash'
+    'qwen/qwen3-coder-next'
   ]) {
     assert.equal(isPriced(id), true, `${id} must not fall through to UNKNOWN_RATE`);
   }

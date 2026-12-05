@@ -1283,7 +1283,7 @@ export function RoutingShowcase() {
               <div className="mt-2 flex flex-wrap gap-2">
                 {STARTER_OUTPUT_MODELS.map((m) => (
                   <span key={m.id} className="rounded-lg border border-line bg-base-2 px-2.5 py-1 font-mono text-[11px] text-ink-2">
-                    {m.id} ({m.id.includes('deepseek') ? '~10% heavy' : '~90% default'})
+                    {m.id}
                   </span>
                 ))}
               </div>

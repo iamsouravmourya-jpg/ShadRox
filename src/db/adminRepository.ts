@@ -34,7 +34,7 @@ import {
   type AdminModelRate,
   type OverviewAnalytics
 } from '../lib/adminMetrics.js';
-import { STARTER_HEAVY_OUTPUT, STARTER_MODELS, STARTER_PLAN } from '../lib/starterPlan.js';
+import { STARTER_MODELS, STARTER_PLAN } from '../lib/starterPlan.js';
 import {
   getConfiguredAdminEmails,
   getConfiguredAdminSecret,
@@ -154,7 +154,7 @@ export async function seedAdminCatalog(): Promise<void> {
           cachedRatePerM: m.cachedRatePerM ?? null,
           tag: m.tag,
           enabled: true,
-          heavySharePct: m.id === STARTER_HEAVY_OUTPUT.id ? 10 : m.role === 'output' ? 90 : 0,
+          heavySharePct: m.role === 'output' ? 100 : 0,
           updatedAt: now
         });
       }
@@ -187,7 +187,7 @@ export async function seedAdminCatalog(): Promise<void> {
         cachedRatePerM: m.cachedRatePerM ?? null,
         tag: m.tag,
         enabled: true,
-        heavySharePct: m.id === STARTER_HEAVY_OUTPUT.id ? 10 : m.role === 'output' ? 90 : 0
+        heavySharePct: m.role === 'output' ? 100 : 0
       }))
     )
     .onConflictDoNothing();

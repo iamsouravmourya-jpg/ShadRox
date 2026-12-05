@@ -4,10 +4,9 @@ import { readJsonBody, sendError, sendIfRejected, sendJson } from '../_http.js';
 import { BODY_LIMITS } from '../_validate.js';
 import { checkRateLimit, getClientIp, logEvent } from '../_security.js';
 import { recordTokenUsageAtomic } from '../../src/db/repository.js';
-import { getFeatureFlagsSettings, listModels } from '../../src/db/adminRepository.js';
+import { getFeatureFlagsSettings } from '../../src/db/adminRepository.js';
 import {
   STARTER_DEFAULT_OUTPUT,
-  STARTER_HEAVY_OUTPUT,
   STARTER_MODELS,
   selectStarterModels,
   type StarterInputTask
@@ -55,7 +54,7 @@ export async function usageHandler(req: ApiRequest, res: ApiResponse): Promise<v
     const knownModel = STARTER_MODELS.find((m) => m.id === data.modelId);
     const resolvedRole = data.role ?? knownModel?.role ?? (data.output > 0 ? 'output' : 'input');
     const resolvedCategory =
-      data.promptCategory ?? (data.modelId === 'deepseek/deepseek-v4.1-flash' ? 'heavy' : 'default');
+      data.promptCategory ?? 'default';
 
     const result = await recordTokenUsageAtomic({
       userId: user.id,
@@ -118,33 +117,15 @@ export async function modelRouteHandler(req: ApiRequest, res: ApiResponse): Prom
     }
 
     const decision = selectStarterModels(parsed.data.prompt, parsed.data.task as StarterInputTask);
-    const liveModels = await listModels().catch(() => []);
-    const heavyCfg = liveModels.find((m) => m.id === STARTER_HEAVY_OUTPUT.id);
-    const defaultCfg = liveModels.find((m) => m.id === STARTER_DEFAULT_OUTPUT.id);
-    const heavyPct = heavyCfg ? heavyCfg.heavySharePct : 10;
-    const defaultPct = defaultCfg ? defaultCfg.heavySharePct : 100 - heavyPct;
-
-    let finalOutputModel = decision.outputModel;
-    let finalCategory = decision.category;
-    if (heavyCfg && !heavyCfg.enabled && defaultCfg?.enabled) {
-      finalOutputModel = STARTER_DEFAULT_OUTPUT;
-      finalCategory = 'default';
-    } else if (heavyPct === 100 && heavyCfg?.enabled) {
-      finalOutputModel = STARTER_HEAVY_OUTPUT;
-      finalCategory = 'heavy';
-    } else if (heavyPct === 0 && defaultCfg?.enabled) {
-      finalOutputModel = STARTER_DEFAULT_OUTPUT;
-      finalCategory = 'default';
-    }
 
     sendJson(res, 200, {
       ok: true,
       inputModel: decision.inputModel,
-      outputModel: finalOutputModel,
-      category: finalCategory,
+      outputModel: decision.outputModel,
+      category: decision.category,
       routingRatio: {
-        defaultPct,
-        heavyPct
+        defaultPct: 100,
+        heavyPct: 0
       }
     });
   } catch (error) {

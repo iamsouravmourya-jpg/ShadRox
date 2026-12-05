@@ -99,11 +99,6 @@ export function OverviewSection({
           </div>
         </div>
         <div className="rounded-xl border border-line bg-surface p-4">
-          <div className="text-[11px] font-medium text-ink-3">Heavy Model Share</div>
-          <div className="mt-1 font-mono text-2xl font-bold text-ink tabular-nums">{cards.heavyModelPct}%</div>
-          <div className="mt-1 font-mono text-[11px] text-ink-4 tabular-nums">Target ~10% DeepSeek</div>
-        </div>
-        <div className="rounded-xl border border-line bg-surface p-4">
           <div className="text-[11px] font-medium text-ink-3">Quota Alerts</div>
           <div className="mt-1 font-mono text-2xl font-bold text-ink tabular-nums">
             {cards.limitHitCount} <span className="text-xs font-normal text-ink-3">/ {cards.nearLimitCount} near</span>
@@ -702,52 +697,8 @@ export function ModelsSection({
   onToggleModel: (modelId: string, enabled: boolean) => void;
   onUpdateShare: (modelId: string, heavySharePct: number) => void;
 }) {
-  const heavyOutput = models.find((m) => m.role === 'output' && m.id.includes('deepseek'));
-  const defaultOutput = models.find((m) => m.role === 'output' && !m.id.includes('deepseek'));
-  const [heavyDraft, setHeavyDraft] = useState<number | null>(null);
-  const currentHeavy = heavyDraft ?? heavyOutput?.heavySharePct ?? 10;
-
   return (
     <div className="space-y-4">
-      <div className="rounded-xl border border-line bg-surface p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="text-sm font-semibold text-ink">Output Routing Split (Default vs Heavy)</h3>
-            <p className="text-xs text-ink-3">
-              {defaultOutput?.name || 'qwen3.8-flash'} handles{' '}
-              <span className="font-mono font-semibold text-ink">{100 - currentHeavy}%</span> ·{' '}
-              {heavyOutput?.name || 'deepseek-v4.1-flash'} handles{' '}
-              <span className="font-mono font-semibold text-accent">{currentHeavy}%</span>
-            </p>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <input
-              type="range"
-              min={0}
-              max={100}
-              step={5}
-              disabled={readOnly}
-              value={currentHeavy}
-              onChange={(e) => setHeavyDraft(Number(e.target.value))}
-              className="w-40 accent-[var(--accent)] disabled:opacity-40"
-            />
-            {!readOnly && heavyOutput && (
-              <button
-                type="button"
-                onClick={() => {
-                  onUpdateShare(heavyOutput.id, currentHeavy);
-                  setHeavyDraft(null);
-                }}
-                className="rounded-lg bg-accent-strong px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
-              >
-                Apply {100 - currentHeavy}/{currentHeavy}
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-
       <div className="grid gap-3 md:grid-cols-2">
         {models.map((m) => (
           <div key={m.id} className="rounded-xl border border-line bg-surface p-4 space-y-2.5">

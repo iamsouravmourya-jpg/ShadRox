@@ -20,7 +20,6 @@ import {
 } from '../../src/db/repository.js';
 import {
   STARTER_MODELS,
-  STARTER_OUTPUT_ROUTING,
   STARTER_PLAN
 } from '../../src/lib/starterRouting.js';
 import { getFeatureFlagsSettings } from '../../src/db/adminRepository.js';
@@ -67,8 +66,7 @@ export async function entitlementHandler(req: ApiRequest, res: ApiResponse): Pro
         baseOutputTokens: STARTER_PLAN.baseOutputTokens,
         giftOutputTokens: STARTER_PLAN.giftOutputTokens,
         outputTokens: STARTER_PLAN.outputTokens,
-        models: STARTER_MODELS,
-        outputRouting: STARTER_OUTPUT_ROUTING
+        models: STARTER_MODELS
       },
       stripeEnabled: process.env.ENABLE_STRIPE === '1' && Boolean(process.env.STRIPE_SECRET_KEY)
     });

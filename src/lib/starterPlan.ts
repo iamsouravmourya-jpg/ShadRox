@@ -3,10 +3,8 @@
  *
  * This file is the single source of truth for:
  *  - the 3 cheap INPUT models (context/screenshot reading, indexing, routing)
- *  - the 2 OUTPUT models (code generation), with a cheap default and an
- *    expensive "heavy work only" model
+ *  - the 1 OUTPUT model (code generation): Qwen 3.8 Flash
  *  - the one-time token allowance (10M input + 3M output)
- *  - the input/output routing split (cheap output ~90%, heavy output ~10%)
  *
  * No billing, payment, or server logic lives here — the website owns the actual
  * purchase. This is the in-app plan definition the UI and the auto-router read.
@@ -58,7 +56,7 @@ export const STARTER_INPUT_MODELS: StarterModel[] = [
   }
 ];
 
-/** The 2 output models — code generation. Cheap default + heavy-only. */
+/** The 2 output models — code generation. Only one output model now: Qwen 3.8 Flash. */
 export const STARTER_OUTPUT_MODELS: StarterModel[] = [
   {
     id: 'qwen/qwen3.8-flash',
@@ -67,28 +65,15 @@ export const STARTER_OUTPUT_MODELS: StarterModel[] = [
     contextWindow: 1_000_000,
     ratePerM: 45.97,
     tag: 'Fast Coding'
-  },
-  {
-    id: 'deepseek/deepseek-v4.1-flash',
-    name: 'DeepSeek V4.1 Flash',
-    role: 'output',
-    contextWindow: 1_000_000,
-    ratePerM: 117.37,
-    tag: 'Heavy Coding'
   }
 ];
 
 export const STARTER_MODELS: StarterModel[] = [...STARTER_INPUT_MODELS, ...STARTER_OUTPUT_MODELS];
 
-/** The default (cheap) output model — used for ~90% of code generation. */
+/** The default (and only) output model — used for all code generation. */
 export const STARTER_DEFAULT_OUTPUT = STARTER_OUTPUT_MODELS[0];
 
-/** The expensive output model — reserved for heavy/architecture/refactor work. */
-export const STARTER_HEAVY_OUTPUT = STARTER_OUTPUT_MODELS[1];
-
-/** One-time token allowance for the ₹649 Starter plan.
- *  The headline is 6M in / 2M out, plus a GIFT on top (4M in / 1M out) so the
- *  panel can show "6M + 4M gift = 10M" — a better, more generous feel. */
+/** One-time token allowance for the ₹649 Starter plan. */
 export const STARTER_PLAN = {
   name: 'Starter',
   priceInr: 649,
@@ -105,24 +90,7 @@ export const STARTER_PLAN = {
   }
 } as const;
 
-/**
- * Share of output work routed to the cheap model vs the heavy model. The heavy
- * model only fires on prompts that look like real architecture/refactor work, so
- * in practice it stays around this share and protects the token budget.
- */
-export const STARTER_OUTPUT_ROUTING = {
-  cheapShare: 0.9,
-  heavyShare: 0.1
-} as const;
-
-/** Heavy-work cues that escalate an output turn to the expensive model. */
-const HEAVY_OUTPUT_CUE =
-  /\b(refactor|architecture|re-architect|multi-?file|across\s+\d+\s+files|system\s+design|deep\s+reason|complex\s+logic|hard\s+logic|migrate|rewrite\s+the\s+(?:core|engine))\b/i;
-
-/**
- * Pick the output model for a turn. Cheap by default; the heavy model only when
- * the prompt clearly reads as architecture/multi-file/heavy-logic work.
- */
-export function pickOutputModel(prompt: string): StarterModel {
-  return HEAVY_OUTPUT_CUE.test(prompt) ? STARTER_HEAVY_OUTPUT : STARTER_DEFAULT_OUTPUT;
+/** Pick the output model for a turn. Only one output model exists now. */
+export function pickOutputModel(_prompt: string): StarterModel {
+  return STARTER_DEFAULT_OUTPUT;
 }

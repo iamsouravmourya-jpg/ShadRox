@@ -1,4 +1,4 @@
-import { STARTER_HEAVY_OUTPUT, STARTER_MODELS, type StarterModel } from './starterPlan.js';
+import { STARTER_MODELS, type StarterModel } from './starterPlan.js';
 
 export interface AdminModelRate {
   id: string;
@@ -92,7 +92,6 @@ export interface OverviewAnalytics {
     tokensUsedToday: number;
     apiBurnInr: number;
     burnPerStarterUserInr: number;
-    heavyModelPct: number;
     totalRevenueInr: number;
     nearLimitCount: number;
     limitHitCount: number;
@@ -123,7 +122,7 @@ function defaultModelMap(customModels?: AdminModelRate[]): Map<string, AdminMode
       contextWindow: m.contextWindow,
       tag: m.tag,
       enabled: true,
-      heavySharePct: m.id === STARTER_HEAVY_OUTPUT.id ? 10 : m.role === 'output' ? 90 : 0
+      heavySharePct: m.role === 'output' ? 100 : 0
     });
   }
   if (customModels) {
@@ -335,7 +334,6 @@ export function computeOverviewAnalytics(input: {
   let tokensUsedToday = 0;
   let apiBurnInr = 0;
   let totalOutputTokens = 0;
-  let heavyOutputTokens = 0;
 
   for (const row of input.ledger) {
     if (row.kind !== 'usage') continue;
@@ -354,9 +352,6 @@ export function computeOverviewAnalytics(input: {
 
     apiBurnInr += cost;
     totalOutputTokens += outTok;
-    if (row.modelId === STARTER_HEAVY_OUTPUT.id) {
-      heavyOutputTokens += outTok;
-    }
 
     const dayKey = toDayKey(row.createdAt);
     if (dayKey === todayKey) {
@@ -395,8 +390,6 @@ export function computeOverviewAnalytics(input: {
     .reduce((acc, p) => acc + p.amountInr, 0);
 
   const burnPerStarterUserInr = starterGrants > 0 ? Number((apiBurnInr / starterGrants).toFixed(2)) : 0;
-  const heavyModelPct =
-    totalOutputTokens > 0 ? Number(((heavyOutputTokens / totalOutputTokens) * 100).toFixed(1)) : 0;
 
   const totalModelTokens = [...perModelAgg.values()].reduce(
     (sum, item) => sum + item.inputTokens + item.outputTokens,
@@ -409,7 +402,7 @@ export function computeOverviewAnalytics(input: {
     return {
       modelId,
       name: meta?.name ?? modelId,
-      role: meta?.role ?? (modelId.includes('3.8') || modelId.includes('deepseek') ? 'output' : 'input'),
+      role: meta?.role ?? (modelId.includes('3.8') ? 'output' : 'input'),
       inputTokens: agg.inputTokens,
       outputTokens: agg.outputTokens,
       cacheReadTokens: agg.cacheReadTokens,
@@ -434,7 +427,6 @@ export function computeOverviewAnalytics(input: {
       tokensUsedToday,
       apiBurnInr: Number(apiBurnInr.toFixed(2)),
       burnPerStarterUserInr,
-      heavyModelPct,
       totalRevenueInr,
       nearLimitCount,
       limitHitCount

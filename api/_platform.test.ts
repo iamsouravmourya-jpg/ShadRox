@@ -262,8 +262,8 @@ test.describe('ShadRox Web Platform API & Billing E2E', { concurrency: false }, 
         category: string;
       };
       assert.equal(routeJson.inputModel.id, 'openai/gpt-6-luna');
-      assert.equal(routeJson.outputModel.id, 'deepseek/deepseek-v4.1-flash');
-      assert.equal(routeJson.category, 'heavy');
+      assert.equal(routeJson.outputModel.id, 'qwen/qwen3.8-flash');
+      assert.equal(routeJson.category, 'default');
 
       // 9. Atomic usage decrement + cacheRead NOT double-charged + requestId dedupe + 402 exhaustion
       const usage1 = await fetch(`${handle.origin}/usage`, {

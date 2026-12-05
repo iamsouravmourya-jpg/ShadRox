@@ -32,14 +32,6 @@ test('calculateUsageCostInr computes accurate input, output, and cached costs', 
   });
   // 9.78 + 0.98 = 10.76
   assert.equal(haikuCost, 10.76);
-
-  const deepseekCost = calculateUsageCostInr({
-    modelId: 'deepseek/deepseek-v4.1-flash',
-    inputTokens: 0,
-    outputTokens: 1_000_000,
-    cacheReadTokens: 0
-  });
-  assert.equal(deepseekCost, 117.37);
 });
 
 test('computeOverviewAnalytics calculates heavy share %, burn/user, near-limit flags, and suspicious spikes', () => {
@@ -86,21 +78,6 @@ test('computeOverviewAnalytics calculates heavy share %, burn/user, near-limit f
         createdAt: now.toISOString()
       },
       {
-        id: 'l2',
-        userId: 'u1',
-        kind: 'usage',
-        modelId: 'deepseek/deepseek-v4.1-flash',
-        role: 'output',
-        inputDelta: 0,
-        outputDelta: 100_000,
-        cacheReadTokens: 0,
-        cacheWriteTokens: 0,
-        reasoningTokens: 0,
-        costInr: 11.74,
-        actorId: null,
-        createdAt: now.toISOString()
-      },
-      {
         id: 'l3',
         userId: 'u1',
         kind: 'grant',
@@ -133,10 +110,9 @@ test('computeOverviewAnalytics calculates heavy share %, burn/user, near-limit f
 
   assert.equal(overview.cards.totalUsers, 2); // soft-deleted excluded
   assert.equal(overview.cards.starterGrants, 1);
-  assert.equal(overview.cards.heavyModelPct, 10);
   assert.equal(overview.cards.totalRevenueInr, 649);
   assert.equal(overview.cards.nearLimitCount, 1);
-  assert.equal(overview.cards.tokensUsedToday, 1_000_000);
+  assert.equal(overview.cards.tokensUsedToday, 900_000);
   assert.ok(overview.alerts.some((a) => a.code === 'LARGE_GRANT'));
 });
 

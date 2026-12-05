@@ -1,10 +1,8 @@
 import {
   STARTER_DEFAULT_OUTPUT,
-  STARTER_HEAVY_OUTPUT,
   STARTER_INPUT_MODELS,
   STARTER_MODELS,
   STARTER_OUTPUT_MODELS,
-  STARTER_OUTPUT_ROUTING,
   STARTER_PLAN,
   pickOutputModel,
   type StarterModel
@@ -16,7 +14,7 @@ export interface RoutedModelDecision {
   inputModel: StarterModel;
   outputModel: StarterModel;
   category: 'default' | 'heavy';
-  routingRatio: typeof STARTER_OUTPUT_ROUTING;
+  routingRatio: { cheapShare: number; heavyShare: number };
 }
 
 const INPUT_MODEL_BY_TASK: Record<StarterInputTask, StarterModel> = {
@@ -35,12 +33,11 @@ export function selectStarterModels(
   task: StarterInputTask = 'context'
 ): RoutedModelDecision {
   const outputModel = pickOutputModel(prompt);
-  const category = outputModel.id === STARTER_HEAVY_OUTPUT.id ? 'heavy' : 'default';
   return {
     inputModel: selectStarterInputModel(task),
     outputModel,
-    category,
-    routingRatio: STARTER_OUTPUT_ROUTING
+    category: 'default',
+    routingRatio: { cheapShare: 1, heavyShare: 0 }
   };
 }
 
@@ -50,10 +47,8 @@ export function isAllowedStarterModel(modelId: string): boolean {
 
 export {
   STARTER_DEFAULT_OUTPUT,
-  STARTER_HEAVY_OUTPUT,
   STARTER_INPUT_MODELS,
   STARTER_MODELS,
   STARTER_OUTPUT_MODELS,
-  STARTER_OUTPUT_ROUTING,
   STARTER_PLAN
 };

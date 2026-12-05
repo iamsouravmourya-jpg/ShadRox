@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   STARTER_DEFAULT_OUTPUT,
-  STARTER_HEAVY_OUTPUT,
   STARTER_INPUT_MODELS,
   STARTER_OUTPUT_MODELS,
   STARTER_PLAN,
@@ -29,7 +28,7 @@ test('Starter input models include the 3 cheap models and output models match 90
   );
   assert.deepEqual(
     STARTER_OUTPUT_MODELS.map((m) => m.id),
-    ['qwen/qwen3.8-flash', 'deepseek/deepseek-v4.1-flash']
+    ['qwen/qwen3.8-flash']
   );
   assert.equal(isAllowedStarterModel('qwen/qwen3.8-flash'), true);
   assert.equal(isAllowedStarterModel('unknown/model'), false);
@@ -41,12 +40,12 @@ test('selectStarterInputModel chooses task-appropriate cheap input model', () =>
   assert.equal(selectStarterInputModel('indexing').id, 'openai/gpt-6-luna');
 });
 
-test('selectStarterModels routes normal prompts to default (~90%) and heavy prompts to DeepSeek (~10%)', () => {
+test('selectStarterModels always routes to Qwen 3.8 Flash as the only output model', () => {
   const normal = selectStarterModels('Fix the button padding in Navbar.tsx');
   assert.equal(normal.category, 'default');
   assert.equal(normal.outputModel.id, STARTER_DEFAULT_OUTPUT.id);
 
   const heavy = selectStarterModels('Refactor the core engine architecture across 8 files');
-  assert.equal(heavy.category, 'heavy');
-  assert.equal(heavy.outputModel.id, STARTER_HEAVY_OUTPUT.id);
+  assert.equal(heavy.category, 'default');
+  assert.equal(heavy.outputModel.id, STARTER_DEFAULT_OUTPUT.id);
 });

@@ -368,7 +368,7 @@ The web application and backend run from `server.ts` alongside the desktop IDE:
 - **ShadRox Starter (`₹649 One-Time`, `/billing`, `/api/billing/razorpay/*`)**: Never auto-renews (`autoRenew: false`), no agents, no team seats, and BYOK always remains allowed. Allowance: **10M input tokens** (`6M` base + `4M` GIFT) and **3M output tokens** (`2M` base + `1M` GIFT).
 - **90/10 Routing & Metering (`/api/models/route`, `POST /usage`)**:
   - Input models: `anthropic/claude-haiku-5.5`, `qwen/qwen3.7-flash`, `openai/gpt-6-luna`
-  - Output models: `qwen/qwen3.8-flash` (~90% default), `deepseek/deepseek-v4.1-flash` (~10% heavy)
+  - Output models: `qwen/qwen3.8-flash` (100% output)
   - `POST /usage` atomically decrements user pools with Postgres row locks, tracks `cacheRead` separately without double-charging input remaining, and enforces `402` `"Starter limit reached"` when depleted.
 - **Supabase Auth & PostgreSQL**: The web auth client needs `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`. User/session persistence is separate and needs a PostgreSQL connection via `DATABASE_URL` (or `POSTGRES_URL`), or `SQL_HOST`, `SQL_USER`, `SQL_PASSWORD`, and `SQL_DB_NAME`; without it, serverless instances fall back to non-durable in-memory storage. Drizzle ORM handles persistence (`src/db/schema.ts`, `src/db/repository.ts`).
 

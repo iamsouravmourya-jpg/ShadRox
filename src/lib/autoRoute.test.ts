@@ -265,14 +265,12 @@ describe('the Starter Pack model stack', () => {
   const PACK = [
     'amazon/nova-micro-v1',
     'google/gemini-2.5-flash-lite',
-    'qwen/qwen3-coder-flash',
-    'deepseek/deepseek-v4.1-flash'
+    'qwen/qwen3-coder-flash'
   ];
 
-  it('reads on Nova Micro, writes on Qwen3 Coder Flash, escalates on DeepSeek V4.1 Flash', () => {
+  it('reads on Nova Micro, writes on Qwen3 Coder Flash', () => {
     assert.equal(routeRequest('select', { inputTokens: 16_000, outputTokens: 4_000 }, PACK).model, 'amazon/nova-micro-v1');
     assert.equal(routeRequest('edit', { inputTokens: 15_000, outputTokens: 1_200 }, PACK).model, 'qwen/qwen3-coder-flash');
-    assert.equal(routeRequest('premium', { inputTokens: 4_800, outputTokens: 1_200 }, PACK).model, 'deepseek/deepseek-v4.1-flash');
   });
 
   it('keeps one 16k edit inside a single credit, which is what the ₹699 price assumes', () => {

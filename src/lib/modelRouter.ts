@@ -220,7 +220,7 @@ const APPROVED_SHARED: Record<SharedPlanKey, Partial<Record<SharedTaskClass, str
     completion: 'google/gemini-2.5-flash-lite',
     'localized-edit': 'z-ai/glm-4.7-flash',
     'multi-file': 'z-ai/glm-4.7-flash',
-    'refactor-escalation': 'deepseek/deepseek-v4.1-flash'
+    'refactor-escalation': 'qwen/qwen3.8-flash'
   },
   heavy: {
     'file-selection': 'amazon/nova-micro-v1',
@@ -228,7 +228,7 @@ const APPROVED_SHARED: Record<SharedPlanKey, Partial<Record<SharedTaskClass, str
     completion: 'google/gemini-2.5-flash-lite',
     'localized-edit': 'qwen/qwen3-coder-next',
     'multi-file': 'qwen/qwen3-coder-flash',
-    'refactor-escalation': 'deepseek/deepseek-v4.1-flash',
+    'refactor-escalation': 'qwen/qwen3.8-flash',
     premium: 'deepseek/deepseek-v4-pro'
   }
 };
