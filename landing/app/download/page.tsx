@@ -10,14 +10,10 @@ import {
   Fingerprint,
   SquareTerminal,
   RefreshCw,
-  HardDrive,
-  EyeOff,
-  ShieldCheck,
-  BadgeCheck,
 } from 'lucide-react'
 import { PageShell } from '@/components/landing/page-shell'
 import { Reveal } from '@/components/landing/reveal'
-import { APP_VERSION, DOWNLOAD_ARTIFACTS, INSTALLER_DOWNLOAD_URL, LATEST_RELEASE_URL } from '@/lib/download'
+import { APP_VERSION, INSTALLER_DOWNLOAD_URL, LATEST_RELEASE_URL } from '@/lib/download'
 import { CopyButton } from './copy-button'
 import { SmartScreenMock } from './smartscreen-mock'
 
@@ -55,24 +51,6 @@ const steps = [
   },
 ]
 
-const reassurance = [
-  {
-    icon: HardDrive,
-    title: 'Local files',
-    text: 'Your project folder stays on your disk. ShadRox opens it locally — no cloud project sync.',
-  },
-  {
-    icon: KeyRound,
-    title: 'Bring your own key',
-    text: 'Use Gemini, Groq, or any OpenAI-compatible endpoint, including Ollama and LM Studio.',
-  },
-  {
-    icon: LogIn,
-    title: 'Google sign-in',
-    text: 'Required once at first launch to enter the app. Free during beta.',
-  },
-]
-
 const clickThrough = [
   {
     title: 'Click “More info”',
@@ -85,25 +63,6 @@ const clickThrough = [
   {
     title: 'Click “Run anyway”',
     text: 'The installer starts. Do this only after the SHA-512 checksum matches latest.yml.',
-  },
-]
-
-const trustAnchors = [
-  {
-    icon: EyeOff,
-    title: 'No hidden telemetry',
-    text: 'The app runs no usage analytics. Google sign-in stores only email, name, avatar, app version and platform — and the only background network call is the update check against the official ShadRox release feed.',
-  },
-  {
-    icon: KeyRound,
-    title: 'Your keys stay local',
-    text: 'Bring your own key: provider keys sit in OS-backed encrypted storage on your device and are never sent to ShadRox. Prompts go only to the provider you configure.',
-  },
-  {
-    icon: ShieldCheck,
-    title: 'Proprietary · Sourav Maurya',
-    text: 'ShadRox is proprietary software founded and owned by Sourav Maurya (All Rights Reserved). Every official installer ships with a published SHA-512 checksum.',
-    link: { label: 'Read release notes', href: LATEST_RELEASE_URL },
   },
 ]
 
@@ -223,30 +182,6 @@ export default function DownloadPage() {
               </div>
             </div>
           </Reveal>
-
-          <div className="mt-6 grid gap-4 sm:grid-cols-2">
-            {DOWNLOAD_ARTIFACTS.map((item) => (
-              <div
-                key={item.id}
-                className="flex flex-col justify-between rounded-2xl border border-[var(--line)] bg-[var(--card)] p-5"
-              >
-                <div>
-                  <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-[var(--ac)]">
-                    {item.format}
-                  </span>
-                  <h3 className="mt-1 text-sm font-bold text-[var(--ink)]">{item.platform}</h3>
-                  <p className="mt-1 break-all font-mono text-[11px] text-[var(--mut)]">{item.filename}</p>
-                </div>
-                <a
-                  href={item.url}
-                  className="mt-4 inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--line)] bg-[var(--bg2)] px-3 py-2 text-xs font-semibold text-[var(--ink)] transition-colors hover:border-[var(--ac)]"
-                >
-                  <Download className="size-3.5" aria-hidden />
-                  Direct Download
-                </a>
-              </div>
-            ))}
-          </div>
         </div>
       </section>
 
@@ -367,36 +302,12 @@ export default function DownloadPage() {
             </div>
           </Reveal>
 
-          {/* Trust anchors */}
-          <div className="mt-4 grid gap-4 sm:grid-cols-3">
-            {trustAnchors.map(({ icon: Icon, title, text, link }, i) => (
-              <Reveal key={title} delay={i * 90} className="h-full">
-                <article className="feature-card flex h-full flex-col rounded-2xl border border-[var(--line)] bg-[var(--card)] p-6">
-                  <span className="mb-4 grid size-10 place-items-center rounded-lg border border-[var(--line)] bg-[var(--bg2)]">
-                    <Icon className="size-5 text-[var(--ac)]" strokeWidth={1.75} aria-hidden />
-                  </span>
-                  <h3 className="text-[15px] font-bold tracking-[-0.01em] text-[var(--ink)]">{title}</h3>
-                  <p className="mt-1.5 text-[13px] leading-6 text-[var(--mut)]">{text}</p>
-                  {link && (
-                    <Link
-                      href={link.href}
-                      className="group mt-4 inline-flex items-center gap-1 text-[13px] font-semibold text-[var(--ac)] hover:underline hover:underline-offset-4"
-                    >
-                      {link.label}
-                      <ArrowRight className="size-3.5 transition-transform group-hover:translate-x-0.5" aria-hidden />
-                    </Link>
-                  )}
-                </article>
-              </Reveal>
-            ))}
-          </div>
-
           {/* Forward-looking: signing roadmap + build from source */}
           <Reveal delay={120} variant="scale">
             <div className="mt-4 flex flex-col gap-6 rounded-2xl border border-[var(--line)] bg-[var(--bg2)] p-6 sm:p-8 lg:flex-row lg:items-center lg:justify-between">
               <div className="flex items-start gap-4">
                 <span className="grid size-10 shrink-0 place-items-center rounded-lg border border-[var(--line)] bg-[var(--card)]">
-                  <BadgeCheck className="size-5 text-[var(--ac)]" strokeWidth={1.75} aria-hidden />
+                  <PackageCheck className="size-5 text-[var(--ac)]" strokeWidth={1.75} aria-hidden />
                 </span>
                 <div>
                   <h3 className="text-[15px] font-bold tracking-[-0.01em] text-[var(--ink)]">
@@ -547,32 +458,7 @@ export default function DownloadPage() {
           </Reveal>
         </div>
       </section>
-
-      {/* ── Reassurance row ── */}
-      <section className="border-t border-[var(--line)] bg-[var(--bg2)] py-20 lg:py-24">
-        <div className="container-page">
-          <div className="grid gap-4 sm:grid-cols-3">
-            {reassurance.map(({ icon: Icon, title, text }, i) => (
-              <Reveal key={title} delay={i * 90} className="h-full">
-                <div className="feature-card flex h-full items-start gap-4 rounded-2xl border border-[var(--line)] bg-[var(--card)] p-6">
-                  <span className="grid size-10 shrink-0 place-items-center rounded-lg border border-[var(--line)] bg-[var(--bg2)]">
-                    <Icon className="size-5 text-[var(--ac)]" strokeWidth={1.75} aria-hidden />
-                  </span>
-                  <div>
-                    <h3 className="text-sm font-bold text-[var(--ink)]">{title}</h3>
-                    <p className="mt-1 text-[13px] leading-5 text-[var(--mut)]">{text}</p>
-                  </div>
-                </div>
-              </Reveal>
-            ))}
-          </div>
-          <Reveal delay={140}>
-            <p className="mt-7 text-center text-[11px] font-medium uppercase tracking-[0.16em] text-[var(--mut)]">
-              Local files · Bring your own key · Google sign-in
-            </p>
-          </Reveal>
-        </div>
-      </section>
     </PageShell>
+
   )
 }
