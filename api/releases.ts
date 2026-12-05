@@ -1,7 +1,7 @@
 import type { ApiRequest, ApiResponse } from './_http.js';
 import { sendJson } from './_http.js';
 
-export const RELEASES_VERSION = '0.1.4';
+export const RELEASES_VERSION = '0.1.5';
 
 export interface ReleaseArtifact {
   id: string;

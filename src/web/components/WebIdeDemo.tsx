@@ -160,7 +160,7 @@ export function WebIdeDemo({ onBack }: WebIdeDemoProps) {
             <ShadRoxLogo className="h-3.5 w-3.5 text-accent" />
           </span>
           <span className="truncate text-xs font-semibold tracking-[-0.02em] text-ink">ShadRox</span>
-          <span className="hidden font-mono text-[10px] tabular-nums text-ink-4 sm:inline">v0.1.4</span>
+          <span className="hidden font-mono text-[10px] tabular-nums text-ink-4 sm:inline">v0.1.5</span>
           <span className="rounded-md border border-line bg-surface-2 px-1.5 py-px font-mono text-[9.5px] uppercase tracking-wide text-ink-4">
             Demo · view only
           </span>

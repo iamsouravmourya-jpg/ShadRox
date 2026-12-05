@@ -14,10 +14,10 @@ import { webApi } from '../apiClient';
 import type { ReleaseArtifact, ReleasesCatalog } from '../types';
 
 const FALLBACK_CATALOG: ReleasesCatalog = {
-  version: '0.1.4',
+  version: '0.1.5',
   releaseDate: '2026-04-15',
-  notesUrl: 'https://github.com/iamsouravmourya-jpg/ShadRox/releases/tag/v0.1.4',
-  checksumFeedUrl: 'https://github.com/iamsouravmourya-jpg/ShadRox/releases/download/v0.1.4/latest.yml',
+  notesUrl: 'https://github.com/iamsouravmourya-jpg/ShadRox/releases/tag/v0.1.5',
+  checksumFeedUrl: 'https://github.com/iamsouravmourya-jpg/ShadRox/releases/download/v0.1.5/latest.yml',
   loginRequired: false,
   artifacts: [
     {
@@ -26,9 +26,9 @@ const FALLBACK_CATALOG: ReleasesCatalog = {
       label: 'Windows 10 & 11 (Installer)',
       arch: 'x64',
       format: '.exe',
-      filename: 'ShadRox-v0.1.4-Setup.exe',
-      url: 'https://github.com/iamsouravmourya-jpg/ShadRox/releases/download/v0.1.4/ShadRox-v0.1.4-Setup.exe',
-      verifyCommand: 'Get-FileHash .\\ShadRox-v0.1.4-Setup.exe -Algorithm SHA512',
+      filename: 'ShadRox-v0.1.5-Setup.exe',
+      url: 'https://github.com/iamsouravmourya-jpg/ShadRox/releases/download/v0.1.5/ShadRox-v0.1.5-Setup.exe',
+      verifyCommand: 'Get-FileHash .\\ShadRox-v0.1.5-Setup.exe -Algorithm SHA512',
       notes: 'Unsigned beta installer — choose More info -> Run anyway on SmartScreen.'
     },
     {
@@ -37,9 +37,9 @@ const FALLBACK_CATALOG: ReleasesCatalog = {
       label: 'macOS Apple Silicon & Intel',
       arch: 'universal',
       format: '.dmg',
-      filename: 'ShadRox-v0.1.4-universal.dmg',
-      url: 'https://github.com/iamsouravmourya-jpg/ShadRox/releases/download/v0.1.4/ShadRox-v0.1.4-universal.dmg',
-      verifyCommand: 'shasum -a 512 ShadRox-v0.1.4-universal.dmg',
+      filename: 'ShadRox-v0.1.5-universal.dmg',
+      url: 'https://github.com/iamsouravmourya-jpg/ShadRox/releases/download/v0.1.5/ShadRox-v0.1.5-universal.dmg',
+      verifyCommand: 'shasum -a 512 ShadRox-v0.1.5-universal.dmg',
       notes: 'macOS 13+ Ventura and newer.'
     },
     {
@@ -48,10 +48,10 @@ const FALLBACK_CATALOG: ReleasesCatalog = {
       label: 'Linux AppImage (Portable)',
       arch: 'x86_64',
       format: '.AppImage',
-      filename: 'ShadRox-v0.1.4.AppImage',
-      url: 'https://github.com/iamsouravmourya-jpg/ShadRox/releases/download/v0.1.4/ShadRox-v0.1.4.AppImage',
-      verifyCommand: 'sha512sum ShadRox-v0.1.4.AppImage',
-      notes: 'chmod +x ShadRox-v0.1.4.AppImage && ./ShadRox-v0.1.4.AppImage'
+      filename: 'ShadRox-v0.1.5.AppImage',
+      url: 'https://github.com/iamsouravmourya-jpg/ShadRox/releases/download/v0.1.5/ShadRox-v0.1.5.AppImage',
+      verifyCommand: 'sha512sum ShadRox-v0.1.5.AppImage',
+      notes: 'chmod +x ShadRox-v0.1.5.AppImage && ./ShadRox-v0.1.5.AppImage'
     },
     {
       id: 'linux-x64-deb',
@@ -59,10 +59,10 @@ const FALLBACK_CATALOG: ReleasesCatalog = {
       label: 'Debian / Ubuntu Package',
       arch: 'amd64',
       format: '.deb',
-      filename: 'shadrox_0.1.4_amd64.deb',
-      url: 'https://github.com/iamsouravmourya-jpg/ShadRox/releases/download/v0.1.4/shadrox_0.1.4_amd64.deb',
-      verifyCommand: 'sha512sum shadrox_0.1.4_amd64.deb',
-      notes: 'sudo apt install ./shadrox_0.1.4_amd64.deb'
+      filename: 'shadrox_0.1.5_amd64.deb',
+      url: 'https://github.com/iamsouravmourya-jpg/ShadRox/releases/download/v0.1.5/shadrox_0.1.5_amd64.deb',
+      verifyCommand: 'sha512sum shadrox_0.1.5_amd64.deb',
+      notes: 'sudo apt install ./shadrox_0.1.5_amd64.deb'
     }
   ]
 };

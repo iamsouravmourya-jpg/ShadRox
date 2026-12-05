@@ -6,7 +6,7 @@
  * /pricing, /privacy, /beta-terms and /releases routes.
  */
 
-export const APP_VERSION = '0.1.4';
+export const APP_VERSION = '0.1.5';
 
 export const RELEASES_BASE_URL =
   'https://github.com/iamsouravmourya-jpg/ShadRox/releases';

@@ -6,7 +6,7 @@
 
 **Your project, code, AI, and preview — in one Windows workspace.**
 
-[![Version](https://img.shields.io/badge/version-0.1.4-7c3aed?style=flat-square)](https://www.shadrox.cyou/releases)
+[![Version](https://img.shields.io/badge/version-0.1.5-7c3aed?style=flat-square)](https://www.shadrox.cyou/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0f111c?style=flat-square)](https://www.shadrox.cyou/download)
 [![License](https://img.shields.io/badge/license-Proprietary%20%C2%B7%20All%20Rights%20Reserved-3b82f6?style=flat-square)](./LICENSE)
 
@@ -16,7 +16,7 @@
 
 ShadRox is a native Electron desktop IDE that brings a CodeMirror 6 editor, BYOK AI chat and autonomous engineering agent, live project preview, Git source control, and an integrated terminal into one window. Open a local folder, edit files, ask your own AI provider for help, preview the running app, and commit — without leaving the workspace. Project files stay on your disk; only the prompt and selected context are sent to the provider you configure. ShadRox is free with Bring Your Own Key (BYOK), and offers an optional one-time **Starter** token pool (`₹649`, no subscription or auto-renew; BYOK always remains unlocked).
 
-> **Beta software (v0.1.4).** Model output and generated edits can be incorrect. Review changes, keep backups or use Git, and never approve shell commands you do not understand. See [Beta terms](#beta-terms).
+> **Beta software (v0.1.5).** Model output and generated edits can be incorrect. Review changes, keep backups or use Git, and never approve shell commands you do not understand. See [Beta terms](#beta-terms).
 
 ---
 
@@ -46,7 +46,7 @@ ShadRox is a native Electron desktop IDE that brings a CodeMirror 6 editor, BYOK
 
 ```text
 +---------------------------------------------------------------------------------------------------+
-| [<-] ShadRox  workspace (N files)  v0.1.4   [o Auto-save] [>_ Terminal] [Theme] [Feedback] [Gear] |
+| [<-] ShadRox  workspace (N files)  v0.1.5   [o Auto-save] [>_ Terminal] [Theme] [Feedback] [Gear] |
 +----+-------------------+---------------------------------------+----------------------------------+
 |    | EXPLORER       +  | page.tsx  layout.tsx  globals.css     | [Sparkles] Model Selector  [BYOK]|
 | [] | [Search files...] | src / app / page.tsx                  +----------------------------------+
@@ -131,7 +131,7 @@ Account
 
 ## Quick Start
 
-1. **Download** `ShadRox-v0.1.4-Setup.exe` (Windows 10/11, 64-bit) from [shadrox.cyou/download](https://www.shadrox.cyou/download). Because beta builds are unsigned, verify the download URL if Windows SmartScreen warns, then choose **More info → Run anyway**.
+1. **Download** `ShadRox-v0.1.5-Setup.exe` (Windows 10/11, 64-bit) from [shadrox.cyou/download](https://www.shadrox.cyou/download). Because beta builds are unsigned, verify the download URL if Windows SmartScreen warns, then choose **More info → Run anyway**.
 2. **Sign in** (Google, GitHub, or Email + Password; you must accept the Beta Terms and Privacy Policy first).
 3. **Add your API key** in **Settings → Models & Keys** (Gemini, Groq, or a custom OpenAI-compatible URL/local server such as Ollama or LM Studio), or connect a desktop session key for Starter hosted routing.
 4. **Open a project folder** from the Workspace Hub and start editing, running previews, and shipping changes.
@@ -293,7 +293,7 @@ server.ts    Express server entry point (port 3000, CSRF loopback/origin checks)
 ## Troubleshooting
 
 ### Windows SmartScreen Warning
-Because `ShadRox-v0.1.4-Setup.exe` is unsigned during beta, SmartScreen may prompt **"Windows protected your PC"**. Verify you downloaded directly from [shadrox.cyou/download](https://www.shadrox.cyou/download), then click **More info → Run anyway**.
+Because `ShadRox-v0.1.5-Setup.exe` is unsigned during beta, SmartScreen may prompt **"Windows protected your PC"**. Verify you downloaded directly from [shadrox.cyou/download](https://www.shadrox.cyou/download), then click **More info → Run anyway**.
 
 ### Preview Port Conflicts or Stale Servers
 - Occupied ports are **never** resolved by killing foreign processes; Vite-style servers increment upward to the next free port automatically.
@@ -330,13 +330,13 @@ Saves write to a temporary file, hard-link/rename (or copy+unlink across OneDriv
 
 ## Installation
 
-1. Download `ShadRox-v0.1.4-Setup.exe` from [shadrox.cyou/download](https://www.shadrox.cyou/download).
+1. Download `ShadRox-v0.1.5-Setup.exe` from [shadrox.cyou/download](https://www.shadrox.cyou/download).
 2. If SmartScreen warns on the unsigned beta installer, verify the URL and choose **More info → Run anyway**.
 3. Sign in with Google, open a folder, and save your Gemini, Groq, or OpenAI-compatible key in **Settings → Models & Keys**.
 
 ## Beta Terms
 
-ShadRox (`v0.1.4`) is beta software provided as-is without warranty of correctness, availability, or fitness for safety-critical work. Keep backups or source control active and review model edits and approved commands before relying on them. You retain **100% ownership** of your project files and code.
+ShadRox (`v0.1.5`) is beta software provided as-is without warranty of correctness, availability, or fitness for safety-critical work. Keep backups or source control active and review model edits and approved commands before relying on them. You retain **100% ownership** of your project files and code.
 
 ## Privacy
 

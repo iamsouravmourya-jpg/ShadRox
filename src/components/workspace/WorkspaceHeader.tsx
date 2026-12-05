@@ -61,7 +61,7 @@ export function WorkspaceHeader({
           </span>
         </span>
         <span className="hidden md:inline font-mono text-[10px] text-ink-4 tabular-nums shrink-0">
-          v0.1.4
+          v0.1.5
         </span>
         <span
           className="hidden sm:inline text-[10px] font-mono uppercase tracking-wider text-ink-4 tabular-nums shrink-0"

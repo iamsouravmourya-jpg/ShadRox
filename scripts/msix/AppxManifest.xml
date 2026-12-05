@@ -6,7 +6,7 @@
 
   <Identity Name="pyeater.ShadRox"
             Publisher="CN=BB595925-809C-4DAA-A4E7-114BAE1C5431"
-            Version="0.1.4.0" />
+            Version="0.1.5.0" />
 
   <Properties>
     <DisplayName>ShadRox</DisplayName>
